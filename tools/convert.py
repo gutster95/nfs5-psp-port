@@ -627,6 +627,15 @@ def main():
         d = load(os.path.join(cdir, c + '.crp'))
         print('  physics', c, sim, coll.write_car_phy(os.path.join(out, 'cars', c + '.phy'), d,
                                                      sim_model(sim[:-4])), flush=True)
+    # every car variant's simulation record (the front end picks the catalogue variant's .sim)
+    sdir = _find(os.path.join(root, 'GameData'), 'Simulation')
+    sdir = _find(sdir, 'CarData') if sdir else None
+    if sdir:
+        os.makedirs(os.path.join(out, 'sims'), exist_ok=True)
+        for fn in os.listdir(sdir):
+            if fn.lower().endswith('.sim'):
+                with open(os.path.join(out, 'sims', fn.lower()), 'wb') as fh:
+                    fh.write(load_raw(os.path.join(sdir, fn)))
     # AI driver personalities (Quick Race opponents)
     os.makedirs(os.path.join(out, 'ai'), exist_ok=True)
     with open(os.path.join(out, 'ai', 'drivers.per'), 'wb') as fh:

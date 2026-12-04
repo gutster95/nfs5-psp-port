@@ -1,0 +1,286 @@
+/* The game behind the front-end layouts: catalogues (nfs5.car, nfs5.trk at their original record offsets),
+ * the race setup and the accessors/callbacks the layouts name. Value ranges, defaults and value strings are the
+ * original's (Porsche.exe accessor registrations, e.g. Game.NumOpponents 0..7 default 4 [0x4e5520],
+ * Track1.Laps strings 420.. default 3 laps [0x5b9650], Track1.Traffic 403/402/401/400 [0x5b9628],
+ * Track1.Direction 410..413 [0x5b963c], difficulty 450..452 [0x5d9f08]). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "fe.h"
+#include "fe_game.h"
+
+FeRace g_race;
+static char s_base[256];
+
+/* ------------------------------------------------------------------ catalogues */
+#define CAR_REC 0x670
+#define TRK_REC 0x4a8
+static uint8_t *s_cars, *s_trks;
+static int s_ncars, s_ntrks;
+
+static void *load(const char *rel, int *n) {
+    char p[320];
+    snprintf(p, sizeof(p), "%sdata/fe/%s", s_base, rel);
+    FILE *f = fopen(p, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    void *b = malloc(*n);
+    if (b && fread(b, 1, *n, f) != (size_t)*n) { free(b); b = NULL; }
+    fclose(f);
+    return b;
+}
+
+static int16_t s16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v; }
+static int32_t s32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
+const uint8_t *fg_car(int i) { return i >= 0 && i < s_ncars ? s_cars + i * CAR_REC : NULL; }
+const uint8_t *fg_trk(int i) { return i >= 0 && i < s_ntrks ? s_trks + i * TRK_REC : NULL; }
+int fg_ncars(void) { return s_ncars; }
+int fg_ntrks(void) { return s_ntrks; }
+
+/* car record fields (Porsche.exe CCarList, 0x670 bytes) */
+const char *fg_car_name(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 2 : ""; }
+const char *fg_car_model(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 0x7f : ""; }
+const char *fg_car_sim(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 0xb1 : ""; }
+int fg_car_kind(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x1f4) : -1; }   /* 0 car, 1 cop, 2 traffic */
+int fg_car_avail(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x204) : 3; }  /* 0 quick race, 1 owned only, 2/3 no */
+int fg_car_year(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x1f8) : 0; }
+int fg_car_price(int i) { const uint8_t *r = fg_car(i); return r ? s32(r + 0x208) : 0; }
+/* paint options: u16 count at +0x3e6, 16-byte entries from +0x3e8: u32 flags, body, trim 1, trim 2 (bytes A R G B) */
+int fg_car_colours(int i) {
+    const uint8_t *r = fg_car(i);
+    int n = r ? s16(r + 0x3e6) : 0;
+    return n < 1 ? 1 : n > 19 ? 19 : n;
+}
+uint32_t fg_car_colour_rgb(int i, int k) {
+    const uint8_t *r = fg_car(i);
+    if (!r || k < 0 || k >= fg_car_colours(i)) return 0xC0C0C0;
+    const uint8_t *e = r + 0x3e8 + k * 16 + 4;
+    return e[1] | e[2] << 8 | e[3] << 16;
+}
+const char *fg_trk_name(int i) { const uint8_t *r = fg_trk(i); return r ? (const char *)r + 8 : ""; }
+int fg_trk_title(int i) { const uint8_t *r = fg_trk(i); return r ? s32(r + 4) : -1; }
+int fg_trk_unlock(int i) { const uint8_t *r = fg_trk(i); return r ? s16(r + 0x6c) : 3; }
+int fg_trk_circuit(int i) { const uint8_t *r = fg_trk(i); return r ? s16(r + 0x6e) == 1 : 0; }
+int fg_trk_difficulty(int i) { const uint8_t *r = fg_trk(i); return r ? s32(r + 0x78) : 0; }
+int fg_trk_record(int i) { const uint8_t *r = fg_trk(i); return r ? s32(r + 0x1f8) : 0; }   /* 1/64 s */
+const char *fg_trk_holder(int i) { const uint8_t *r = fg_trk(i); return r ? (const char *)r + 0x1b0 : ""; }
+
+/* ------------------------------------------------------------------ lists */
+/* GenericCar.Car (0x4f3e40): category-0 cars available in quick race (+0x204 == 0) or with the "all cars"
+   cheat; zMergedList.Car = owned cars + that list. OpponentCar.Car: category-0 cars with a model. */
+static int s_qcar[160], s_nqcar, s_ocar[160], s_nocar, s_qtrk[16], s_nqtrk;
+static int s_all_cars;
+
+int fg_model_available(const char *model);   /* main.c: a converted model exists */
+
+static void build_lists(void) {
+    s_nqcar = s_nocar = 0;
+    for (int i = 0; i < s_ncars; i++) {
+        if (fg_car_kind(i) != 0 || !fg_model_available(fg_car_model(i))) continue;
+        int a = fg_car_avail(i);
+        if ((a == 0 || s_all_cars || fg_car_owned(i)) && a != 3) s_qcar[s_nqcar++] = i;
+        s_ocar[s_nocar++] = i;
+    }
+    s_nqtrk = 0;
+    for (int i = 0; i < s_ntrks; i++)
+        if (fg_trk_unlock(i) != 3 || fg_trk_unlocked(i) || s_all_cars) s_qtrk[s_nqtrk++] = i;
+}
+
+static int find_idx(const int *list, int n, int v) {
+    for (int i = 0; i < n; i++) if (list[i] == v) return i;
+    return 0;
+}
+
+static int wrap(int v, int d, int n) { return n > 0 ? ((v + d) % n + n) % n : 0; }
+
+/* ------------------------------------------------------------------ init */
+int fg_init(const char *base) {
+    strncpy(s_base, base, sizeof(s_base) - 1);
+    int n;
+    s_cars = load("nfs5.car", &n);
+    s_ncars = s_cars ? n / CAR_REC : 0;
+    s_trks = load("nfs5.trk", &n);
+    s_ntrks = s_trks ? n / TRK_REC : 0;
+    if (!s_ncars || !s_ntrks) return -1;
+    career_init(base);
+    build_lists();
+    memset(&g_race, 0, sizeof(g_race));
+    g_race.opponents = 4;
+    g_race.laps = 3;
+    g_race.difficulty = 1;
+    g_race.ko_opponents = 4;
+    g_race.damage = 1;      /* Game.Damage default on [0x4e5520] */
+    g_race.manual = 1;      /* Car.Transmission default index 0 = manual [0x5dab5c] */
+    g_race.track = s_qtrk[0];
+    for (int i = 0; i < s_nqcar; i++)
+        if (!strcmp(fg_car_sim(s_qcar[i]), "993coupe36") || !strcmp(fg_car_sim(s_qcar[i]), "Boxster25")) g_race.car = s_qcar[i];
+    if (!s_nqcar) return -2;
+    if (!fg_car(g_race.car)) g_race.car = s_qcar[0];
+    return 0;
+}
+
+/* ------------------------------------------------------------------ helpers */
+static void fmt_time(char *o, int n, int t64) {
+    int cs = t64 * 100 / 64;
+    snprintf(o, n, "%d:%02d.%02d", cs / 6000, cs / 100 % 60, cs % 100);
+}
+
+static int acc_is(const char *acc, const char *name) {
+    size_t l = strlen(name);
+    return !strncmp(acc, name, l) && (acc[l] == 0 || acc[l] == '(');
+}
+static const char *acc_param(const char *acc) {
+    const char *p = strchr(acc, '(');
+    return p ? p + 1 : "";
+}
+
+/* ------------------------------------------------------------------ accessors */
+int fg_text(const char *acc, char *o, int n) {
+    const char *prm = acc_param(acc);
+    if (career_text(acc, o, n)) return 1;
+    if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
+        int t = g_race.track;
+        if (!strncmp(prm, "DIFFICULTY", 10)) snprintf(o, n, "%s", fe_str(450 + fg_trk_difficulty(t)));
+        else if (!strncmp(prm, "RECORDTIME", 10)) {
+            int r = record_time(t, g_race.direction);
+            if (r > 0) fmt_time(o, n, r); else snprintf(o, n, "--:--.--");
+        } else snprintf(o, n, "%s", fe_str(fg_trk_title(t)));
+        return 1;
+    }
+    if (acc_is(acc, "Track1.Direction") || acc_is(acc, "Knockout.Direction")) { snprintf(o, n, "%s", fe_str(410 + g_race.direction)); return 1; }
+    if (acc_is(acc, "Track1.Traffic") || acc_is(acc, "Knockout.Traffic")) { snprintf(o, n, "%s", fe_str(403 - g_race.traffic)); return 1; }
+    if (acc_is(acc, "Track1.Laps") || acc_is(acc, "Knockout.Laps")) {
+        if (!fg_trk_circuit(g_race.track) && g_race.mode != MODE_KNOCKOUT) snprintf(o, n, "%s", fe_str(420));
+        else snprintf(o, n, "%s", fe_str(419 + g_race.laps));
+        return 1;
+    }
+    if (acc_is(acc, "Game.NumOpponents")) { snprintf(o, n, "%d", g_race.opponents); return 1; }
+    if (acc_is(acc, "Game.NumKOOpponents")) { snprintf(o, n, "%d", g_race.ko_opponents); return 1; }
+    if (acc_is(acc, "Game.Difficutly")) { snprintf(o, n, "%s", fe_str(450 + g_race.difficulty)); return 1; }
+    if (acc_is(acc, "zMergedList.Car") || acc_is(acc, "GenericCar.Car") || acc_is(acc, "CARSETTINGS.CAR")) {
+        snprintf(o, n, "%s", fg_car_name(g_race.car));
+        return 1;
+    }
+    if (acc_is(acc, "OpponentCar.Car")) {   /* 0x4f4fa0: same car, same era, same class, same era/class, random */
+        static const int ids[5] = {640, 642, 643, 644, 641};
+        snprintf(o, n, "%s", fe_str(ids[g_race.opp_mode % 5]));
+        return 1;
+    }
+    if (acc_is(acc, "GenericCar.Colour")) { snprintf(o, n, "%d", g_race.colour + 1); return 1; }
+    if (acc_is(acc, "Game.Damage")) { snprintf(o, n, "%s", fe_str(1500 + g_race.damage)); return 1; }
+    if (acc_is(acc, "Car.Traction")) { snprintf(o, n, "%s", fe_str(1500 + g_race.traction)); return 1; }
+    if (acc_is(acc, "Car.ABS")) { snprintf(o, n, "%s", fe_str(1500 + g_race.abs)); return 1; }
+    if (acc_is(acc, "Car.Roof")) { snprintf(o, n, "%s", fe_str(1509 + g_race.roof)); return 1; }
+    if (acc_is(acc, "Car.Transmission")) { snprintf(o, n, "%s", fe_str(g_race.manual ? 560 : 561)); return 1; }
+    return 0;
+}
+
+int fg_step(const char *acc, int d) {
+    if (career_step(acc, d)) return 1;
+    if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
+        int i = find_idx(s_qtrk, s_nqtrk, g_race.track);
+        for (int k = 0; k < s_nqtrk; k++) {
+            i = wrap(i, d, s_nqtrk);
+            if (!acc_is(acc, "LoopedTrack.Track") || fg_trk_circuit(s_qtrk[i])) break;
+        }
+        g_race.track = s_qtrk[i];
+        return 1;
+    }
+    if (acc_is(acc, "Track1.Direction") || acc_is(acc, "Knockout.Direction")) { g_race.direction = wrap(g_race.direction, d, 4); return 1; }
+    if (acc_is(acc, "Track1.Traffic") || acc_is(acc, "Knockout.Traffic")) { g_race.traffic = wrap(g_race.traffic, d, 4); return 1; }
+    if (acc_is(acc, "Track1.Laps") || acc_is(acc, "Knockout.Laps")) { g_race.laps = wrap(g_race.laps - 1, d, 8) + 1; return 1; }
+    if (acc_is(acc, "Game.NumOpponents")) { g_race.opponents = wrap(g_race.opponents, d, 8); return 1; }
+    if (acc_is(acc, "Game.NumKOOpponents")) { g_race.ko_opponents = wrap(g_race.ko_opponents - 1, d, 7) + 1; return 1; }
+    if (acc_is(acc, "Game.Difficutly")) { g_race.difficulty = wrap(g_race.difficulty, d, 3); return 1; }
+    if (acc_is(acc, "zMergedList.Car") || acc_is(acc, "GenericCar.Car")) {
+        g_race.car = s_qcar[wrap(find_idx(s_qcar, s_nqcar, g_race.car), d, s_nqcar)];
+        g_race.colour = 0;
+        return 1;
+    }
+    if (acc_is(acc, "OpponentCar.Car")) { g_race.opp_mode = wrap(g_race.opp_mode, d, 5); return 1; }
+    if (acc_is(acc, "GenericCar.Colour")) { g_race.colour = wrap(g_race.colour, d, fg_car_colours(g_race.car)); return 1; }
+    if (acc_is(acc, "Game.Damage")) { g_race.damage ^= 1; return 1; }
+    if (acc_is(acc, "Car.Traction")) { g_race.traction ^= 1; return 1; }
+    if (acc_is(acc, "Car.ABS")) { g_race.abs ^= 1; return 1; }
+    if (acc_is(acc, "Car.Roof")) { g_race.roof ^= 1; return 1; }
+    if (acc_is(acc, "Car.Transmission")) { g_race.manual ^= 1; return 1; }
+    return 0;
+}
+
+int fg_list(const char *acc, int i, char *o, int n) { return career_list(acc, i, o, n); }
+int fg_list_sel(const char *acc, int set) { return career_list_sel(acc, set); }
+
+float fg_value(const char *acc) { return career_value(acc); }
+
+int fg_enabled(const FeCtl *c) {
+    /* multiplayer is not part of the port */
+    if (!strcmp(c->cb, "SETTYPEMULTIPLAYER")) return 0;
+    return career_enabled(c);
+}
+
+void fg_enter(const char *screen, const char *cblist) {
+    (void)cblist;
+    build_lists();
+    career_enter(screen);
+}
+
+int fg_can_race(const char *screen) { return career_can_race(screen); }
+
+int fg_callback(const char *cb, const char *dest) {
+    (void)dest;
+    int r = career_callback(cb);
+    if (r != CB_UNKNOWN) return r;
+    if (!strcmp(cb, "SETTYPEQUICKRACE")) { g_race.mode = MODE_QUICK; return 0; }
+    if (!strcmp(cb, "SETTYPEKNOCKOUT")) { g_race.mode = MODE_KNOCKOUT; return 0; }
+    if (!strcmp(cb, "SETTYPEQUICKKNOCKOUT")) { g_race.mode = MODE_QUICKKO; return 0; }
+    if (!strcmp(cb, "TRACK1INC")) { fg_step("Track1.Track", 1); return -1; }
+    if (!strcmp(cb, "TRACK1DEC")) { fg_step("Track1.Track", -1); return -1; }
+    if (!strcmp(cb, "GOBACK")) return 0;
+    if (!strcmp(cb, "GOBACKMINUSONE")) { fe_back(2); return -1; }
+    if (!strcmp(cb, "PLAYGAME")) return FE_RACE;
+    if (!strcmp(cb, "CHEATALLCARS")) { s_all_cars = 1; build_lists(); return -1; }
+    return 0;
+}
+
+void fg_draw_ctl(const FeCtl *c, int focused) {
+    (void)focused;
+    char buf[96];
+    switch (c->type) {
+    case CT_CAR3D:
+        fe_text(4, c->x + c->w / 2, c->y + c->h / 2, fg_car_name(g_race.car), 0xFFFFFFFF, 1);
+        break;
+    case CT_COLORBOX:
+        if (fg_text(c->acc, buf, sizeof(buf))) {
+            uint32_t col = fg_car_colour_rgb(g_race.car, g_race.colour);
+            fe_rect(c->x + c->w - 22, c->y + 2, 18, c->h - 4, 0xFF000000 | col);
+        }
+        break;
+    default:
+        career_draw_ctl(c, focused);
+        break;
+    }
+}
+
+/* opponent cars for a quick race (0x4f4fa0): mode 0 the player's car, 1 same era (+0x1b0), 2 same class (+0x1ac),
+   3 both, 4 any car of the opponent list; each with a random paint option */
+static uint32_t s_rnd = 12345;
+static int rnd(int n) { s_rnd = s_rnd * 1103515245u + 12345u; return n > 0 ? (int)((s_rnd >> 16) % (uint32_t)n) : 0; }
+void fg_pick_opponents(int n, int *cars, int *paints) {
+    const uint8_t *me = fg_car(g_race.car);
+    int32_t era = s32(me + 0x1b0), cls = s32(me + 0x1ac);
+    for (int k = 0; k < n; k++) {
+        int pool[160], np = 0;
+        for (int j = 0; j < s_nocar; j++) {
+            const uint8_t *r = fg_car(s_ocar[j]);
+            int ok = g_race.opp_mode == 4 || (g_race.opp_mode == 1 && s32(r + 0x1b0) == era) ||
+                     (g_race.opp_mode == 2 && s32(r + 0x1ac) == cls) ||
+                     (g_race.opp_mode == 3 && s32(r + 0x1b0) == era && s32(r + 0x1ac) == cls);
+            if (ok) pool[np++] = s_ocar[j];
+        }
+        cars[k] = g_race.opp_mode == 0 || !np ? g_race.car : pool[rnd(np)];
+        paints[k] = rnd(fg_car_colours(cars[k]));
+    }
+}
+void fg_seed(uint32_t s) { s_rnd = s; }

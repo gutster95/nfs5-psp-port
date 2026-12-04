@@ -33,6 +33,8 @@
 #include "engine.h"
 #include "me.h"
 #include "game.h"
+#include "fe.h"
+#include "fe_game.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -87,6 +89,14 @@ static int read_index(void) {
 static int is_porsche(const char *n) {
     return strncmp(n, "eas", 3) && strncmp(n, "eden", 4) && strncmp(n, "cop", 3) && strcmp(n, "postship");
 }
+
+/* index of a converted model by name, case-insensitive (catalogue names: "Boxster", "Cop930") */
+static int model_index(const char *model) {
+    for (int i = 0; i < g_ncars; i++)
+        if (!strcasecmp(g_cars[i], model)) return i;
+    return -1;
+}
+int fg_model_available(const char *model) { return model_index(model) >= 0; }
 
 static int find_name(char list[][32], int n, const char *name) {
     for (int i = 0; i < n; i++)
@@ -195,6 +205,9 @@ static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
 
 typedef struct {
     int track, car, opponents, view, me, traffic, manual, difficulty;
+    int cat[MAX_CARS];        /* front end: nfs5.car index per racer (-1: g_cars model of `car`) */
+    uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
+    int laps, direction;
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -319,15 +332,31 @@ static int load_race(const Setup *su, char *err, int errn) {
             tk = (tk + 2) % g_ncars;
         }
     }
+    for (int i = 0; i < g_nrc; i++)
+        if (su->cat[0] >= 0 && su->cat[i] >= 0) names[i] = model_index(fg_car_model(su->cat[i]));
     for (int i = 0; i < g_nrc + g_ntr; i++) {
         snprintf(p, sizeof(p), "%sdata/cars/%s.car", g_base, g_cars[names[i]]);
         e = car_load(&g_models[g_nmodels], p);
         if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
         CarModel *m = &g_models[g_nmodels];
-        car_make_clut(m, m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
-        snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
-        car_params_load(&g_params[i], p, i == 0 ? su->manual : 0);
-        g_bank[i] = load_car_sound(g_cars[names[i]]);
+        int cat = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
+        car_make_clut(m, cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
+        if (cat >= 0) {   /* the catalogue variant's own .sim and sound bank (nfs5.car +0xb1, +0x179) */
+            char phy[320], sim[64];
+            snprintf(sim, sizeof(sim), "%s", fg_car_sim(cat));
+            for (char *c = sim; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
+            snprintf(p, sizeof(p), "%sdata/sims/%s.sim", g_base, sim);
+            snprintf(phy, sizeof(phy), "%sdata/cars/%s.phy", g_base, g_cars[names[i]]);
+            car_params_load(&g_params[i], p, phy, i == 0 ? su->manual : 0);
+            char bank[64];
+            snprintf(bank, sizeof(bank), "%sdata/sound/%s.snd", g_base, (const char *)fg_car(cat) + 0x179);
+            g_bank[i] = audio_bank_load(bank, (const char *)fg_car(cat) + 0x179);
+            if (g_bank[i] < 0) g_bank[i] = load_car_sound(g_cars[names[i]]);
+        } else {
+            snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
+            car_params_load(&g_params[i], p, NULL, i == 0 ? su->manual : 0);
+            g_bank[i] = load_car_sound(g_cars[names[i]]);
+        }
         memset(&g_veh[i], 0, sizeof(g_veh[i]));
         g_veh[i].p = &g_params[i];
         car_wheels_from_model(m, g_veh[i].wg);
@@ -371,6 +400,7 @@ typedef struct {
     int traffic;        /* traffic cars (default 0) */
     int music;          /* play music during the race (default 1) */
     int difficulty;
+    char keys[256];     /* mode fe: key script (U D L R X O S=start, P screenshot, W wait) */
 } AutoCfg;
 
 static void read_autotest(AutoCfg *a) {
@@ -388,12 +418,13 @@ static void read_autotest(AutoCfg *a) {
     char line[256];
     while (fgets(line, sizeof(line), f)) {
         line[strcspn(line, "\r\n")] = 0;
-        if (!strncmp(line, "mode ", 5)) a->mode = !strcmp(line + 5, "shots") ? 1 : 2;
+        if (!strncmp(line, "mode ", 5)) a->mode = !strcmp(line + 5, "shots") ? 1 : !strcmp(line + 5, "fe") ? 3 : 2;
         else if (!strncmp(line, "car ", 4)) strncpy(a->car, line + 4, 31);
         else if (!strncmp(line, "me ", 3)) a->me = atoi(line + 3);
         else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
         else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
+        else if (!strncmp(line, "keys ", 5)) strncpy(a->keys, line + 5, sizeof(a->keys) - 1);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
             if (!strcmp(line + 7, "all")) a->all_tracks = 1;
@@ -466,6 +497,7 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
 }
 
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
+static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     static SceneIn in_buf[2];
     SceneStats st[2];
@@ -501,6 +533,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         sceCtrlPeekBufferPositive(&pad, 1);
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
+        if (g_fe_auto_frames > 0) {   /* front-end autotest: drive by autopilot, then a screenshot */
+            g_autopilot = 1;
+            if (--g_fe_auto_frames == 0) { save_bmp("shot_fe_race.bmp", prev_fb); break; }
+        }
         if (!script) {
             if (pressed & PSP_CTRL_START) break;
             if (pressed & PSP_CTRL_LEFT) g_autopilot ^= 1;
@@ -848,6 +884,46 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     return script ? 1 : 0;
 }
 
+/* ------------------------------------------------------------ front end ---- */
+/* the race the front end set up (g_race) -> Setup */
+static void fe_race_setup(Setup *su) {
+    char name[48];
+    snprintf(name, sizeof(name), "%s", fg_trk_name(g_race.track));
+    su->track = 0;
+    for (int i = 0; i < g_ntracks; i++) if (!strcasecmp(g_tracks[i], name)) su->track = i;
+    su->opponents = g_race.mode == MODE_QUICK ? g_race.opponents : g_race.ko_opponents;
+    static const int traffic_cars[4] = {0, 3, 5, 8};   /* none, light, medium, heavy */
+    su->traffic = traffic_cars[g_race.traffic & 3];
+    su->manual = g_race.manual;
+    su->difficulty = g_race.difficulty;
+    su->laps = g_race.laps;
+    su->direction = g_race.direction;
+    su->view = 1;
+    su->me = 1;
+    su->cat[0] = g_race.car;
+    su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
+    int cars[MAX_CARS], paints[MAX_CARS];
+    fg_seed((uint32_t)now_us());
+    fg_pick_opponents(su->opponents, cars, paints);
+    for (int i = 0; i < su->opponents; i++) {
+        su->cat[1 + i] = cars[i];
+        su->paint[1 + i] = fg_car_colour_rgb(cars[i], paints[i]);
+    }
+    su->car = model_index(fg_car_model(g_race.car));
+    if (su->car < 0) su->car = 0;
+}
+
+static void fe_loading_screen(int fb) {
+    sceGuStart(GU_DIRECT, g_main_list[0]);
+    sceGuDrawBufferList(GU_PSM_5650, (void *)(fb * FB_BYTES), BUF_W);
+    sceGuClearColor(0xFF000000);
+    sceGuClear(GU_COLOR_BUFFER_BIT);
+    fe_text(2, SCR_W / 2, SCR_H / 2 - 8, "Loading", 0xFFFFFFFF, 1);
+    sceGuFinish();
+    sceGuSync(0, 0);
+    sceDisplaySetFrameBuf(vram_abs(fb * FB_BYTES), BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
+}
+
 /* ------------------------------------------------------------ menu --------- */
 static void menu_draw(const Setup *su, int field, const char *msg) {
     static int fbsel = 0;
@@ -931,9 +1007,10 @@ int main(int argc, char **argv) {
     }
 
     Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4, 0, 1};
+    su.cat[0] = -1;
     AutoCfg at;
     read_autotest(&at);
-    if (at.mode) {
+    if (at.mode == 1 || at.mode == 2) {
         char p[320];
         make_path(p, sizeof(p), "results.txt");
         FILE *res = fopen(p, "w");
@@ -971,45 +1048,81 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    /* the front end: the original layouts */
+    FILE *fres = NULL;
+    if (at.mode == 3) { char rp[320]; make_path(rp, sizeof(rp), "results.txt"); fres = fopen(rp, "w"); }
+    int fe_e = fe_init(g_base), fg_e = fe_e ? 0 : fg_init(g_base);
+    if (fres) { fprintf(fres, "fe_init %d fg_init %d\n", fe_e, fg_e); fflush(fres); }
+    if (fe_e || fg_e) {
+        snprintf(msg, sizeof(msg), "data/fe missing or incomplete - run tools/fe_data.py");
+        Setup su0 = {0, 0, 0, 1, 0};
+        menu_draw(&su0, -1, msg);
+        sceKernelDelayThread(8000000);
+        sceKernelExitGame();
+        return 0;
+    }
+    fe_reset("GameSetup");
     music_play("menu");
-    int field = 0;
+    const char *keys = at.mode == 3 ? at.keys : NULL;
+    int kpos = 0, kwait = 30, nshot = 0;
     unsigned int old = PSP_CTRL_CROSS;
+    int fb = 0;
     for (;;) {
-        menu_draw(&su, field, msg);
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
+        if (keys) {   /* scripted input: one key every 10 frames */
+            pad.Buttons = 0;
+            if (kwait > 0) kwait--;
+            else if (!keys[kpos]) break;
+            else {
+                static const struct { char k; unsigned b; } km[] = {{'U', PSP_CTRL_UP}, {'D', PSP_CTRL_DOWN},
+                    {'L', PSP_CTRL_LEFT}, {'R', PSP_CTRL_RIGHT}, {'X', PSP_CTRL_CROSS}, {'O', PSP_CTRL_CIRCLE},
+                    {'S', PSP_CTRL_START}, {'T', PSP_CTRL_TRIANGLE}};
+                char k = keys[kpos++];
+                for (unsigned i = 0; i < sizeof(km) / sizeof(km[0]); i++) if (km[i].k == k) pad.Buttons = km[i].b;
+                if (k == 'P') { char nm[32]; snprintf(nm, sizeof(nm), "shot_fe%02d.bmp", nshot++); save_bmp(nm, fb); }
+                kwait = k == 'W' ? 60 : 10;
+            }
+        }
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
-        if (pressed & PSP_CTRL_START) break;
-        if (pressed & PSP_CTRL_UP) field = (field + 7) % 8;
-        if (pressed & PSP_CTRL_DOWN) field = (field + 1) % 8;
-        int d = (pressed & PSP_CTRL_RIGHT) ? 1 : (pressed & PSP_CTRL_LEFT) ? -1 : 0;
-        if (d) {
-            if (field == 0) su.track = (su.track + d + g_ntracks) % g_ntracks;
-            if (field == 1) su.car = (su.car + d + g_ncars) % g_ncars;
-            if (field == 2) su.opponents = (su.opponents + d + 8) % 8;
-            if (field == 5) su.traffic = (su.traffic + d + 9) % 9;
-            if (field == 3) su.view = (su.view + d + 4) % 4;
-            if (field == 4) su.me ^= 1;
-            if (field == 6) su.manual ^= 1;
-            if (field == 7) su.difficulty = (su.difficulty + d + 3) % 3;
-        }
-        if (pressed & PSP_CTRL_CROSS) {
-            msg[0] = 0;
-            menu_draw(&su, field, "Loading ...");
-            if (load_race(&su, msg, sizeof(msg)) == 0) {
+        int act = fe_update(pad.Buttons, pressed);
+        if (fres && pressed) { fprintf(fres, "key %x screen %s act %d\n", pressed, fe_screen(), act); fflush(fres); }
+        if (act == FE_QUIT) break;
+        if (act == FE_RACE) {
+            fe_race_setup(&su);
+            if (fres) { fprintf(fres, "setup track=%d car=%d opp=%d cat0=%d cat1=%d\n", su.track, su.car, su.opponents, su.cat[0], su.cat[1]); fflush(fres); }
+            fe_loading_screen(fb ^= 1);
+            int lr = load_race(&su, msg, sizeof(msg));
+            if (fres) { fprintf(fres, "load %d %s\n", lr, msg); fflush(fres); }
+            if (lr == 0) {
                 if (su.me && !me_active()) {
                     int r = me_start();
-                    if (r <= 0) { su.me = 0; snprintf(msg, sizeof(msg), "Media Engine not available (%d)", r); }
+                    if (r <= 0) su.me = 0;
                 }
-                at.mode = 0;
-                run_race(&su, &at, NULL);
-                msg[0] = 0;
-                if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; }
-            }
+                AutoCfg free_run;
+                memset(&free_run, 0, sizeof(free_run));
+                if (keys) { g_fe_auto_frames = 240; free_run.music = 1; }
+                run_race(&su, &free_run, NULL);
+                if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
+                if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
+            } else fe_message(msg);
+            music_play("menu");
             old = 0xFFFFFFFF;
+            continue;
         }
+        fb ^= 1;
+        sceGuStart(GU_DIRECT, g_main_list[0]);
+        sceGuDrawBufferList(GU_PSM_5650, (void *)(fb * FB_BYTES), BUF_W);
+        sceGuClearColor(0xFF000000);
+        sceGuClear(GU_COLOR_BUFFER_BIT);
+        fe_draw();
+        sceGuFinish();
+        sceGuSync(0, 0);
+        sceDisplayWaitVblankStart();
+        sceDisplaySetFrameBuf(vram_abs(fb * FB_BYTES), BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
     }
+    if (fres) { fprintf(fres, "done\n"); fclose(fres); }
     sceKernelExitGame();
     return 0;
 }

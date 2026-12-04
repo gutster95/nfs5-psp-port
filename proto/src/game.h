@@ -89,7 +89,7 @@ typedef struct {
     int placed;
 } Vehicle;
 
-void car_params_load(CarParams *p, const char *sim_path, int manual);   /* also reads the .phy next to it */
+void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);   /* .sim + .phy (NULL: next to the .sim) */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */

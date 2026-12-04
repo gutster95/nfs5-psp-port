@@ -72,7 +72,7 @@ void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty) {
 }
 
 /* .sim (the game's record) + .phy (converter: box, body points, model name) */
-void car_params_load(CarParams *p, const char *sim_path, int manual) {
+void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual) {
     uint8_t d[328];
     memset(p, 0, sizeof(*p));
     FILE *f = fopen(sim_path, "rb");
@@ -86,9 +86,9 @@ void car_params_load(CarParams *p, const char *sim_path, int manual) {
     if (!(p->redline > 3000)) p->redline = 6000;
     /* .phy next to the .sim */
     char phy[320];
-    snprintf(phy, sizeof(phy), "%s", sim_path);
+    snprintf(phy, sizeof(phy), "%s", phy_path ? phy_path : sim_path);
     char *dot = strrchr(phy, '.');
-    if (dot) strcpy(dot, ".phy");
+    if (dot && !phy_path) strcpy(dot, ".phy");
     f = fopen(phy, "rb");
     uint8_t h[40];
     int np = 0;

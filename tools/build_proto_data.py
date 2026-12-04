@@ -32,8 +32,13 @@ MAX_TEX = 128
 
 # ---------------------------------------------------------------- FSH -------
 def fsh_images(data):
-    """name -> PIL RGBA image (top mip level)."""
-    out = {}
+    """name -> PIL RGBA image (top mip level); a repeated name keeps the last image."""
+    return {name: img for name, img in fsh_shapes(data) if img is not None}
+
+
+def fsh_shapes(data):
+    """[(name, PIL RGBA image or None)] in directory order (top mip level)."""
+    out = []
     n = struct.unpack_from("<I", data, 8)[0]
     for i in range(n):
         name, off = struct.unpack_from("<4sI", data, 16 + i * 8)
@@ -79,11 +84,11 @@ def fsh_images(data):
                     al = np.full_like(a, 255)
                 pal = np.stack(cols + [al], axis=1).astype(np.uint8)
             else:
+                out.append((name.decode("latin1"), None))
                 continue
             pal = np.concatenate([pal, np.zeros((max(0, 256 - len(pal)), 4), np.uint8)])
             img = Image.fromarray(pal[idx].reshape(h, w, 4), "RGBA")
-        if img is not None:
-            out[name.decode("latin1")] = img
+        out.append((name.decode("latin1"), img))
     return out
 
 

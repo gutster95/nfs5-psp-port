@@ -1,0 +1,59 @@
+# Content plan: everything of the PC game except multiplayer
+
+Goal (user, 2026-12-04): the game 1:1 on the PSP, content-complete, multiplayer excluded.
+Sources: the game's own data (layouts, strings, catalogues, art), the prsche-disasm recovery (`ref/`), and the
+Porsche.exe pseudo-C export (`ref/pexe/decompiled.c`, from prsche-disasm research/v2; another exe build, same
+game logic) for rules that the data does not hold.
+
+## Front end
+The original front end is data-driven: 99 layouts (`FEData/Layouts/*.lay`, 640x480, INI sections, one per
+control), 70 control types (`FEData/Controls/*.ctr`), strings (`festrings`), Univers bitmap fonts (`*.ffn`),
+FSH art, 3D rooms (`FEData/Models`: garage, dealer, factory, track, victory). The port interprets the original
+layouts instead of redrawing menus:
+- `tools/fe_data.py` compiles each layout: static graphics (pictures, gouraud boxes, rectangles, glinty
+  lines) are pre-rendered into a 480x272 background; dynamic controls (buttons, combo sliders, lists, accessor
+  watches, labels, 3D car) go into a control table with positions scaled by 0.75 / 0.567.
+- Fonts are substituted by the original font closest to 0.6x size (UniversC11b -> Univers7b, 17b -> 10b ...),
+  so text stays crisp.
+- The runtime (`fe.c`) implements the control types, the accessors (`Track1.Track`, `OwnedCars.Car`, ...) and
+  the callbacks (`SETTYPEQUICKRACE`, `BUYCAR`, ...), navigation by d-pad between focusable controls.
+
+## Checklist
+Status: [ ] open, [~] partial, [x] done.
+
+### Infrastructure
+- [ ] FE data converter (strings, fonts, layouts, art) + previewer
+- [ ] FE runtime (screens, controls, navigation, transitions, music per screen)
+- [ ] Profiles: create/select player, save/load (`.sav` sections: PlayerInfo, Tournament, Missions,
+      PartsMarket, UsedCarMarket, TrackRecords, Personalities, Knockout, CDPlayer)
+- [ ] 3D rooms behind menus (garage, dealer, factory, track, victory) + 3D car control
+
+### Racing
+- [x] Original vehicle model, collision, AI (racers)
+- [ ] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
+- [ ] Direction forward/reverse, traffic on/off, laps setting
+- [ ] Car settings: damage on/off, roof, traction control, ABS, transmission
+- [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
+- [ ] Damage affecting handling (original zones)
+- [ ] Track records (per track, reset), record display
+- [ ] Cameras (original set incl. cockpit/interior view), HUD options (map, opponent list, speedo units ...)
+- [ ] Replays (save/load/play)
+- [ ] All 109 car variants from `nfs5.car` (models, sims, colours, trim packages, interior colour)
+
+### Modes
+- [ ] Quick race (single race)
+- [ ] Knockout, quick knockout
+- [ ] Test drive (dealer, used car, practice run)
+- [ ] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
+      parts (`nfs5.prt`), repair, paint shop, car setup, prize cars, end of era
+- [ ] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios), briefings, maps, team profiles,
+      levels/badges, prize cars
+
+### Extras
+- [ ] Porsche Chronicle (timeline, pictures, texts, movies)
+- [ ] Showcase (per-car pictures and texts)
+- [ ] Options: audio (volumes, CD player playlist), display/HUD, controls, cameras, credits
+- [ ] Movies (`FEData/Movies/*.mad`, EA MAD) — needs a converter path
+
+## Not planned
+- Multiplayer (all `Comms`, `PeerToPeer`, `udpip`, `serverlist`, chat screens).
