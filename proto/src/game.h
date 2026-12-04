@@ -2,6 +2,7 @@
 #ifndef GAME_H
 #define GAME_H
 #include "engine.h"
+#include "orig.h"
 
 /* ---- road collision (collide.c) ---- */
 typedef struct { float x0, z0, x1, z1, y0, y1; } WallSeg;   /* wall: xz segment and its height range */
@@ -36,17 +37,13 @@ float path_track(const Track *t, int *idx, float x, float z, float *frac);
 
 /* ---- vehicle physics (physics.c) ---- */
 typedef struct {
-    char name[40];
-    float mass, wheelbase, cg_front;     /* cg_front: share of the weight on the front axle */
-    int ngears;
-    float gear[8], reverse, final_drive;
-    float torque[21];                    /* N*m at 0, 500, 1000 ... rpm */
-    int ntorque;
-    float redline, top_speed;            /* rpm, m/s */
-    float front_drive;                   /* share of drive torque on the front axle (0 = RWD) */
-    float tyre_r;                        /* m */
-    /* derived */
-    float max_power, drag_k, brake_torque, iz, grip;
+    char name[40], model[12];            /* .sim variant name, AICarData model (tyre type, 959 weight) */
+    float mass, wheelbase, redline;      /* kg, m, rpm (HUD, audio, AI) */
+    float grip;                          /* AI: tyre grip relative to a 993 */
+    OSpecs os;                           /* original carSpecs after Sim_Load / Sim_DeriveFields */
+    float half[3];                       /* collision box half extents (original body frame) */
+    float pts[OCAR_MAX_POINTS][3];       /* body points (BndP), the first four are the wheel contacts */
+    int npts;
 } CarParams;
 
 typedef struct {
@@ -57,6 +54,10 @@ typedef struct {
 typedef struct {
     /* inputs */
     float steer_in, throttle, brake;     /* steer -1..1 (+ = left) */
+    float handbrake;                     /* 0..1, locks the rear wheels */
+    int manual, shift_req;               /* manual gearbox: shift request +1 up, -1 down */
+    float dmg[4];                        /* damage zones 0..1 (front, rear, left, right): handling effects */
+    float air_time;                      /* seconds without ground contact */
     /* state */
     float px, py, pz, vx, vy, vz;        /* world */
     float yaw, yaw_rate, pitch, pitch_rate, roll, roll_rate;
@@ -72,19 +73,30 @@ typedef struct {
     float lat, path_frac;
     int laps;
     float progress;                      /* laps * npath + slice + frac */
-    float stuck_time, wall_time;
+    float stuck_time, wall_time, wall_gap;
     int dir;                             /* traffic: -1 drives against the centre-line direction */
     float hit[4];                        /* impacts since the last read: velocity change (m/s) at the front, rear,
                                             left, right (collected by the physics, consumed by the damage model) */
+    float impact;                        /* strongest collision since the last read (crash sound, m/s) */
+    int ai;                              /* driven by the AI (original: steering smoothing, automatic box) */
+    float cpos[3], cax[3][3], ppos[3], pax[3][3];   /* render pose after the last / previous 64 Hz step */
+    float rpos[3], rax[3][3];            /* interpolated render pose of this frame */
     const CarParams *p;
     WheelGeo wg[4];
+    OCar oc;                             /* the original vehicle state */
 } Vehicle;
 
-void car_params_load(CarParams *p, const char *sim_path);
+void car_params_load(CarParams *p, const char *sim_path, int manual);   /* also reads the .phy next to it */
+extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
+int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
+void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
+void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose between the last two steps */
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);
-/* one fixed step for all cars (physics, road contact, walls, car-car collisions) */
+/* one 64 Hz scheduler step of the original model for all cars, then laps and resets */
 extern int g_upshifts, g_downshifts, g_hunts;   /* gearbox statistics (bench) */
+extern const Vehicle *g_air_car;
+extern float g_air_max;
 void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h);
 /* model matrix of the body and the four wheel matrices (column major) */
 void vehicle_matrices(const Vehicle *v, float *body, float wheel[4][16]);

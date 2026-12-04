@@ -1,0 +1,138 @@
+/* The original NFS5 vehicle model and track collision (Porsche.exe), ported to C for the PSP.
+ *
+ * Source: the behaviour recovered from Porsche.exe by the prsche-disasm project (MIT,
+ * https://github.com/xfynx/prsche-disasm, iteration 012 `original_vehicle`, `original_contact`,
+ * `original_pair`, `original_support*`). Function names and field names keep the original addresses and
+ * car-struct offsets so the port can be checked against that work. The original computes on the x87 stack;
+ * this port computes in single precision (the PSP FPU has no double).
+ *
+ * Everything here runs in the original world: left-handed, y up, metres, unmirrored track coordinates
+ * (tools/collision_data.py writes the collision data that way). physics.c converts to the renderer's
+ * mirrored-x space.
+ *
+ * Scheduler (Sched_Step 0x414ff0): 64 steps per second. Even steps run the 32 Hz queue (track locate, inputs,
+ * planar dynamics, ground contact, collisions); every step integrates position and orientation. */
+#ifndef ORIG_H
+#define ORIG_H
+#include <stdint.h>
+
+/* ---- carSpecs (car+0x760, 0x1c4 bytes): the .sim record after Sim_Load / Sim_DeriveFields ---- */
+typedef union { float f; int32_t i; } OWord;
+typedef struct { OWord w[0x1c4 / 4]; } OSpecs;
+#define OS_F(s, off) ((s)->w[(off) >> 2].f)
+#define OS_I(s, off) ((s)->w[(off) >> 2].i)
+/* model: AICarData name (GT1/GT2/GT3/935 select tyre type 2, 959 sets the front weight); manual: 1 = manual box
+   (drive factors x1.05). Tuning: the Quick Race defaults (fe.txt, tyre pressures 30). */
+void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual);
+
+/* ---- collision world (tracks/<name>.col) ---- */
+typedef struct {
+    float v[4][3];
+    float center[3], normal[3], tangent[3];
+    uint16_t flags;          /* material word: low nibble = surface (grip table row, bounce) */
+    uint8_t nv, winding;
+} OPoly;
+typedef struct { float a[3], b[3]; uint16_t word; } OEdge;
+typedef struct {
+    OPoly *poly; int npoly;
+    OEdge *edge; int nedge;
+    float x0, z0, cell; int nx, nz;
+    uint32_t *pstart, *pidx;      /* per cell: polygon indices */
+    uint32_t *estart, *eidx;      /* per cell: edge indices */
+    uint32_t *estamp; uint32_t stamp;
+    int autobahn;                 /* g_TrackIsAutobahn */
+    int bytes;
+} OWorld;
+int oworld_load(OWorld *w, const char *path);   /* 0 = ok */
+void oworld_free(OWorld *w);
+
+/* support owner (0x474060 / 0x474420 / 0x4745f0): the polygon under a point, cached */
+typedef struct { int poly; uint8_t changed, missing; uint16_t flags; } OOwner;
+
+/* ---- car ---- */
+typedef struct {
+    float query[3], point[3], normal[3], disp[3];
+    float gap, compression, load, angle, noise[3];
+    int airborne;
+    float spin, cancel_normal;
+    /* tyre record (V2) */
+    int alt_grip, surface;
+    float lat, f94, lng, cancel_lat, cancel_long, demand, grip, steer, skid;
+    int locked, is_front;
+} OWheel;
+
+#define OCAR_MAX_POINTS 40
+typedef struct OCar {
+    const OSpecs *s;
+    int res_14, res_20, res_24, res_518;      /* steering rate limit, traction control, ABS, light mode */
+    int auto_box;                              /* [0x658098]: 1 = automatic */
+    uint16_t body_surface_2c;
+    uint8_t active_7f, frozen_7d, ground_on_7c, reortho_80;
+    float field_84;
+    int npoints;
+    float body_points[OCAR_MAX_POINTS][3], world_points[OCAR_MAX_POINTS][3];
+    float pos[3], vel[3], vel_dir[3], speed_35c;
+    float ax[3][3];                            /* rows R (right), U (up), F (forward) */
+    float ang[3];                              /* angular velocity, turns/s, world */
+    float ground_right_39c, ground_up_3a0, ground_fwd_3a4;
+    float half[3];                             /* collision box half extents +0x3a8 */
+    float alt_normal[3], alt_base[3];          /* +0x3e8, +0x400 */
+    float ground_ay_40c;
+    uint16_t wheels_off_418;
+    float ground_41c, ground_vy_420, height_424, height_428;
+    int surface_464;
+    float gnd[3][3];                           /* ground frame rows right / normal / forward +0x490 */
+    float damage[10];                          /* zone damage +0x4e4 (0..100) */
+    float flip_504;
+    uint8_t flags_52c, flags_52d;
+    int field_540, field_544, limiter_548;
+    float boost_54c;
+    OWheel w[4];
+    float steer_smooth[2], landing_ad0;
+    int field_b50, field_d2c;
+    float ang_accel_d34[3], accel_d40[3], accel_d4c[3], vel_g[3], ang_g[3];
+    /* controls / gearbox */
+    uint8_t gas_d7c, brake_d7d; int8_t gear_req_d7e; uint8_t gas_eff_d7f, brake_eff_d80;
+    int8_t prev_gear_d81, gear_d82; uint8_t downshift_d83; int8_t shift_timer_d84;
+    uint8_t handbrake_d85;
+    int steer_in_d90, steer_d94, reverse_d98;
+    int ai_da8, start_db0;
+    float rpm_db4;
+    int spin_rear_db8, spin_front_dbc;
+    float slip_ratio_dc0, pitch_filter_dc4, roll_filter_dc8, filter_e04, filter_e08;
+    /* per-car copies of the step globals */
+    float throttle, brake, steer_abs;          /* g_Throttle, g_Brake, g_SteerAbs */
+    int front_contact, rear_contact;
+    float gravity_local[3];
+    OOwner owner[4];                           /* wheel support owners (w+4) */
+    OOwner body;                               /* car+8 */
+    /* inputs for the next 32 Hz step (Car_ReadInputs) */
+    uint8_t in_gas, in_brake, in_handbrake; int in_steer; int in_event;   /* event 2 shift up, 3 shift down */
+    /* outputs for the game */
+    float impact_430;                          /* strength of the current impact (+0x430) */
+    float impact_max;                          /* strongest impact since the game last read it */
+    int edge_contacts;                         /* barrier contacts since the last read */
+    float mass, inv_mass, inertia, inv_inertia, radius;   /* collision view (sim mass / 128, I = 6m) */
+    int other_434;                             /* pair contact flag of the last impact */
+} OCar;
+
+/* a car at rest in neutral with the body points (car frame) and box half extents; flags_52c bit 0 = racer */
+void ocar_init(OCar *c, const OSpecs *s, const float half[3], const float (*pts)[3], int npts, int racer);
+/* pose: position (box centre) and body axes rows R, U, F; places the body on the ground (GroundAdapter.place) */
+void ocar_place(OCar *c, const OWorld *w, const float pos[3], const float ax[3][3]);
+/* Car_ResetDriveState 0x49e220 + 0x40f400: inputs, gear (1st with the automatic box), rpm, wheel records,
+   angular velocity; start counter 0x3c (a short brake hold) */
+void ocar_reset_drive(OCar *c);
+
+/* global scheduler state */
+extern int g_osched;          /* g_SchedStep [0x606ac4] */
+extern int g_odamage;         /* DAMAGE option [0x657a2c]: zone damage and the flip event */
+void orig_seed(uint32_t seed);
+/* race start: the scheduler at the green light (0x1c0), every car's start counter running */
+void orig_race_start(OCar **cars, int n);
+/* one 64 Hz scheduler step for all cars (cars[0..n)) */
+void orig_step(OCar **cars, int n, const OWorld *w);
+
+/* engine/tyre helpers for the game layer */
+static inline int ocar_gear(const OCar *c) { return c->gear_d82; }   /* 0 R, 1 N, 2.. 1st.. */
+#endif

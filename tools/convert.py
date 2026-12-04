@@ -43,6 +43,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import car_model as cm  # noqa: E402
+import collision_data as coll  # noqa: E402
 import ea_audio as ea  # noqa: E402
 import nfs5model as m  # noqa: E402
 from build_proto_data import fsh_images  # noqa: E402
@@ -431,6 +432,28 @@ def copy_sim(root, car, out_path):
     return os.path.basename(f)
 
 
+# model name (AICarData stem, res+0x2a8) for a .sim stem; Sim_DeriveFields picks the tyre type (GT1/GT2/GT3/935)
+# and the 959's front weight from it
+SIM_MODELS = [('356A', '356A'), ('356B', '356B'), ('356', '356'), ('550', '550a'), ('901', '901'), ('914', '914'),
+              ('928', '928'), ('930T', '930t'), ('935', '935'), ('944', '944'), ('959', '959'), ('964', '964'),
+              ('965T', '965t'), ('9936', '993'), ('993T', '993t'), ('993', '993'), ('996T', '996t'), ('996', '996'),
+              ('GT1', 'Gt1'), ('GT2', 'Gt2'), ('GT3', 'Gt3'), ('boxster', 'boxster'), ('default', 'default')]
+
+
+def sim_model(stem):
+    low = stem.lower()
+    return next((m for p, m in SIM_MODELS if low.startswith(p.lower())), 'default')
+
+
+def build_collision(root, track, animdefs, out_path):
+    """tracks/<name>.col: the original support polygons and barrier edges (tools/collision_data.py)."""
+    d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
+    polys, st = coll.track_support(d, animdefs)
+    edges = coll.track_edges(load_raw(os.path.join(root, 'GameData', 'Track', track + '.edg')))
+    n = coll.write_track_col(out_path, polys, edges)
+    return dict(support=n, edges=len(edges), skipped_special=st['special'])
+
+
 def load_raw(path):
     with open(path, 'rb') as fh:
         return fh.read()
@@ -576,6 +599,7 @@ def main():
     root, out = sys.argv[1], sys.argv[2]
     args = sys.argv[3:]
     tracks = cars = None
+    coll_only = '--collision-only' in args   # .col / .phy / .sim only (fast)
     for i, a in enumerate(args):
         if a == '--tracks':
             tracks = [t for t in args[i + 1].split(',') if t and t != 'none']
@@ -589,12 +613,20 @@ def main():
         cars = sorted(f[:-4] for f in os.listdir(cdir) if f.lower().endswith('.crp'))
     os.makedirs(os.path.join(out, 'tracks'), exist_ok=True)
     os.makedirs(os.path.join(out, 'cars'), exist_ok=True)
+    animdefs = coll.load_animdefs(os.path.join(tdir, 'animdefs.txt'))
     for t in tracks:
-        print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
-    for c in cars:
+        if not coll_only:
+            print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
+        print('  collision', build_collision(root, t, animdefs, os.path.join(out, 'tracks', t + '.col')), flush=True)
+    for c in cars if not coll_only else []:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
     for c in cars:
-        copy_sim(root, c, os.path.join(out, 'cars', c + '.sim'))
+        sim = copy_sim(root, c, os.path.join(out, 'cars', c + '.sim'))
+        d = load(os.path.join(cdir, c + '.crp'))
+        print('  physics', c, sim, coll.write_car_phy(os.path.join(out, 'cars', c + '.phy'), d,
+                                                     sim_model(sim[:-4])), flush=True)
+    if coll_only:
+        return
     # engine sounds: one .snd per bank, data/sound/cars.txt maps every converted car to its bank
     os.makedirs(os.path.join(out, 'sound'), exist_ok=True)
     banks = sim_sound_banks(root)

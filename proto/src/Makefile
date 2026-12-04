@@ -1,5 +1,5 @@
 TARGET = nfs5proto
-OBJS = main.o scene.o assets.o me.o collide.o physics.o damage.o ai.o audio.o music.o hud.o
+OBJS = main.o scene.o assets.o me.o collide.o physics.o orig.o damage.o ai.o audio.o music.o hud.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall -ffast-math
