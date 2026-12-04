@@ -22,30 +22,32 @@ layouts instead of redrawing menus:
 Status: [ ] open, [~] partial, [x] done.
 
 ### Infrastructure
-- [ ] FE data converter (strings, fonts, layouts, art) + previewer
-- [ ] FE runtime (screens, controls, navigation, transitions, music per screen)
-- [ ] Profiles: create/select player, save/load (`.sav` sections: PlayerInfo, Tournament, Missions,
+- [x] FE data converter (strings, fonts, layouts, art) + previewer
+- [~] FE runtime (screens, controls, navigation, music per screen; no transitions)
+- [~] Profiles: create/select player (name entry), save/load as `save/<name>.sav` (own format, not the PC `.sav`) (`.sav` sections: PlayerInfo, Tournament, Missions,
       PartsMarket, UsedCarMarket, TrackRecords, Personalities, Knockout, CDPlayer)
 - [ ] 3D rooms behind menus (garage, dealer, factory, track, victory) + 3D car control
 
 ### Racing
 - [x] Original vehicle model, collision, AI (racers)
-- [ ] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
+- [x] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
 - [ ] Direction forward/reverse, traffic on/off, laps setting
 - [ ] Car settings: damage on/off, roof, traction control, ABS, transmission
 - [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
-- [ ] Damage affecting handling (original zones)
-- [ ] Track records (per track, reset), record display
+- [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
+- [~] Track records (per track and direction, stored in the profile), record display
 - [ ] Cameras (original set incl. cockpit/interior view), HUD options (map, opponent list, speedo units ...)
 - [ ] Replays (save/load/play)
 - [ ] All 109 car variants from `nfs5.car` (models, sims, colours, trim packages, interior colour)
 
 ### Modes
-- [ ] Quick race (single race)
-- [ ] Knockout, quick knockout
+- [x] Quick race (single race)
+- [x] Knockout, quick knockout
 - [ ] Test drive (dealer, used car, practice run)
-- [ ] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
-      parts (`nfs5.prt`), repair, paint shop, car setup, prize cars, end of era
+- [~] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
+      parts (`nfs5.prt`, original part modifiers on the physics), repair, paint shop (paint/interior option),
+      prize cars (bonus race), end of era. Open: car setup screen, advanced repair per part, victory room /
+      end-of-era screens, used car market rules (approx), stripe packages, test drives
 - [ ] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios), briefings, maps, team profiles,
       levels/badges, prize cars
 
