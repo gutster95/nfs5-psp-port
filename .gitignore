@@ -41,3 +41,6 @@ CLAUDE.md
 # rendered game audio (derived from EA data)
 analysis/engine_audio/
 *.wav
+
+# --- External reference repositories (read-only, not part of this project) ---
+ref/

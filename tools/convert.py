@@ -6,7 +6,7 @@ Data is derived from EA files: for the user's own use only, never distribute.
 
 Common texture record (16-byte aligned):
   u16 w, u16 h, u16 flags, u16 npaint, u32 pad[2], u32 palette[256] RGBA, u8 pixels[w*h] (swizzled 16x8)
-  flags: 1 = has cut-out alpha, 2 = blended (keep alpha), 4 = paintable (palette entries 0..npaint-1 are a grey
+  flags: 1 = has cut-out alpha, 2 = blended (keep alpha), 8 = vegetation (tracks, no collision), 4 = paintable (palette entries 0..npaint-1 are a grey
   ramp that the engine multiplies with the paint colour)
 
 track.trk (version 2)
@@ -151,6 +151,9 @@ def track_sky(root, track):
     return horz, top, hor
 
 
+VEG_NAME = re.compile(r'TREE|SHRUB|BUSH(?!CLIF)|FOREST|OAK|PALM|PINE|FIR|VINE|HEDGE|PLANT|FOLIAGE')
+
+
 def build_track(root, track, out_path):
     d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
     imgs = fsh_images(load(os.path.join(root, 'GameData', 'Track', track + '.fsh')))
@@ -192,6 +195,18 @@ def build_track(root, track, out_path):
         main.extend(runs[best])
     tex_names = sorted({n for n in mat_tex.values() if n in imgs})
     tex_index = {n: i for i, n in enumerate(tex_names)}
+    # vegetation textures (no collision in the game): a texture counts as vegetation when most of its
+    # triangles belong to parts named like plants (TREE, XTREE, SHRUB, BUSH but not BUSHCLIFF, FOREST, OAK ...).
+    # Voting per texture keeps fences/guardrails inside mixed chunks ("TREENFEN") solid.
+    veg_votes = {}
+    for name, ents in m.articles(d):
+        veg = bool(VEG_NAME.search(name.upper()))
+        for p in m.mesh(d, ents, 0):
+            tn = mat_tex.get(p['mat'])
+            if tn in tex_index:
+                a, b = veg_votes.get(tn, (0, 0))
+                veg_votes[tn] = (a + (len(p['pos']) // 3 if veg else 0), b + len(p['pos']) // 3)
+    veg_tex = {n for n, (a, b) in veg_votes.items() if b and a * 2 > b}
     groups, verts = [], []
     nvert = 0
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
@@ -223,6 +238,10 @@ def build_track(root, track, out_path):
             st['tris'] += n // 3
             st['dropped'] += p['dropped']
     texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX) for n in tex_names]
+    # flag 8: vegetation (only meaningful together with a cut-out: the collision skips it)
+    texrecs = [r[:4] + struct.pack('<H', struct.unpack_from('<H', r, 4)[0] | (8 if n in veg_tex else 0)) + r[6:]
+               for r, n in zip(texrecs, tex_names)]
+    st['veg_tex'] = len(veg_tex)
     horz, top, hor = track_sky(root, track)
     sky_tex = -1
     if horz is not None:

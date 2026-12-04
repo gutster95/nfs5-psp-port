@@ -15,7 +15,7 @@ CORRIDOR = 30.0      # m from the nearest centre-line slice
 GROUND_NY = 0.50     # |normal y| above this: drivable ground (no gap to WALL_NY)
 WALL_NY = 0.50       # |normal y| below this: wall
 WALL_MIN_H = 0.25    # m of height a wall triangle must span
-TEX_CUTOUT, TEX_BLEND = 1, 2
+TEX_CUTOUT, TEX_BLEND, TEX_VEG = 1, 2, 8
 
 
 def load_trk(path):
@@ -58,8 +58,8 @@ def classify(texflags, groups, xyz, path):
         if flags & 1:
             cls[t0:t1] = 1
             continue
-        if tex >= 0 and texflags[tex] & TEX_BLEND:
-            continue   # glass: no collision
+        if tex >= 0 and texflags[tex] & (TEX_BLEND | TEX_VEG):
+            continue   # glass, plants: no collision
         cutout = tex >= 0 and texflags[tex] & TEX_CUTOUT   # guardrails, fences, tree walls: walls only
         sl = slice(t0, t1)
         near = dist[sl] < CORRIDOR

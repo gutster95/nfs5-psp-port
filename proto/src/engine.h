@@ -9,7 +9,7 @@
 
 /* ---- data files (tools/convert.py) ---- */
 typedef struct { uint16_t w, h, flags, npaint; uint32_t pad[2]; uint32_t pal[256]; } TexRec;   /* + pixels */
-enum { TEX_CUTOUT = 1, TEX_BLEND = 2, TEX_PAINT = 4 };
+enum { TEX_CUTOUT = 1, TEX_BLEND = 2, TEX_PAINT = 4, TEX_VEGETATION = 8 };   /* VEGETATION: tracks, no collision */
 static inline const void *tex_pixels(const TexRec *t) { return (const uint8_t *)t + sizeof(TexRec); }
 
 typedef struct { float cx, cy, cz, r; uint32_t first, count; int16_t tex; uint16_t flags; uint32_t pad; } Group;

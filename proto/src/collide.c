@@ -6,7 +6,8 @@
  *   road groups (flag 1)           -> ground, surface 0 (road)
  *   |normal y| > GROUND_NY (60 deg)-> ground, surface 1 (off-road: less grip, more rolling drag)
  *   |normal y| < WALL_NY, tall     -> wall: the triangle's xz edges as 2D segments with its height range
- * Blended groups (glass) are skipped; cut-out textures (guardrails, fences, tree walls: ~30 % transparent) count
+ * Blended groups (glass) and vegetation textures (trees, bushes: flagged by tools/convert.py, the game has no
+ * collision for plants) are skipped; cut-out textures (guardrails, fences, tree walls: ~30 % transparent) count
  * as walls only. Ground triangles and wall
  * segments share one uniform xz grid. tools/collision_map.py draws the same classification. */
 #include <stdlib.h>
@@ -38,7 +39,7 @@ static int tri_class(const Track *t, const Group *gr, const Vert *v) {
        (glass, smoke) is skipped */
     int cutout = 0;
     if (gr->tex >= 0 && gr->tex < t->ntex) {
-        if (t->tex[gr->tex]->flags & TEX_BLEND) return 0;
+        if (t->tex[gr->tex]->flags & (TEX_BLEND | TEX_VEGETATION)) return 0;   /* glass; plants: no collision */
         cutout = t->tex[gr->tex]->flags & TEX_CUTOUT;
     }
     float e1x = v[1].x - v[0].x, e1y = v[1].y - v[0].y, e1z = v[1].z - v[0].z;
