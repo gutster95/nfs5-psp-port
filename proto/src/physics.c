@@ -145,6 +145,8 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     v->progress = (float)laps * t->npath + slice;
 }
 
+int g_upshifts, g_downshifts, g_hunts;   /* statistics: hunts = downshift < 1 s after an upshift */
+
 static float engine_torque(const CarParams *p, float rpm) {
     float x = rpm / 500.0f;
     if (x < 0) x = 0;
@@ -186,6 +188,7 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
     if (rpm < 900.0f) rpm = 900.0f;
     v->rpm += (rpm - v->rpm) * 0.5f;
     float te;
+    v->gear_time += h;
     if (v->shift_timer > 0) { v->shift_timer -= h; te = 0; }
     else if (rpm > p->redline * 1.02f) te = 0;
     else if (throttle > 0.02f) te = throttle * engine_torque(p, rpm);
@@ -195,12 +198,20 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
     tdrive[0] = tdrive[1] = t_axle * fd * 0.5f;
     tdrive[2] = tdrive[3] = t_axle * (1.0f - fd) * 0.5f;
 
-    /* automatic gearbox */
+    /* automatic gearbox: decides on the road speed, not on the driven wheels. With wheel spin in 1st the wheel
+       rpm reached the shift point long before the car did; after the upshift the wheels gripped, the rpm fell below
+       the downshift point and the box hunted 1-2-1-2 with a torque cut on every shift. */
+    float rpm_road = spd / p->tyre_r * ratio * 9.5493f;
     if (!rev && v->shift_timer <= 0) {
-        if (rpm_w > p->redline * 0.96f && v->gear < p->ngears) { v->gear++; v->shift_timer = 0.22f; }
-        else if (v->gear > 1) {
-            float lower = rpm_w * p->gear[v->gear - 2] / p->gear[v->gear - 1];
-            if (lower < p->redline * 0.78f && rpm_w < p->redline * 0.45f) { v->gear--; v->shift_timer = 0.15f; }
+        if (v->gear < p->ngears &&
+            (rpm_road > p->redline * 0.95f || (rpm_w > p->redline * 0.96f && rpm_road > p->redline * 0.85f))) {
+            v->gear++; v->shift_timer = 0.22f; v->gear_time = 0; g_upshifts++;
+        } else if (v->gear > 1) {
+            float lower = rpm_road * p->gear[v->gear - 2] / p->gear[v->gear - 1];
+            if (v->gear_time > 1.0f && lower < p->redline * 0.78f && rpm_road < p->redline * 0.45f) {
+                if (v->gear_time < 1.0f) g_hunts++;
+                v->gear--; v->shift_timer = 0.15f; v->gear_time = 0; g_downshifts++;
+            }
         }
     }
 

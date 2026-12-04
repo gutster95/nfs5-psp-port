@@ -55,7 +55,7 @@ typedef struct {
     float w[4], spin[4], comp[4], ground_h[4];   /* wheel angular velocity, roll angle, spring travel, last ground */
     int on_road[4];
     int gear;                            /* 1..ngears, -1 reverse */
-    float rpm, shift_timer;
+    float rpm, shift_timer, gear_time;   /* gear_time: seconds since the last shift */
     float speed;                         /* forward speed, m/s */
     float slip;                          /* 0..1 tyre slip amount (audio) */
     int path_idx;                        /* nearest centre-line slice */
@@ -74,6 +74,7 @@ void car_params_load(CarParams *p, const char *sim_path);
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);
 /* one fixed step for all cars (physics, road contact, walls, car-car collisions) */
+extern int g_upshifts, g_downshifts, g_hunts;   /* gearbox statistics (bench) */
 void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h);
 /* model matrix of the body and the four wheel matrices (column major) */
 void vehicle_matrices(const Vehicle *v, float *body, float wheel[4][16]);

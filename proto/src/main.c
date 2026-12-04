@@ -703,7 +703,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                          "build_max=%.2f main_cpu_avg=%.2f me_wait_avg=%.2f me_wait_max=%.2f ge_avg=%.2f ge_max=%.2f "
                                          "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f audio_streams=%.1f player_slice=%d laps=%d avg_kmh=%.0f "
                                          "music=%s music_dec_ms_per_11.6ms=%.3f music_io_ms_per_11.6ms=%.3f music_reads=%d music_underruns=%d "
-                                         "dmg_updates=%d dmg_ms_max=%.2f dmg_cars=%d dmg_kb=%d impacts=%d\n",
+                                         "dmg_updates=%d dmg_ms_max=%.2f dmg_cars=%d dmg_kb=%d impacts=%d upshifts=%d downshifts=%d hunts=%d\n",
                                     g_track.name, use_me, ncars_active - g_ntr, g_ntr, g_vd_list[g_view], g_vsync_names[g_vsync_mode], bench.frames,
                                     bench.sum_ms / bench.frames, 1000.0 * bench.frames / bench.sum_ms, bench.max_ms,
                                     bench.over16, bench.over33, g_missed - bench.missed0, bench.sum_tris / bench.frames,
@@ -712,7 +712,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                     bench.max_ge, bench.sum_sim / bench.frames, bench.max_sim, bench.sum_audio / bench.frames, audio_streams(),
                                     g_veh[0].path_idx, g_veh[0].laps, kmh / nsim,
                                     music_track(), mst.dec_ms, mst.io_ms, mst.reads, mst.underruns,
-                                    bench.dmg_updates, bench.max_dmg, dmg_cars, dmg_kb, bench_impacts);
+                                    bench.dmg_updates, bench.max_dmg, dmg_cars, dmg_kb, bench_impacts, g_upshifts, g_downshifts, g_hunts);
                             fflush(res);
                         }
                         {
