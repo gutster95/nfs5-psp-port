@@ -36,6 +36,8 @@
 #include "fe.h"
 #include "fe_game.h"
 #include "race.h"
+#include "mission.h"
+#include "factory.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -220,6 +222,8 @@ typedef struct {
     int nparts[MAX_CARS];
     float part_dmg[20];                   /* Evolution: the player's part damage (0..100) */
     float zone[10];
+    int scene;                /* Factory Driver: scenario <track>_st<scene>.scn, 0 = none */
+    int mission;              /* Factory Driver: nfs5.fac record + 1, 0 = not a mission */
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -301,6 +305,27 @@ static void place_grid(int s0, int n) {
     g_cam_valid = 0;
 }
 
+/* Factory Driver: the player at the scenario's Start trigger; opponents (approximation) two abreast behind it */
+static void place_mission(int n) {
+    float pos[3], fwd[3];
+    if (!mission_start_pose(&g_ms, pos, fwd)) return;
+    float l = sqrtf(fwd[0] * fwd[0] + fwd[2] * fwd[2]);
+    float fx = l > 1e-4f ? fwd[0] / l : 0, fz = l > 1e-4f ? fwd[2] / l : 1;
+    for (int i = 0; i < n; i++) {
+        float p[3] = {pos[0], pos[1], pos[2]};
+        if (i) {
+            float back = 7.0f * ((i + 1) / 2), side = (i & 1) ? 2.6f : -2.6f;
+            p[0] += -fx * back + fz * side;
+            p[2] += -fz * back - fx * side;
+        }
+        g_veh[i].placed = 0;
+        vehicle_place_at(&g_veh[i], &g_track, p, fwd);
+    }
+    vehicles_race_start(g_veh, n);
+    mission_reset(&g_ms, &g_track);
+    g_cam_valid = 0;
+}
+
 /* zone damage at the start: Evolution carries the player's car damage over; installed parts take their share
    of it (0x493cf0) */
 static void start_damage(const Setup *su) {
@@ -324,6 +349,13 @@ static int load_race(const Setup *su, char *err, int errn) {
     snprintf(p, sizeof(p), "%sdata/tracks/%s.trk", g_base, g_tracks[su->track]);
     int e = track_load(&g_track, p);
     if (e) { snprintf(err, errn, "Track %s: error %d", g_tracks[su->track], e); return -1; }
+    mission_clear(&g_ms);
+    g_free_roam = su->scene > 0;
+    if (su->scene > 0) {   /* before anything keeps pointers into the track: mission_load grows it */
+        snprintf(p, sizeof(p), "%sdata/tracks/%s_st%d.scn", g_base, g_tracks[su->track], su->scene);
+        e = mission_load(&g_ms, &g_track, p);
+        if (e) { snprintf(err, errn, "Scenario %s: error %d", p, e); return -1; }
+    }
     snprintf(p, sizeof(p), "%sdata/tracks/%s.col", g_base, g_tracks[su->track]);
     e = physics_load_track(p, !strcmp(g_tracks[su->track], "autobahn"));
     if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
@@ -397,6 +429,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     vehicles_ai_setup(g_veh, g_nrc, su->difficulty, su->driver);
     g_odamage = su->damage;
     place_grid(-1, g_nrc);
+    place_mission(g_nrc);
     place_traffic();
     start_damage(su);
     g_view = su->view;
@@ -413,11 +446,13 @@ static void race_restart(const Setup *su) {
     }
     for (int i = 0; i < g_nrc + g_ntr; i++) g_veh[i].out = 0;
     place_grid(-1, g_nrc);
+    place_mission(g_nrc);
     place_traffic();
     start_damage(su);
     race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
     g_rs.ko_laps = su->ko_laps;
     g_rs.title_sid = su->title_sid;
+    g_rs.scenario = g_ms.active && g_ms.start >= 0;
 }
 
 typedef struct {
@@ -621,7 +656,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
         g_rs.ko_laps = su->ko_laps;
         g_rs.title_sid = su->title_sid;
+        g_rs.scenario = g_ms.active && g_ms.start >= 0;
         race_names(su);
+        if (g_felog && g_ms.active) {
+            fprintf(g_felog, "mission inst=%d trig=%d start=%d groups=%d pos=%.1f %.1f %.1f%c", g_ms.ninst, g_ms.ntrig,
+                    g_ms.start, g_track.ngroups, g_veh[0].oc.pos[0], g_veh[0].oc.pos[1], g_veh[0].oc.pos[2], 10);
+            fflush(g_felog);
+        }
     }
     if (!at->mode || at->music) music_play("game");
     else music_play("");
@@ -635,6 +676,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         old = pad.Buttons;
         if (g_fe_auto_frames > 0) {   /* front-end autotest: drive by autopilot, then a screenshot */
             g_autopilot = 1;
+            if (g_felog && g_ms.active && g_fe_auto_frames % 300 == 0)
+                fprintf(g_felog, "mission seq=%d done=%d cones=%d pos=%.1f %.1f %.1f F=%.2f %.2f v=%.1f s35c=%.1f st=%.2f%c", g_ms.seq[0],
+                        g_ms.done[0], g_ms.cones, g_veh[0].oc.pos[0], g_veh[0].oc.pos[1], g_veh[0].oc.pos[2], g_veh[0].oc.ax[2][0],
+                        g_veh[0].oc.ax[2][2], g_veh[0].speed, g_veh[0].oc.speed_35c, g_veh[0].steer_in, 10);
             if (g_felog && g_fe_auto_frames % 300 == 0) {
                 fprintf(g_felog, "race frames_left=%d state=%d ui=%d clock=%.1f lap=%d/%d pos=%d fin=%d best=%.2f%c", g_fe_auto_frames,
                         g_rs.state, g_rs.ui, g_rs.clock, g_rs.lap[0], g_rs.nlaps, race_position_of(&g_rs, g_veh, 0), g_rs.nfin,
@@ -731,8 +776,24 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 memcpy(g_veh[i].dmg, g_dmg[i].zone, sizeof(g_veh[i].dmg));
                 g_veh[i].ai = i != 0 || g_autopilot;
             }
+            float mtgt[3];
+            int mdrive = g_autopilot && g_ms.active && !(session && g_rs.state == RS_DONE) && mission_target(&g_ms, 0, mtgt);
+            if (mdrive) {   /* test autopilot on a scenario course: steer at the next trigger, about 50 km/h */
+                Vehicle *pv = &g_veh[0];
+                const OCar *c = &pv->oc;
+                float d[3] = {mtgt[0] - c->pos[0], 0, mtgt[2] - c->pos[2]};
+                float lx = d[0] * c->ax[0][0] + d[2] * c->ax[0][2], lz = d[0] * c->ax[2][0] + d[2] * c->ax[2][2];
+                float a = atan2f(lx, lz), s = -a * 2.0f;
+                pv->ai = 0;
+                pv->steer_in = s > 1 ? 1 : s < -1 ? -1 : s;
+                float sp = fabsf(pv->speed);
+                pv->throttle = sp < 14.0f ? 0.7f : 0;
+                pv->brake = sp > 17.0f ? 0.5f : 0;
+                pv->handbrake = 0;
+            }
             for (int i = 0; i < nsim; i++) {
                 if (i == 0 && !g_autopilot) player_input(&pad, &g_veh[0]);
+                else if (i == 0 && mdrive) continue;
                 else if (i >= g_nrc) traffic_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
                 /* racers: the original AI plans inside the physics step (vehicles_step -> oai_plan) */
             }
@@ -761,6 +822,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         }
         if (session) {
             race_update(&g_rs, g_veh, dt);
+            if (g_ms.active && g_rs.state != RS_COUNTDOWN && g_rs.ui == RUI_NONE) {
+                unsigned ended = mission_update(&g_ms, &g_track, g_veh, g_nrc, dt);
+                for (int i = 0; i < g_nrc; i++) if (ended & (1u << i)) race_finish_car(&g_rs, g_veh, i);
+            }
             if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0) {
                 g_rs.recorded = 1;
                 record_submit(su->fe_track, su->direction, (int)(g_rs.finish[0] * 64.0f));
@@ -1002,6 +1067,16 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.best = session ? g_rs.best[0] : 0; hi.last = session ? g_rs.last[0] : 0;
             for (int k = 0; k < 4; k++) hi.dmg[k] = pv->dmg[k];
             hi.place_done = session && g_rs.state == RS_DONE ? hi.position : 0;
+            hi.mission = su->mission > 0;
+            if (hi.mission) {
+                int tl, cl, cp;
+                factory_limits(&tl, &cl, &cp);
+                hi.limit = (float)tl;
+                hi.limit_left = tl - (g_rs.state == RS_DONE ? g_rs.finish[0] : g_rs.clock) - g_ms.cones * cp;
+                hi.cones = g_ms.cones;
+                hi.cone_limit = cl;
+                if (g_nrc == 1) hi.place_done = 0;   /* alone on the course: no finishing place */
+            }
             for (int i = 0; i < nsim && i < MAX_CARS; i++) { hi.map_x[i] = g_veh[i].px; hi.map_z[i] = g_veh[i].pz; }
             if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
         }
@@ -1064,7 +1139,21 @@ static void fe_race_setup(Setup *su) {
     su->carry = 0;
     memset(su->nparts, 0, sizeof(su->nparts));
     static CareerRace cr;
-    if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
+    int scene = 0, night = 0;
+    (void)night;   /* night lighting is not implemented */
+    su->scene = 0;
+    su->mission = 0;
+    if (g_race.mode == MODE_FACTORY && (su->mission = factory_race_setup(&cr, &scene, &night) + 1) > 0) {
+        trk = cr.track; dir = 0; laps = cr.laps; traffic = 0;
+        for (int i = 0; i < cr.n; i++) {
+            su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i];
+            su->nparts[i] = cr.nparts[i];
+            memcpy(su->parts[i], cr.parts[i], sizeof(cr.parts[i]));
+        }
+        su->opponents = cr.n - 1;
+        su->scene = scene;
+        su->title_sid = 18129;
+    } else if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
         trk = cr.track; dir = cr.direction; laps = cr.laps; traffic = 0;
         for (int i = 0; i < cr.n; i++) {
             su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i];
@@ -1343,6 +1432,9 @@ int main(int argc, char **argv) {
                 run_race(&su, &free_run, NULL);
                 if (g_race.mode == MODE_KNOCKOUT && g_ko.active) ko_after_race(&su);
                 if (g_race.mode == MODE_EVOLUTION) career_after_race(&su);
+                if (g_race.mode == MODE_FACTORY && su.mission > 0)
+                    factory_race_done(g_rs.finish[0] > 0, race_position_of(&g_rs, g_veh, 0), g_rs.finish[0], g_ms.cones,
+                                      g_veh[0].oc.damage);
                 if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
             } else fe_message(msg);

@@ -25,6 +25,7 @@ typedef struct {
     int ko_done;             /* laps already judged */
     int out[MAX_CARS];       /* knock-out order (1 = first out), 0 = still racing */
     int nout;
+    int scenario;            /* Factory Driver course: no laps, cars finish at the End trigger (race_finish_car) */
     int title_sid;           /* summary title (hud.loc): 18129 single race, 18175 quick knockout, 18169 knockout */
 } Race;
 
@@ -32,6 +33,7 @@ void race_begin(Race *r, int ncars, int nlaps, int loop);
 /* call every frame; returns 1 while the cars must stand still (countdown) */
 int race_frozen(const Race *r);
 void race_update(Race *r, Vehicle *v, float dt);
+void race_finish_car(Race *r, Vehicle *v, int i);
 int race_position_of(const Race *r, const Vehicle *v, int i);   /* 1 = leading */
 int race_input(Race *r, unsigned pressed);                      /* pause/summary menus: RACT_ action */
 void race_draw(const Race *r, const Vehicle *v);                /* countdown, lap info, menus (2D) */

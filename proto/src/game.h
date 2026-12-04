@@ -108,6 +108,8 @@ int vehicles_node_at_slice(const Track *t, int slice);
 void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose between the last two steps */
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);
+extern int g_free_roam;
+void vehicle_place_at(Vehicle *v, const Track *t, const float pos[3], const float fwd[3]);   /* original world pose */
 /* one 64 Hz scheduler step of the original model for all cars, then laps and resets */
 extern int g_upshifts, g_downshifts, g_hunts;   /* gearbox statistics (bench) */
 extern const Vehicle *g_air_car;
@@ -191,6 +193,9 @@ typedef struct {
     const char *const *names;
     float record, best, last, dmg[4];
     int place_done;
+    /* Factory Driver: time limit left (s, shown when limit > 0), cones knocked and the cone limit (-1 none) */
+    float limit, limit_left;
+    int cones, cone_limit, mission;
 } HudInfo;
 void hud_setup(const uint8_t *car_record, int mph, int night);   /* nfs5.car record (NULL: default gauges) */
 void hud_draw(const HudInfo *h);

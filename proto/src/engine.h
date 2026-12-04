@@ -26,6 +26,7 @@ typedef struct {
     int sky_tex;
     uint32_t sky_top, sky_horizon, fog;
     char name[32];
+    int size, nverts_file, ngroups_file;   /* blob size; counts before track_grow */
 } Track;
 
 typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t part, pad[3]; float px, py, pz; uint32_t pad2; } Batch;
@@ -76,6 +77,9 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
 /* ---- assets.c ---- */
 int track_load(Track *t, const char *path);
 void track_free(Track *t);
+/* room for add_groups more groups and add_verts more vertices (the blob moves: call before other code keeps
+   pointers into the track); returns the index of the first new vertex, -1 on failure */
+int track_grow(Track *t, int add_groups, int add_verts);
 int car_load(CarModel *c, const char *path);
 void car_free(CarModel *c);
 void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut);

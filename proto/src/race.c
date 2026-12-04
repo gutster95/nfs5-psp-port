@@ -64,7 +64,7 @@ void race_update(Race *r, Vehicle *v, float dt) {
         return;
     }
     r->clock += dt;
-    for (int i = 0; i < r->ncars; i++) {
+    for (int i = 0; i < r->ncars && !r->scenario; i++) {
         if (r->finish[i] > 0 || r->out[i]) continue;
         int l = laps_done(r, &v[i], i);
         if (l > r->lap[i]) {
@@ -73,13 +73,7 @@ void race_update(Race *r, Vehicle *v, float dt) {
             if (r->best[i] <= 0 || lt < r->best[i]) r->best[i] = lt;
             r->lap_t0[i] = r->clock;
             r->lap[i] = l;
-            if (l >= r->nlaps) {
-                r->finish[i] = r->clock;
-                r->fin_order[r->nfin++] = i;
-                v[i].oc.field_b50 = 2;      /* finished: brakes to a stop */
-                v[i].finished = 1;
-                if (i == 0) { r->state = RS_DONE; r->t = 0; }
-            }
+            if (l >= r->nlaps) race_finish_car(r, v, i);
         }
     }
     /* quick knockout: each lap of the leader knocks out the last car still racing */
@@ -100,6 +94,15 @@ void race_update(Race *r, Vehicle *v, float dt) {
         }
     }
     if (r->state == RS_DONE && r->ui == RUI_NONE && r->t > 2.5f) { r->ui = RUI_SUMMARY; r->sel = 0; }
+}
+
+void race_finish_car(Race *r, Vehicle *v, int i) {
+    if (r->finish[i] > 0 || r->state == RS_COUNTDOWN) return;
+    r->finish[i] = r->clock;
+    r->fin_order[r->nfin++] = i;
+    v[i].oc.field_b50 = 2;      /* finished: brakes to a stop */
+    v[i].finished = 1;
+    if (i == 0) { r->state = RS_DONE; r->t = 0; }
 }
 
 int race_position_of(const Race *r, const Vehicle *v, int i) {
@@ -204,7 +207,7 @@ void race_draw(const Race *r, const Vehicle *v) {
     if (r->ui != RUI_SUMMARY) {
         char s[48], t[24];
         int l = r->lap[0] + 1 > r->nlaps ? r->nlaps : r->lap[0] + 1;
-        if (r->loop) {
+        if (r->loop && !r->scenario) {
             snprintf(s, sizeof(s), "%s %d/%d", hs(19), l, r->nlaps);
             fe_text(F10, SCR_W - 8, 6, s, 0xFFFFFFFF, 2);
             if (r->last[0] > 0) {
@@ -216,7 +219,7 @@ void race_draw(const Race *r, const Vehicle *v) {
                 fe_text(F7, SCR_W - 8, 32, s, 0xFF00BBFF, 2);
             }
         }
-        if (r->state == RS_DONE) {   /* the place digit is drawn by the HUD (congrats art); its ordinal below */
+        if (r->state == RS_DONE && r->ncars > 1) {   /* the place digit is drawn by the HUD (congrats art); its ordinal below */
             snprintf(s, sizeof(s), "%s", hs(18116 + race_position_of(r, v, 0) - 1));
             fe_text(F14, SCR_W / 2, SCR_H / 2 + 2, s, 0xFF00BBFF, 1);
         }

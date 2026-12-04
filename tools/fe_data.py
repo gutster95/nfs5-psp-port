@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_proto_data import fsh_shapes  # noqa: E402
-from refpack import load  # noqa: E402
+from refpack import load, decompress  # noqa: E402
 
 SX, SY = 480 / 640, 272 / 480
 W, H = 480, 272
@@ -440,6 +440,18 @@ def build_fe(root, out):
     for n in ('nfs5.car', 'nfs5.trk', 'nfs5.trn', 'nfs5.fac', 'nfs5.prt', 'nfs5.per'):
         with open(os.path.join(out, n), 'wb') as f:
             f.write(load(find(root, 'FEData', 'Data', n)))
+    # Factory Driver mission pictures (FEData/Factory/<code>.fsh, one 256x192 shape) -> factory/<code>.img
+    os.makedirs(os.path.join(out, 'factory'), exist_ok=True)
+    fdir = find(root, 'FEData', 'Factory')
+    for fn in sorted(os.listdir(fdir)):
+        if fn.lower().endswith('.fsh'):
+            d = open(os.path.join(fdir, fn), 'rb').read()
+            if d[:4] != b'SHPI':
+                d = decompress(d)
+            for sname, img in fsh_shapes(d):
+                if img is not None:
+                    write_image(np.asarray(img.convert('RGBA')), os.path.join(out, 'factory', fn[:-4].lower() + '.img'))
+                    break
     fonts = load_fonts(root)
     for n in PSP_FONTS:
         write_font(fonts[n], os.path.join(out, n + '.fnt'))

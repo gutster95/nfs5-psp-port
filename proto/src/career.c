@@ -77,6 +77,10 @@ static int driver_by_id(int id) {
     for (int i = 0; i < s_nper; i++) if (rd32(s_per + i * 0x2c) == id) return i;
     return -1;
 }
+int career_car_by_id(int id) { return car_by_id(id); }
+int career_trk_by_id(int id) { return trk_by_id(id); }
+int career_driver_by_id(int id) { return driver_by_id(id); }
+const uint8_t *career_part_by_id(int id) { return prt(prt_by_id(id)); }
 int career_driver_sid(int idx) { return idx >= 0 && idx < s_nper ? rd16(s_per + idx * 0x2c + 4) : 0; }
 
 static int trn_list(int t) { return trn(t) ? rd32(trn(t) + 4) : 0; }
@@ -125,6 +129,10 @@ typedef struct {
     OwnedCar used[MAX_USED];
     int used_year;
     int records[16][4];
+    /* v3: Factory Driver progress (nfs5.fac +0xe8 per mission, flags: 1 welcome shown, 2 first licence shown,
+       4 .. end-of-level texts shown per level 1..3 (bit 2 + level)) */
+    int16_t fac_done[40];
+    int fac_flags;
 } Profile;
 
 static Profile P;
@@ -172,7 +180,7 @@ static void profile_save(void) {
 static void profile_new(const char *name) {
     memset(&P, 0, sizeof(P));
     memcpy(P.magic, "NF5S", 4);
-    P.version = 2;
+    P.version = 3;
     strncpy(P.name, name, sizeof(P.name) - 1);
     P.cash = 11000;           /* PlayerInfo default */
     P.year = YEARS[0];
@@ -189,13 +197,24 @@ static int profile_load(const char *name) {
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
     static Profile t;
-    int ok = fread(&t, sizeof(t), 1, f) == 1 && !memcmp(t.magic, "NF5S", 4) && t.version == 2;
+    memset(&t, 0, sizeof(t));
+    int got = fread(&t, 1, sizeof(t), f);
+    int v2 = (int)(sizeof(t) - sizeof(t.fac_done) - sizeof(t.fac_flags));
+    int ok = !memcmp(t.magic, "NF5S", 4) && ((t.version == 3 && got == (int)sizeof(t)) || (t.version == 2 && got >= v2));
+    if (ok && t.version == 2) { memset(t.fac_done, 0, sizeof(t.fac_done)); t.fac_flags = 0; t.version = 3; }
     fclose(f);
     if (!ok) return -2;
     P = t;
     s_have_profile = 1;
     return 0;
 }
+
+/* Factory Driver progress in the profile (factory.c); NULL without a profile */
+int16_t *career_fac_done(void) { return s_have_profile ? P.fac_done : NULL; }
+int *career_fac_flags(void) { return s_have_profile ? &P.fac_flags : NULL; }
+void career_save(void) { profile_save(); }
+int career_has_profile(void) { return s_have_profile; }
+void career_pick_profile(void) { profiles_scan(); fe_goto("selectname"); }
 
 const char *career_player_name(void) { return s_have_profile ? P.name : "Player"; }
 
@@ -746,7 +765,6 @@ int career_callback(const char *cb) {
         fe_goto("tournament");
         return -1;
     }
-    if (!strcmp(cb, "SETTYPEFACTORYDRIVER")) { fe_message("This mode is not in the PSP port yet."); return -1; }
     if (!strcmp(cb, "LOADGAMEBUTTON")) { profiles_scan(); fe_goto("selectname"); return -1; }
     /* profiles */
     if (!strcmp(cb, "CREATEPLAYERENTER")) { strcpy(s_input, "Player"); s_cursor = 6; return 0; }
@@ -760,12 +778,14 @@ int career_callback(const char *cb) {
         profiles_scan();
         fe_back(1);                            /* createplayer */
         if (g_race.mode == MODE_EVOLUTION) { fe_back(1); fe_goto("tournament"); }
+        if (g_race.mode == MODE_FACTORY) { fe_back(1); fe_goto("factorydriver"); }
         return -1;
     }
     if (!strcmp(cb, "SETNAMETHENBACK")) {
         if (s_name_sel < s_nnames && profile_load(s_names[s_name_sel]) == 0) {
             fe_back(1);
             if (g_race.mode == MODE_EVOLUTION) fe_goto("tournament");
+            if (g_race.mode == MODE_FACTORY) fe_goto("factorydriver");
         }
         return -1;
     }

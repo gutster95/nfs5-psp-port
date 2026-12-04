@@ -298,6 +298,19 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     v->lat = lat;
 }
 
+int g_free_roam;   /* Factory Driver courses: no reset when far from the centre line or at its end */
+
+/* a pose in the original world (Factory Driver start trigger, 0x410430): position and forward direction,
+   up = world up; the body is put onto the ground by ocar_place */
+void vehicle_place_at(Vehicle *v, const Track *t, const float pos[3], const float fwd[3]) {
+    float fx = fwd[0], fz = fwd[2], l = sqrtf(fx * fx + fz * fz);
+    if (l < 1e-4f) { fx = 0; fz = 1; l = 1; }
+    fx /= l; fz /= l;
+    float ax[3][3] = {{fz, 0, -fx}, {0, 1, 0}, {fx, 0, fz}};
+    float p[3] = {pos[0], pos[1] + v->p->half[1] + 0.3f, pos[2]};
+    place_orig(v, t, p, ax, -1);
+}
+
 /* the original start grid (oai_grid_slot) ahead of graph node `start`; falls back to the centre line */
 void vehicle_place_grid(Vehicle *v, const Track *t, int start, int racers, int g) {
     if (!g_oai.nnodes) {
@@ -426,7 +439,7 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         } else if (g->loop && prev >= np - 3 && c->path_idx >= np - 2 && c->path_frac >= 1.0f) {
             c->path_idx = 0;
             c->laps++;
-        } else if (!g->loop && c->path_idx >= np - 4 && !c->finished) {
+        } else if (!g->loop && c->path_idx >= np - 4 && !c->finished && !g_free_roam) {
             c->laps++;
             float lat = c->lat;
             vehicle_place(c, t, g, 4, lat > 4 ? 4 : lat < -4 ? -4 : lat);
@@ -438,7 +451,7 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         float gh = t->path[c->path_idx].y;
         int bad = !isfinite(o->pos[0]) || !isfinite(o->pos[1]) || !isfinite(o->pos[2]) || !isfinite(o->vel[0]) ||
                   !isfinite(o->vel[2]) || !isfinite(o->ax[2][0]);
-        if (bad || c->py < gh - 15.0f || fabsf(c->lat) > 60.0f) {
+        if (bad || (!g_free_roam && (c->py < gh - 15.0f || fabsf(c->lat) > 60.0f))) {
             if (bad) c->path_idx = c->path_idx > 0 && c->path_idx < np - 1 ? c->path_idx : 4;
             vehicle_place(c, t, g, c->path_idx, 0);
         }

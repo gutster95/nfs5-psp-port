@@ -284,6 +284,21 @@ void hud_draw(const HudInfo *h) {
         snprintf(s, sizeof(s), "R %s", t);
         fe_text(F7, tx, ty, s, 0xFFC0C0C0, 0);
     }
+    /* Factory Driver: the time limit counting down (0x42a23d) and the cones knocked */
+    if (h->mission) {
+        ty += 9;
+        if (h->limit > 0) {
+            float left = h->limit_left > 0 ? h->limit_left : 0;
+            fmt_time(t, sizeof(t), left);
+            fe_text(F10, tx, ty, t, h->limit_left > 5 ? 0xFFFFFFFF : 0xFF2020FF, 0);
+            ty += 14;
+        }
+        if (h->cone_limit >= 0 || h->cones) {
+            if (h->cone_limit >= 0) snprintf(s, sizeof(s), "Cones %d / %d", h->cones, h->cone_limit);
+            else snprintf(s, sizeof(s), "Cones %d", h->cones);
+            fe_text(F8, tx, ty, s, h->cone_limit >= 0 && h->cones > h->cone_limit ? 0xFF2020FF : 0xFFFFFFFF, 0);
+        }
+    }
     /* finishing place: the original congrats digit in its ring */
     if (h->place_done >= 1 && h->place_done <= 8 && s_place[h->place_done].px) {
         float S = SCR_H / 480.0f * 1.3f;

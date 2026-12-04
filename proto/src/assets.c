@@ -41,7 +41,7 @@ static void base_name(char *dst, const char *path) {
 
 int track_load(Track *t, const char *path) {
     memset(t, 0, sizeof(*t));
-    t->blob = load_blob(path, NULL);
+    t->blob = load_blob(path, &t->size);
     if (!t->blob) return -1;
     if (memcmp(t->blob, "NF5T", 4)) { free(t->blob); t->blob = NULL; return -2; }
     uint32_t *h = (uint32_t *)t->blob;
@@ -54,8 +54,33 @@ int track_load(Track *t, const char *path) {
     t->sky_tex = (int)h[10];
     t->sky_top = h[11]; t->sky_horizon = h[12]; t->fog = h[13];
     base_name(t->name, path);
+    t->nverts_file = t->nverts; t->ngroups_file = t->ngroups;
     sceKernelDcacheWritebackAll();
     return 0;
+}
+
+int track_grow(Track *t, int add_groups, int add_verts) {
+    uint32_t *h = (uint32_t *)t->blob;
+    uint32_t vofs = h[8];
+    uint32_t gofs = ((uint32_t)t->size + 15) & ~15u;
+    uint32_t gend = gofs + (uint32_t)(t->ngroups + add_groups) * sizeof(Group);
+    uint32_t first = (gend - vofs + sizeof(Vert) - 1) / sizeof(Vert);   /* new vertices after the groups */
+    uint32_t size = vofs + (first + (uint32_t)add_verts) * sizeof(Vert);
+    uint32_t gold = (uint32_t)((uint8_t *)t->groups - t->blob);
+    uint8_t *nb = memalign(64, size);   /* not realloc: texture data must stay 64-byte aligned */
+    if (!nb) return -1;
+    memcpy(nb, t->blob, (size_t)t->size);
+    free(t->blob);
+    t->blob = nb;
+    h = (uint32_t *)nb;
+    memcpy(nb + gofs, nb + gold, (size_t)t->ngroups * sizeof(Group));
+    t->groups = (Group *)(nb + gofs);
+    t->verts = (Vert *)(nb + vofs);
+    t->path = (PathPt *)(nb + h[9]);
+    free(t->tex);
+    t->tex = tex_table(nb + h[6], t->ntex);
+    t->size = (int)size;
+    return (int)first;
 }
 
 void track_free(Track *t) {

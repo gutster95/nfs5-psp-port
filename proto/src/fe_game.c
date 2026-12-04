@@ -9,6 +9,7 @@
 #include "fe.h"
 #include "game.h"
 #include "fe_game.h"
+#include "factory.h"
 
 FeRace g_race;
 static char s_base[256];
@@ -106,6 +107,7 @@ int fg_init(const char *base) {
     s_ntrks = s_trks ? n / TRK_REC : 0;
     if (!s_ncars || !s_ntrks) return -1;
     career_init(base);
+    factory_init();
     build_lists();
     memset(&g_race, 0, sizeof(g_race));
     g_race.opponents = 4;
@@ -165,6 +167,7 @@ static int disp_find(const char *acc) {
 int fg_text(const char *acc, char *o, int n) {
     { int k = disp_find(acc); if (k >= 0) { snprintf(o, n, "%s", fe_str(s_dispopt[k].sid[g_disp[k]])); return 1; } }
     const char *prm = acc_param(acc);
+    if (factory_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
         int t = g_race.track;
@@ -287,13 +290,16 @@ void fg_enter(const char *screen, const char *cblist) {
     build_lists();
     if (!strcmp(screen, "knockout")) g_ko.active = 0;   /* back at the setup: the series is over */
     career_enter(screen);
+    factory_enter(screen);
 }
 
-int fg_can_race(const char *screen) { return career_can_race(screen); }
+int fg_can_race(const char *screen) { return factory_can_race(screen) || career_can_race(screen); }
 
 int fg_callback(const char *cb, const char *dest) {
     if (!cb[0]) return dest[0] ? career_goto(dest) : FE_NONE;
-    int r = career_callback(cb);
+    int r = factory_callback(cb);
+    if (r != CB_UNKNOWN) return r;
+    r = career_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strcmp(cb, "SETTYPEQUICKRACE")) { g_race.mode = MODE_QUICK; return 0; }
     if (!strcmp(cb, "SETTYPEKNOCKOUT")) { g_race.mode = MODE_KNOCKOUT; return 0; }
@@ -330,7 +336,8 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     char buf[96];
     switch (c->type) {
     case CT_CAR3D: {
-        const char *nm = career_car3d(c->acc);
+        const char *nm = factory_car3d(c->acc);
+        if (!nm) nm = career_car3d(c->acc);
         fe_text(4, c->x + c->w / 2, c->y + c->h / 2, nm ? nm : fg_car_name(g_race.car), 0xFFFFFFFF, 1);
         break;
     }
@@ -342,6 +349,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
         }
         break;
     default:
+        if (factory_draw_ctl(c)) break;
         career_draw_ctl(c, focused);
         break;
     }

@@ -35,6 +35,7 @@ car.car (version 3)
 import configparser
 import os
 import re
+import shutil
 import struct
 import sys
 
@@ -214,6 +215,14 @@ def build_track(root, track, out_path):
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
     for name, ents in m.articles(d):
         is_road = name.startswith('RD')
+        # library articles (Base word bit 0x8000: cones, arrows, vehicles ... placed by the scenario .scn
+        # files) are templates in their own coordinates: group flag 0x10, FourCC (Base +0x44) in the pad word
+        prop = 0
+        for lv, cid, lf, cnt, t in ents:
+            if cid == b'Ba':
+                if struct.unpack_from('<I', d, t)[0] & 0x8000:
+                    prop = struct.unpack_from('<I', d, t + 0x44)[0] or 0xFFFFFFFF
+                break
         for p in m.mesh(d, ents, 0):
             pos = p['pos'] * np.array([-1.0, 1.0, 1.0], np.float32)
             n = len(pos)
@@ -229,8 +238,8 @@ def build_track(root, track, out_path):
             tex = tex_index.get(mat_tex.get(p['mat']), -1)
             c = pos.mean(axis=0)
             r = float(np.linalg.norm(pos - c, axis=1).max())
-            flags = 1 if is_road else 0
-            groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, 0))
+            flags = 0x10 if prop else 1 if is_road else 0
+            groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, prop))
             rec = np.zeros(n, VERT)
             rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
             rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
@@ -620,6 +629,10 @@ def main():
         if not coll_only:
             print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
         print('  collision', build_collision(root, t, animdefs, os.path.join(out, 'tracks', t + '.col')), flush=True)
+        # Factory Driver scenarios (<track>_st<n>.scn, text): read at run time by mission.c
+        for f in os.listdir(tdir):
+            if f.lower().startswith(t.lower() + '_st') and f.lower().endswith('.scn'):
+                shutil.copyfile(os.path.join(tdir, f), os.path.join(out, 'tracks', f.lower()))
     for c in cars if not coll_only else []:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
     for c in cars:

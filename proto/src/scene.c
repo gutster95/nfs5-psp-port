@@ -265,6 +265,7 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
     int untex = 0;
     for (int i = 0; i < tr->ngroups && nvis < MAX_VIS; i++) {
         const Group *g = &tr->groups[i];
+        if (g->flags & 0x10) continue;   /* library prop template (instanced by mission.c) */
         float r = g->r;
         if (pdist(&fr[0], g->cx, g->cy, g->cz) < -r) continue;
         if (pdist(&fr[1], g->cx, g->cy, g->cz) < -r) continue;
