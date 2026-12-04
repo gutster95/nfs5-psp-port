@@ -73,6 +73,21 @@ void career_enter(const char *screen);
 int career_can_race(const char *screen);
 int career_callback(const char *cb);
 void career_draw_ctl(const FeCtl *c, int focused);
+void career_draw_screen(const char *screen);
+int career_goto(const char *dest);
+const char *career_car3d(const char *acc);
+int career_colour(const char *acc, uint32_t *rgb);          /* a goto button without callback; -1 = stay */
+const char *career_player_name(void);
+int career_driver_sid(int idx);
+/* an Evolution race: participants (0 = player) with nfs5.car index, paint (GE RGB), driver record (-1 random) */
+typedef struct {
+    int track, direction, laps, n;
+    int cat[8], driver[8];
+    uint32_t paint[8];
+    float zone[10];     /* the player's car damage carried over */
+} CareerRace;
+int career_race_setup(CareerRace *cr);      /* -1 = no career race pending */
+void career_race_done(const int *place, int n, const float zone[10], float km);
 int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */

@@ -272,7 +272,7 @@ void fg_enter(const char *screen, const char *cblist) {
 int fg_can_race(const char *screen) { return career_can_race(screen); }
 
 int fg_callback(const char *cb, const char *dest) {
-    (void)dest;
+    if (!cb[0]) return dest[0] ? career_goto(dest) : FE_NONE;
     int r = career_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strcmp(cb, "SETTYPEQUICKRACE")) { g_race.mode = MODE_QUICK; return 0; }
@@ -309,12 +309,15 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     (void)focused;
     char buf[96];
     switch (c->type) {
-    case CT_CAR3D:
-        fe_text(4, c->x + c->w / 2, c->y + c->h / 2, fg_car_name(g_race.car), 0xFFFFFFFF, 1);
+    case CT_CAR3D: {
+        const char *nm = career_car3d(c->acc);
+        fe_text(4, c->x + c->w / 2, c->y + c->h / 2, nm ? nm : fg_car_name(g_race.car), 0xFFFFFFFF, 1);
         break;
+    }
     case CT_COLORBOX:
         if (fg_text(c->acc, buf, sizeof(buf))) {
-            uint32_t col = fg_car_colour_rgb(g_race.car, g_race.colour);
+            uint32_t col;
+            if (!career_colour(c->acc, &col)) col = fg_car_colour_rgb(g_race.car, g_race.colour);
             fe_rect(c->x + c->w - 22, c->y + 2, 18, c->h - 4, 0xFF000000 | col);
         }
         break;
@@ -326,6 +329,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
 
 /* knockout race info: the next race and who is still in */
 void fg_draw_screen(const char *screen) {
+    career_draw_screen(screen);
     if (strcmp(screen, "knockoutraceinfo") || !g_ko.active) return;
     char b[96];
     const KoRound *kr = &g_race.ko[g_ko.round];

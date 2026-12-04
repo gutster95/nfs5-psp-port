@@ -214,6 +214,9 @@ typedef struct {
     int part[MAX_CARS];       /* knockout: participant of each racer */
     int ko_laps;              /* quick knockout: last car out on every lap */
     int title_sid;            /* race summary title (hud.loc) */
+    int fe_track;             /* nfs5.trk index (records) */
+    int carry;                /* Evolution: the player's car starts with the damage zones in `zone` */
+    float zone[10];
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -377,6 +380,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
     vehicles_ai_setup(g_veh, g_nrc, su->difficulty, su->driver);
     g_odamage = su->damage;
+    if (su->carry) memcpy(g_veh[0].oc.damage, su->zone, sizeof(su->zone));
     place_grid(-1, g_nrc);
     place_traffic();
     g_view = su->view;
@@ -426,6 +430,7 @@ typedef struct {
     int difficulty;
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
+    int feforce;        /* mode fe: a race still running when its time is up is finished in the current order */
     char keys[256];     /* mode fe: key script (U D L R X O S=start, P screenshot, W wait) */
 } AutoCfg;
 
@@ -453,6 +458,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
+        else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
         else if (!strncmp(line, "keys ", 5)) strncpy(a->keys, line + 5, sizeof(a->keys) - 1);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
@@ -527,6 +533,7 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
 
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
 static FILE *g_felog;          /* front-end autotest log (results.txt) */
+static int g_fe_force;         /* autotest feforce */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 /* knockout series: drivers stay with their participant; the last of the race is out */
 static void ko_after_race(const Setup *su) {
@@ -562,7 +569,7 @@ static void ko_after_race(const Setup *su) {
 /* names in the race summary: the player, the AI drivers (nfs5.per), the catalogue car names */
 static void race_names(const Setup *su) {
     for (int i = 0; i < g_nrc; i++) {
-        g_rs.name[i] = i == 0 ? "Player" : g_veh[i].name_sid ? fe_str(g_veh[i].name_sid) : "AI";
+        g_rs.name[i] = i == 0 ? career_player_name() : g_veh[i].name_sid ? fe_str(g_veh[i].name_sid) : "AI";
         g_rs.car[i] = su->cat[0] >= 0 && su->cat[i] >= 0 ? fg_car_name(su->cat[i]) : g_cars[su->car];
     }
 }
@@ -621,7 +628,21 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 char nm[32]; snprintf(nm, sizeof(nm), "shot_fe_race%03d.bmp", g_fe_auto_frames / 900); save_bmp(nm, prev_fb);
             }
             if (g_rs.ui == RUI_SUMMARY && g_rs.t > 6.0f) { save_bmp("shot_fe_summary.bmp", prev_fb); break; }
-            if (--g_fe_auto_frames == 0) { save_bmp("shot_fe_race.bmp", prev_fb); break; }
+            if (--g_fe_auto_frames == 0) {
+                save_bmp("shot_fe_race.bmp", prev_fb);
+                if (g_fe_force && g_rs.finish[0] <= 0) {   /* test hook: everyone finishes in the current order */
+                    int pos[MAX_CARS];
+                    for (int i = 0; i < g_rs.ncars; i++) pos[i] = race_position_of(&g_rs, g_veh, i);
+                    for (int p = 1; p <= g_rs.ncars; p++)
+                        for (int i = 0; i < g_rs.ncars; i++)
+                            if (pos[i] == p && g_rs.finish[i] <= 0 && !g_rs.out[i]) {
+                                g_rs.finish[i] = g_rs.clock + p * 0.1f;
+                                g_rs.fin_order[g_rs.nfin++] = i;
+                            }
+                    if (g_felog) { fprintf(g_felog, "forced finish, player place %d%c", pos[0], 10); fflush(g_felog); }
+                }
+                break;
+            }
         }
         int ract = session ? race_input(&g_rs, pressed) : RACT_NONE;
         if (ract == RACT_QUIT) break;
@@ -725,7 +746,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             race_update(&g_rs, g_veh, dt);
             if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0) {
                 g_rs.recorded = 1;
-                record_submit(g_race.track, su->direction, (int)(g_rs.finish[0] * 64.0f));
+                record_submit(su->fe_track, su->direction, (int)(g_rs.finish[0] * 64.0f));
             }
         }
 
@@ -1010,7 +1031,15 @@ static void fe_race_setup(Setup *su) {
     }
     su->cat[0] = g_race.car;
     su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
-    if (g_race.mode == MODE_KNOCKOUT) {          /* a series: the remaining participants on this race's track */
+    su->carry = 0;
+    CareerRace cr;
+    if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
+        trk = cr.track; dir = cr.direction; laps = cr.laps; traffic = 0;
+        for (int i = 0; i < cr.n; i++) { su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i]; }
+        su->opponents = cr.n - 1;
+        su->carry = 1;
+        memcpy(su->zone, cr.zone, sizeof(su->zone));
+    } else if (g_race.mode == MODE_KNOCKOUT) {          /* a series: the remaining participants on this race's track */
         const KoRound *kr = &g_race.ko[g_ko.round];
         trk = kr->track; dir = kr->direction; traffic = kr->traffic; laps = kr->laps;
         su->title_sid = 18169;
@@ -1045,8 +1074,19 @@ static void fe_race_setup(Setup *su) {
     su->damage = g_race.damage;
     su->view = 1;
     su->me = 1;
-    su->car = model_index(fg_car_model(g_race.car));
+    su->car = model_index(fg_car_model(su->cat[0]));
     if (su->car < 0) su->car = 0;
+    su->fe_track = trk;
+}
+
+/* an Evolution race is over: places, the damage the car keeps and the distance driven go to the career */
+static void career_after_race(const Setup *su) {
+    if (g_rs.finish[0] <= 0) { fe_message("The race was abandoned and does not count."); return; }
+    int place[8] = {0};
+    for (int i = 0; i < g_nrc && i < 8; i++) place[i] = race_position_of(&g_rs, g_veh, i);
+    /* distance (approx): the player's race time at an average 30 m/s */
+    float km = g_rs.finish[0] * 30.0f / 1000.0f;
+    career_race_done(place, g_nrc < 8 ? g_nrc : 8, su->damage ? g_veh[0].oc.damage : (float[10]){0}, km);
 }
 
 static void fe_loading_screen(int fb) {
@@ -1232,7 +1272,7 @@ int main(int argc, char **argv) {
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
         int act = fe_update(pad.Buttons, pressed);
-        if (fres && pressed) { fprintf(fres, "key %x screen %s act %d\n", pressed, fe_screen(), act); fflush(fres); }
+        if (fres && pressed) { fprintf(fres, "key %x screen %s act %d focus %s\n", pressed, fe_screen(), act, fe_focus_info()); fflush(fres); }
         if (act == FE_QUIT) break;
         if (act == FE_RACE) {
             if (g_race.mode == MODE_KNOCKOUT && !g_ko.active) {   /* a new knockout series */
@@ -1261,9 +1301,10 @@ int main(int argc, char **argv) {
                 AutoCfg free_run;
                 memset(&free_run, 0, sizeof(free_run));
                 g_felog = fres;
-                if (keys) { g_fe_auto_frames = at.seconds * 60; free_run.music = 1; }
+                if (keys) { g_fe_auto_frames = at.seconds * 60; g_fe_force = at.feforce; free_run.music = 1; }
                 run_race(&su, &free_run, NULL);
                 if (g_race.mode == MODE_KNOCKOUT && g_ko.active) ko_after_race(&su);
+                if (g_race.mode == MODE_EVOLUTION) career_after_race(&su);
                 if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
             } else fe_message(msg);

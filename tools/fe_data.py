@@ -367,7 +367,7 @@ def compile_layout(root, name, art, out_dir):
                              sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], c.get('callback', '').encode('latin-1')[:31],
                              c.get('destination', '').replace('.lay', '').encode('latin-1')[:23]))
     music = h.get('musicfile', '')
-    flags = (1 if a[..., 3].any() else 0) | (2 if h.get('canplaygame', '') == '1' else 0)
+    flags = (1 if a[..., 3].any() else 0) | (2 if h.get('canplaygame', '0') not in ('', '0') else 0)
     hdr = struct.pack('<4sHH16s16s24s', b'NF5Y', len(recs), flags,
                       h.get('room', '').encode()[:15], music.encode()[:15], h.get('callbacklist', '').encode()[:23])
     with open(os.path.join(out_dir, name.lower() + '.lyt'), 'wb') as f:

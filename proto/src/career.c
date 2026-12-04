@@ -1,59 +1,969 @@
-/* Career side of the front end: player profile, track records, unlocks; Evolution and Factory Driver are added
- * here (see CONTENT_PLAN.md). The hooks return "unknown" for everything they do not handle, so fe_game.c falls
- * back to the quick race accessors. */
+/* Career side of the front end: player profiles, track records and Evolution (tournaments, money, garage, dealer,
+ * used cars, repair, paint shop). Factory Driver follows (see CONTENT_PLAN.md).
+ *
+ * Original rules used here (Porsche.exe, addresses in brackets):
+ * - nfs5.trn records (0xd40 bytes): +0 id, +4 list (0x209..0x20b era events, 0x20c..0x20e club events), +8 year,
+ *   +0x24 title, +0x28 description, +0x2c car restriction text, +0x30 allowed car ids (u16 x 24), +0xdc entry fee,
+ *   +0xe4 type (2 = end-of-era bonus race), +0xe6 difficulty, +0xec prize money by final standing (8 x i32),
+ *   +0x114 opponents, entries from +0x118 (0x58 bytes: driver id, car id, part count + ids, +0x34 paint entry, +0x44 interior),
+ *   +0x39c races, 0xa4 bytes each from +0x3a0 (track id, laps, reverse, +8 prize by place 8 x i32,
+ *   +0x28 bonus, +0x2c bonus threshold), +0xd3c times completed.
+ * - Tournament end [0x503ad0]: club events can be repeated; an era event counts when the player's standing is
+ *   1..3 [0x503660]; its first completion moves the year along the table at 0x5b8670; when every era event
+ *   (except the bonus race) is completed the era advances 0x209 -> 0x20a -> 0x20b, after 0x20b the career is
+ *   done. The next event is the first uncompleted era event in file order.
+ * - Standings [0x503660]: points per race (the win is worth 8 [0x504370]), then winnings.
+ * - A car is a set of part instances from nfs5.prt (360 bytes: +0 id, +4 name, +8 model, +0x26 category,
+ *   +0x28 category name, +0x46 year, +0x5c price); damage per category is the mean of its parts
+ *   [0x4ef580]; bodywork = (category 6 + 7) / 2 [0x4ef7d0]; overall = sum / 9 [0x4ef960].
+ * - Repair cost of a part [0x518880] = price x (1 + inflation since the part's year / 100) x damage / 100 with
+ *   the yearly inflation table at 0x5ba4a4.
+ * - Car record: +0 id, +0x1f8 first year, +0x202 last year, +0x208 price, +0x20c value curve (% of the price per
+ *   year from 1950), +0x3bc stock parts (u16 count + ids), +0x528 interior colours; start cash 11,000.
+ * Rules not yet traced in the exe are marked "approx". */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pspiofilemgr.h>
 #include "fe.h"
 #include "fe_game.h"
 
+#define TRN_REC 0xd40
+#define PRT_REC 360
+#define MAX_OWNED 12
+#define MAX_PARTS 24
+#define MAX_USED 8
+#define HUD(id) fe_str(100000 + (id))
+
 static char s_base[256];
+static uint8_t *s_trn, *s_prt, *s_per;
+static int s_ntrn, s_nprt, s_nper;
 
-/* track records: best race time per track and direction (1/64 s) */
-static int s_record[16][4];
+static int16_t rd16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v; }
+static int32_t rd32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
+static float f32(const uint8_t *p) { float v; memcpy(&v, p, 4); return v; }
 
+static void *load_fe(const char *rel, int *n) {
+    char p[320];
+    snprintf(p, sizeof(p), "%sdata/fe/%s", s_base, rel);
+    FILE *f = fopen(p, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    void *b = malloc(*n);
+    if (b && fread(b, 1, *n, f) != (size_t)*n) { free(b); b = NULL; }
+    fclose(f);
+    return b;
+}
+
+/* ------------------------------------------------------------------ catalogue helpers */
+static const uint8_t *trn(int i) { return i >= 0 && i < s_ntrn ? s_trn + i * TRN_REC : NULL; }
+static const uint8_t *prt(int i) { return i >= 0 && i < s_nprt ? s_prt + i * PRT_REC : NULL; }
+static int prt_by_id(int id) {
+    for (int i = 0; i < s_nprt; i++) if (rd32(s_prt + i * PRT_REC) == id) return i;
+    return -1;
+}
+static int car_by_id(int id) {
+    for (int i = 0; i < fg_ncars(); i++) if (rd16(fg_car(i)) == id) return i;
+    return -1;
+}
+static int trk_by_id(int id) {
+    for (int i = 0; i < fg_ntrks(); i++) if (rd16(fg_trk(i)) == id) return i;
+    return -1;
+}
+/* nfs5.per driver id -> record index (the physics' driver table has the same order) */
+static int driver_by_id(int id) {
+    for (int i = 0; i < s_nper; i++) if (rd32(s_per + i * 0x2c) == id) return i;
+    return -1;
+}
+int career_driver_sid(int idx) { return idx >= 0 && idx < s_nper ? rd16(s_per + idx * 0x2c + 4) : 0; }
+
+static int trn_list(int t) { return trn(t) ? rd32(trn(t) + 4) : 0; }
+static int trn_type(int t) { return trn(t) ? rd16(trn(t) + 0xe4) : 0; }
+static int trn_nraces(int t) { int n = trn(t) ? rd16(trn(t) + 0x39c) : 0; return n < 0 ? 0 : n > 10 ? 10 : n; }
+static const uint8_t *trn_race(int t, int k) { return trn(t) + 0x3a0 + k * 0xa4; }
+static int trn_nopp(int t) { int n = trn(t) ? rd32(trn(t) + 0x114) : 0; return n < 0 ? 0 : n > 7 ? 7 : n; }
+static const uint8_t *trn_opp(int t, int k) { return trn(t) + 0x118 + k * 0x58; }
+
+/* yearly price inflation in percent [0x5ba4a4], from 1950 */
+static const int8_t INFLATION[62] = {1, 2, 2, 2, 2, 3, 4, 5, 4, 5, 6, 7, 8, 12, 4, 5, 4, 2, 3, 2, 3, 4, 3, 5, 6, 7, 2,
+    4, 5, 8, 9, 2, 5, 4, 6, 3, 7, 4, 7, 6, 6, 4, 7, 3, 6, 8, 3, 4, 5, 2, 4, 3, 4, 2, 5, 2, 1, 3, 7, 5, 4, 3};
+/* the year after each first completion of an era event [0x5b8670] */
+static const int YEARS[17] = {1950, 1956, 1960, 1965, 1969, 1970, 1973, 1975, 1978, 1982, 1988, 1989, 1993, 1996,
+    1997, 1999, 2000};
+static int inflation(int from, int to) {   /* percent from year index `from` to `to` (years since 1950) */
+    int s = 0;
+    for (int k = 0; k < to - from && k < 62; k++) s += INFLATION[k];
+    return s;
+}
+
+/* ------------------------------------------------------------------ profile */
+typedef struct { int16_t part; int16_t damage; } PartInst;   /* damage 0..100 */
+typedef struct {
+    int cat, paint, interior, price, km;
+    int nparts;
+    PartInst part[MAX_PARTS];
+    float zone[10];      /* the original model's damage zones, carried between races */
+} OwnedCar;
+typedef struct {
+    int done;
+    int16_t pts[8];
+    int32_t money[8];
+} RaceState;
+typedef struct {
+    char magic[4];
+    int version;
+    char name[16];
+    int cash, year, era, career_done, bonus_era;   /* bonus_era: list whose bonus race is open, 0 = none */
+    int nowned, sel;
+    OwnedCar car[MAX_OWNED];
+    int16_t completed[40];
+    int cur, cur_car;    /* tournament in progress (record index, -1 none) and the owned car entered (-1 lent) */
+    RaceState race[10];
+    int nused;
+    OwnedCar used[MAX_USED];
+    int used_year;
+    int records[16][4];
+} Profile;
+
+static Profile P;
+static int s_have_profile;
+static char s_names[8][16];
+static int s_nnames, s_name_sel;
+static char s_input[16];
+static int s_cursor;
+
+static void save_path(char *o, int n, const char *name) { snprintf(o, n, "%ssave/%s.sav", s_base, name); }
+
+static void profiles_scan(void) {
+    s_nnames = 0;
+    char p[320];
+    snprintf(p, sizeof(p), "%ssave", s_base);
+    SceUID d = sceIoDopen(p);
+    if (d < 0) return;
+    SceIoDirent e;
+    memset(&e, 0, sizeof(e));
+    while (sceIoDread(d, &e) > 0 && s_nnames < 8) {
+        int l = strlen(e.d_name);
+        if (l > 4 && l < 20 && !strcmp(e.d_name + l - 4, ".sav")) {
+            memcpy(s_names[s_nnames], e.d_name, l - 4);
+            s_names[s_nnames][l - 4] = 0;
+            s_nnames++;
+        }
+        memset(&e, 0, sizeof(e));
+    }
+    sceIoDclose(d);
+    if (s_name_sel >= s_nnames) s_name_sel = 0;
+}
+
+static void profile_save(void) {
+    if (!s_have_profile) return;
+    char p[320];
+    snprintf(p, sizeof(p), "%ssave", s_base);
+    sceIoMkdir(p, 0777);
+    save_path(p, sizeof(p), P.name);
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fwrite(&P, sizeof(P), 1, f);
+    fclose(f);
+}
+
+static void profile_new(const char *name) {
+    memset(&P, 0, sizeof(P));
+    memcpy(P.magic, "NF5S", 4);
+    P.version = 1;
+    strncpy(P.name, name, sizeof(P.name) - 1);
+    P.cash = 11000;           /* PlayerInfo default */
+    P.year = YEARS[0];
+    P.era = 0x209;
+    P.cur = -1;
+    P.cur_car = -1;
+    P.used_year = -1;
+    s_have_profile = 1;
+}
+
+static int profile_load(const char *name) {
+    char p[320];
+    save_path(p, sizeof(p), name);
+    FILE *f = fopen(p, "rb");
+    if (!f) return -1;
+    static Profile t;
+    int ok = fread(&t, sizeof(t), 1, f) == 1 && !memcmp(t.magic, "NF5S", 4) && t.version == 1;
+    fclose(f);
+    if (!ok) return -2;
+    P = t;
+    s_have_profile = 1;
+    return 0;
+}
+
+const char *career_player_name(void) { return s_have_profile ? P.name : "Player"; }
+
+/* ------------------------------------------------------------------ cars and parts */
+static int part_value_base(int pi) {   /* price with inflation since the part's year [0x518880] */
+    const uint8_t *r = prt(pi);
+    if (!r) return 0;
+    int price = rd32(r + 0x5c), yr = rd16(r + 0x46);
+    return price + price * inflation(yr - 1950, P.year - 1950) / 100;
+}
+static int part_cat(int pi) { const uint8_t *r = prt(pi); return r ? rd16(r + 0x26) : 0; }
+
+static void car_stock(OwnedCar *c, int cat) {
+    memset(c, 0, sizeof(*c));
+    c->cat = cat;
+    const uint8_t *r = fg_car(cat);
+    if (!r) return;
+    int n = rd16(r + 0x3bc);
+    for (int k = 0; k < n && k < 40 && c->nparts < MAX_PARTS; k++) {
+        int pi = prt_by_id(rd16(r + 0x3be + k * 2));
+        if (pi >= 0) { c->part[c->nparts].part = pi; c->part[c->nparts].damage = 0; c->nparts++; }
+    }
+}
+
+/* repair categories: 0 engine 1 brakes 2 transmission 3 suspension 4 shocks 5 sway bars 6 tires 7 bodywork
+   8 cosmetic = part categories 1, 2, 3, 4, 5, 8, 9, 6+7, 10 */
+static const int REPAIR_CAT[9] = {1, 2, 3, 4, 5, 8, 9, -1, 10};
+static float cat_damage(const OwnedCar *c, int pc) {
+    float s = 0;
+    int n = 0;
+    for (int k = 0; k < c->nparts; k++) if (part_cat(c->part[k].part) == pc) { s += c->part[k].damage; n++; }
+    return n > 1 ? s / n : s;
+}
+static float rep_damage(const OwnedCar *c, int r) {
+    if (r == 7) return (cat_damage(c, 6) + cat_damage(c, 7)) * 0.5f;
+    return cat_damage(c, REPAIR_CAT[r]);
+}
+static float overall_damage(const OwnedCar *c) {
+    float s = 0;
+    for (int r = 0; r < 9; r++) s += rep_damage(c, r);
+    return s / 9.0f;
+}
+static int rep_cost(const OwnedCar *c, int r) {
+    int s = 0;
+    for (int k = 0; k < c->nparts; k++) {
+        int pc = part_cat(c->part[k].part);
+        int in = r == 7 ? (pc == 6 || pc == 7) : pc == REPAIR_CAT[r];
+        if (in) s += part_value_base(c->part[k].part) * c->part[k].damage / 100;
+    }
+    return s;
+}
+static int total_cost(const OwnedCar *c) { int s = 0; for (int r = 0; r < 9; r++) s += rep_cost(c, r); return s; }
+
+/* new price this year: catalogue price with inflation since the model's first year */
+static int car_new_price(int cat) {
+    const uint8_t *r = fg_car(cat);
+    int price = rd32(r + 0x208), y0 = rd16(r + 0x1f8);
+    return price + price * inflation(y0 - 1950, P.year - 1950) / 100;
+}
+/* value: catalogue price x the car's value curve for this year [+0x20c], less the repair cost (approx) */
+static int car_value(const OwnedCar *c) {
+    const uint8_t *r = fg_car(c->cat);
+    int idx = P.year - 1950;
+    if (idx < 0) idx = 0;
+    if (idx > 51) idx = 51;
+    float curve = f32(r + 0x20c + idx * 4);
+    int v = (int)(rd32(r + 0x208) * curve / 100.0f) - total_cost(c);
+    return v < 0 ? 0 : v;
+}
+
+/* dealer: cars on sale this year (first year <= year <= last year) */
+static int s_dealer[160], s_ndealer, s_dsel, s_dcol, s_dint;
+static void dealer_build(void) {
+    s_ndealer = 0;
+    for (int i = 0; i < fg_ncars() && s_ndealer < 160; i++) {
+        const uint8_t *r = fg_car(i);
+        if (fg_car_kind(i) != 0 || fg_car_avail(i) == 3) continue;
+        if (rd16(r + 0x1f8) <= P.year && P.year <= rd16(r + 0x202) && rd32(r + 0x208) > 0) s_dealer[s_ndealer++] = i;
+    }
+    if (s_dsel >= s_ndealer) s_dsel = 0;
+}
+
+/* used cars (approx): models already built, with wear and mileage, a new offer every year */
+static uint32_t s_rnd = 1;
+static int rnd(int n) { s_rnd = s_rnd * 1103515245u + 12345u; return n > 0 ? (int)((s_rnd >> 16) % (uint32_t)n) : 0; }
+static int s_usel;
+static void used_build(void) {
+    if (P.used_year == P.year) return;
+    P.used_year = P.year;
+    s_rnd = P.year * 7919u + 17;
+    int pool[160], np = 0;
+    for (int i = 0; i < fg_ncars() && np < 160; i++) {
+        const uint8_t *r = fg_car(i);
+        if (fg_car_kind(i) != 0 || fg_car_avail(i) == 3 || rd32(r + 0x208) <= 0) continue;
+        if (rd16(r + 0x1f8) <= P.year) pool[np++] = i;
+    }
+    P.nused = 0;
+    for (int k = 0; k < MAX_USED && np > 0; k++) {
+        int j = rnd(np);
+        OwnedCar *c = &P.used[P.nused++];
+        car_stock(c, pool[j]);
+        pool[j] = pool[--np];
+        c->paint = rnd(fg_car_colours(c->cat));
+        c->km = 15000 + rnd(105000);
+        for (int q = 0; q < c->nparts; q++) c->part[q].damage = 10 + rnd(55);
+    }
+    if (s_usel >= P.nused) s_usel = 0;
+}
+
+static int add_car(const OwnedCar *c) {
+    if (P.nowned >= MAX_OWNED) return -1;
+    P.car[P.nowned] = *c;
+    P.sel = P.nowned++;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ tournaments */
+static int s_evtype;   /* 0 era events, 1 club events */
+static int s_tsel;     /* selected record */
+static int s_rsel;     /* prerace: selected remaining race */
+
+static int trn_visible(int t) {
+    int l = trn_list(t);
+    if (s_evtype) return l == P.era + 3;                 /* the club events of the era */
+    if (trn_type(t) == 2) return P.bonus_era == l;       /* the bonus race of the era just finished */
+    return l == P.era;
+}
+static int trn_open(int t) {
+    int l = trn_list(t);
+    if (!trn_visible(t)) return 0;
+    if (l >= 0x20c || trn_type(t) == 2) return 1;
+    for (int i = 0; i < t; i++)                          /* era events in order: every earlier one completed */
+        if (trn_list(i) == l && trn_type(i) != 2 && !P.completed[i]) return 0;
+    return 1;
+}
+static void tsel_fix(int d) {
+    if (d == 0 && trn_visible(s_tsel)) return;
+    if (d == 0) d = 1;
+    for (int k = 0; k < s_ntrn; k++) {
+        s_tsel = ((s_tsel + d) % s_ntrn + s_ntrn) % s_ntrn;
+        if (trn_visible(s_tsel)) return;
+    }
+}
+static int car_allowed(int t, int cat) {
+    const uint8_t *r = trn(t);
+    int id = rd16(fg_car(cat));
+    for (int k = 0; k < 24; k++) if (rd16(r + 0x30 + k * 2) == id) return 1;
+    return 0;
+}
+
+static int standing(int t, int who) {   /* 1-based rank of participant `who` by points, then winnings */
+    int n = trn_nopp(t) + 1, pts[8] = {0}, mon[8] = {0};
+    for (int k = 0; k < trn_nraces(t); k++)
+        if (P.race[k].done) for (int p = 0; p < n; p++) { pts[p] += P.race[k].pts[p]; mon[p] += P.race[k].money[p]; }
+    int rank = 1;
+    for (int p = 0; p < n; p++)
+        if (p != who && (pts[p] > pts[who] || (pts[p] == pts[who] && mon[p] > mon[who]))) rank++;
+    return rank;
+}
+
+/* ------------------------------------------------------------------ hooks for fe_game.c / main.c */
 void career_init(const char *base) {
     strncpy(s_base, base, sizeof(s_base) - 1);
-    memset(s_record, 0, sizeof(s_record));
+    int n;
+    s_trn = load_fe("nfs5.trn", &n); s_ntrn = s_trn ? n / TRN_REC : 0;
+    if (s_ntrn > 40) s_ntrn = 40;
+    s_prt = load_fe("nfs5.prt", &n); s_nprt = s_prt ? n / PRT_REC : 0;
+    s_per = load_fe("nfs5.per", &n); s_nper = s_per ? n / 0x2c : 0;
+    profiles_scan();
+    memset(&P, 0, sizeof(P));
+    P.cur = -1;
 }
 
 int record_time(int trk, int direction) {
     if (trk < 0 || trk >= 16) return 0;
-    int r = s_record[trk][direction & 3];
+    int r = s_have_profile ? P.records[trk][direction & 3] : 0;
     if (r > 0) return r;
     return direction == 0 ? fg_trk_record(trk) : 0;
 }
-
-/* a finished race: keeps the best time per track and direction */
 void record_submit(int trk, int direction, int t64) {
-    if (trk < 0 || trk >= 16 || t64 <= 0) return;
-    int *r = &s_record[trk][direction & 3];
+    if (trk < 0 || trk >= 16 || t64 <= 0 || !s_have_profile) return;
     int old = record_time(trk, direction);
-    if (old <= 0 || t64 < old) *r = t64;
+    if (old <= 0 || t64 < old) { P.records[trk][direction & 3] = t64; profile_save(); }
 }
 
-int fg_car_owned(int car) { (void)car; return 0; }
-int fg_trk_unlocked(int trk) { (void)trk; return 0; }
+int fg_car_owned(int car) {
+    if (!s_have_profile) return 0;
+    for (int i = 0; i < P.nowned; i++) if (P.car[i].cat == car) return 1;
+    return 0;
+}
+/* tracks: unlocked by the career's completed tournaments (approx) */
+int fg_trk_unlocked(int trk) {
+    if (!s_have_profile || !fg_trk(trk)) return 0;
+    int id = rd16(fg_trk(trk));
+    for (int t = 0; t < s_ntrn; t++)
+        if (P.completed[t]) for (int k = 0; k < trn_nraces(t); k++) if (rd16(trn_race(t, k)) == id) return 1;
+    return 0;
+}
 
-int career_text(const char *acc, char *o, int n) { (void)acc; (void)o; (void)n; return 0; }
-int career_step(const char *acc, int d) { (void)acc; (void)d; return 0; }
-int career_list(const char *acc, int i, char *o, int n) { (void)acc; (void)i; (void)o; (void)n; return 0; }
-int career_list_sel(const char *acc, int set) { (void)acc; (void)set; return 0; }
-float career_value(const char *acc) { (void)acc; return -1; }
-int career_enabled(const FeCtl *c) { (void)c; return 1; }
-void career_enter(const char *screen) { (void)screen; }
+static const char *money(char *o, int n, int v) {
+    const char *sg = v < 0 ? "-" : "";
+    if (v < 0) v = -v;
+    if (v >= 1000000) snprintf(o, n, "%s$%d,%03d,%03d", sg, v / 1000000, v / 1000 % 1000, v % 1000);
+    else if (v >= 1000) snprintf(o, n, "%s$%d,%03d", sg, v / 1000, v % 1000);
+    else snprintf(o, n, "%s$%d", sg, v);
+    return o;
+}
+static int acc_is(const char *acc, const char *name) {
+    size_t l = strlen(name);
+    return !strncmp(acc, name, l) && (acc[l] == 0 || acc[l] == '(');
+}
+static const char *prm_of(const char *acc) { const char *p = strchr(acc, '('); return p ? p + 1 : ""; }
+static int prm_is(const char *prm, const char *s) { size_t l = strlen(s); return !strncmp(prm, s, l) && prm[l] == ')'; }
+static void fmt_time64(char *o, int n, int t64) {
+    int cs = t64 * 100 / 64;
+    snprintf(o, n, "%d:%02d.%02d", cs / 6000, cs / 100 % 60, cs % 100);
+}
+
+static const char *DMG_NAMES[9] = {"ENGINE", "BRAKES", "TRANSMISSION", "SUSPENSION", "SHOCKS", "SWAYBARS", "TIRES",
+                                   "BODYWORK", "COSMETIC"};
+static int car_field(const OwnedCar *c, const char *prm, char *o, int n) {
+    char m[24];
+    if (prm_is(prm, "CURRENTVALUE")) { snprintf(o, n, "%s", money(m, sizeof(m), car_value(c))); return 1; }
+    if (prm_is(prm, "PURCHASEPRICE")) { snprintf(o, n, "%s", money(m, sizeof(m), c->price)); return 1; }
+    if (prm_is(prm, "ASKINGPRICE")) { snprintf(o, n, "%s", money(m, sizeof(m), car_value(c))); return 1; }
+    if (prm_is(prm, "MILEAGE")) { snprintf(o, n, "%d km", c->km); return 1; }
+    if (prm_is(prm, "CLASSLISTING")) { snprintf(o, n, "%s", fe_str(rd32(fg_car(c->cat) + 0x1ac))); return 1; }
+    if (prm_is(prm, "OVERALLDAMAGE")) { snprintf(o, n, "%d%%", (int)(overall_damage(c) + 0.5f)); return 1; }
+    if (prm_is(prm, "OVERALLDAMAGECOST")) { snprintf(o, n, "%s", money(m, sizeof(m), total_cost(c))); return 1; }
+    for (int r = 0; r < 9; r++) {
+        size_t l = strlen(DMG_NAMES[r]);
+        if (!strncmp(prm, DMG_NAMES[r], l)) {
+            if (prm_is(prm + l, "DAMAGE")) { snprintf(o, n, "%d%%", (int)(rep_damage(c, r) + 0.5f)); return 1; }
+            if (prm_is(prm + l, "DAMAGECOST")) { snprintf(o, n, "%s", money(m, sizeof(m), rep_cost(c, r))); return 1; }
+        }
+    }
+    snprintf(o, n, "%s", fg_car_name(c->cat));
+    return 1;
+}
+static float car_bar(const OwnedCar *c, const char *prm) {
+    if (prm_is(prm, "OVERALLDAMAGE")) return 1.0f - overall_damage(c) / 100.0f;
+    for (int r = 0; r < 9; r++) {
+        size_t l = strlen(DMG_NAMES[r]);
+        if (!strncmp(prm, DMG_NAMES[r], l) && prm_is(prm + l, "DAMAGE")) return 1.0f - rep_damage(c, r) / 100.0f;
+    }
+    return -1;
+}
+static OwnedCar s_dealer_car;
+static const OwnedCar *dealer_car(void) {
+    if (!s_ndealer) return NULL;
+    car_stock(&s_dealer_car, s_dealer[s_dsel]);
+    s_dealer_car.paint = s_dcol;
+    s_dealer_car.interior = s_dint;
+    s_dealer_car.price = car_new_price(s_dealer[s_dsel]);
+    return &s_dealer_car;
+}
+static int interior_count(int cat) { int k = fg_car(cat) ? rd16(fg_car(cat) + 0x528) : 1; return k < 1 ? 1 : k > 8 ? 8 : k; }
+static int evo(void) { return g_race.mode == MODE_EVOLUTION && s_have_profile; }
+
+int career_text(const char *acc, char *o, int n) {
+    const char *prm = prm_of(acc);
+    char m[24];
+    if (acc_is(acc, "UserList.NameInput")) { snprintf(o, n, "%s", s_input); return 1; }
+    if (!evo()) return 0;
+    if (acc_is(acc, "OwnedCars.Car") || acc_is(acc, "OwnedCar.ExtColour") || acc_is(acc, "OwnedCar.IntColour")) {
+        if (!P.nowned) { snprintf(o, n, "-"); return 1; }
+        const OwnedCar *c = &P.car[P.sel];
+        if (acc_is(acc, "OwnedCar.ExtColour")) { snprintf(o, n, "%d", c->paint + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.IntColour")) { snprintf(o, n, "%d", c->interior + 1); return 1; }
+        return car_field(c, prm, o, n);
+    }
+    if (acc_is(acc, "DealerCar.Car")) {
+        const OwnedCar *c = dealer_car();
+        if (!c) { snprintf(o, n, "-"); return 1; }
+        return car_field(c, prm, o, n);
+    }
+    if (acc_is(acc, "DealerCar.Colour")) { snprintf(o, n, "%d", s_dcol + 1); return 1; }
+    if (acc_is(acc, "DealerCar.IntColour")) { snprintf(o, n, "%d", s_dint + 1); return 1; }
+    if (acc_is(acc, "UsedCar.Car")) {
+        used_build();
+        if (!P.nused) { snprintf(o, n, "-"); return 1; }
+        return car_field(&P.used[s_usel], prm, o, n);
+    }
+    if (acc_is(acc, "Tournament.Data")) {
+        o[0] = 0;
+        if (prm_is(prm, "DEALERCARPRICE") && s_ndealer) snprintf(o, n, "%s", money(m, sizeof(m), car_new_price(s_dealer[s_dsel])));
+        if (prm_is(prm, "ENDERAHEADER")) snprintf(o, n, "%s", fe_str(521 + (P.era - 0x209)));
+        return 1;
+    }
+    if (acc_is(acc, "Tournament.EventType")) { snprintf(o, n, "%s", fe_str((s_evtype ? 524 : 521) + (P.era - 0x209))); return 1; }
+    if (acc_is(acc, "Tournament.Tournament")) {
+        tsel_fix(0);
+        int loc = prm_is(prm, "LOCATION") || prm_is(prm, "RECORDTIME");
+        int t = loc && P.cur >= 0 ? P.cur : s_tsel;
+        const uint8_t *r = trn(t);
+        o[0] = 0;
+        if (!r || (!loc && !trn_visible(t))) return 1;
+        if (prm_is(prm, "SHORT") || !*prm) {
+            snprintf(o, n, "%s%s", fe_str(rd32(r + 0x24)), trn_open(t) ? "" : " *");
+            return 1;
+        }
+        if (prm_is(prm, "DESCRIPTION")) { snprintf(o, n, "%s", fe_str(rd32(r + 0x28))); return 1; }
+        if (prm_is(prm, "CARRESTRICTION")) { snprintf(o, n, "%s", fe_str(rd32(r + 0x2c))); return 1; }
+        if (prm_is(prm, "ENTRYFEE")) { snprintf(o, n, "%s", money(m, sizeof(m), rd32(r + 0xdc))); return 1; }
+        if (prm_is(prm, "PRIZEMONEY")) { snprintf(o, n, "%s", money(m, sizeof(m), rd32(r + 0xec))); return 1; }
+        if (prm_is(prm, "TIMESCOMPLETED")) { snprintf(o, n, "%d", P.completed[t]); return 1; }
+        if (prm_is(prm, "DIFFICULTY")) { int d = rd16(r + 0xe6); snprintf(o, n, "%s", fe_str(450 + (d < 0 ? 0 : d > 2 ? 2 : d))); return 1; }
+        int k = s_rsel < trn_nraces(t) ? s_rsel : 0;
+        int ti = trk_by_id(rd16(trn_race(t, k)));
+        if (prm_is(prm, "LOCATION")) { snprintf(o, n, "%s", fe_str(fg_trk_title(ti))); return 1; }
+        if (prm_is(prm, "RECORDTIME")) {
+            int rt = record_time(ti, trn_race(t, k)[4] ? 1 : 0);
+            if (rt > 0) fmt_time64(o, n, rt); else snprintf(o, n, "--:--.--");
+            return 1;
+        }
+        return 1;
+    }
+    if (acc_is(acc, "Tournament.RemainingTracks")) {
+        o[0] = 0;
+        if (P.cur < 0) return 1;
+        const uint8_t *rc = trn_race(P.cur, s_rsel);
+        int ti = trk_by_id(rd16(rc));
+        snprintf(o, n, "%d. %s%s", s_rsel + 1, fe_str(fg_trk_title(ti)), rc[4] ? " (R)" : "");
+        return 1;
+    }
+    return 0;
+}
+
+int career_step(const char *acc, int d) {
+    if (acc_is(acc, "UserList.NameInput")) {   /* +-1: the letter at the cursor, +-2: move the cursor */
+        static const char SET[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        int l = strlen(s_input);
+        if (d == 2 || d == -2) {
+            s_cursor += d / 2;
+            if (s_cursor < 0) s_cursor = 0;
+            if (s_cursor > l) s_cursor = l;
+            if (s_cursor > 14) s_cursor = 14;
+            return 1;
+        }
+        char ch = s_input[s_cursor] ? s_input[s_cursor] : ' ';
+        const char *p = strchr(SET, ch);
+        int i = p ? (int)(p - SET) : 0, ns = sizeof(SET) - 1;
+        i = ((i + d) % ns + ns) % ns;
+        if (s_cursor >= l) s_input[s_cursor + 1] = 0;
+        s_input[s_cursor] = SET[i];
+        return 1;
+    }
+    if (!evo()) return 0;
+    if (acc_is(acc, "OwnedCars.Car")) { if (P.nowned) P.sel = ((P.sel + d) % P.nowned + P.nowned) % P.nowned; return 1; }
+    if (acc_is(acc, "OwnedCar.ExtColour")) {
+        if (P.nowned) { OwnedCar *c = &P.car[P.sel]; int k = fg_car_colours(c->cat); c->paint = ((c->paint + d) % k + k) % k; profile_save(); }
+        return 1;
+    }
+    if (acc_is(acc, "OwnedCar.IntColour")) {
+        if (P.nowned) { OwnedCar *c = &P.car[P.sel]; int k = interior_count(c->cat); c->interior = ((c->interior + d) % k + k) % k; profile_save(); }
+        return 1;
+    }
+    if (acc_is(acc, "DealerCar.Car")) {
+        dealer_build();
+        if (s_ndealer) { s_dsel = ((s_dsel + d) % s_ndealer + s_ndealer) % s_ndealer; s_dcol = s_dint = 0; }
+        return 1;
+    }
+    if (acc_is(acc, "DealerCar.Colour")) {
+        if (s_ndealer) { int k = fg_car_colours(s_dealer[s_dsel]); s_dcol = ((s_dcol + d) % k + k) % k; }
+        return 1;
+    }
+    if (acc_is(acc, "DealerCar.IntColour")) {
+        if (s_ndealer) { int k = interior_count(s_dealer[s_dsel]); s_dint = ((s_dint + d) % k + k) % k; }
+        return 1;
+    }
+    if (acc_is(acc, "UsedCar.Car")) { used_build(); if (P.nused) s_usel = ((s_usel + d) % P.nused + P.nused) % P.nused; return 1; }
+    if (acc_is(acc, "Tournament.EventType")) { s_evtype ^= 1; tsel_fix(0); return 1; }
+    if (acc_is(acc, "Tournament.Tournament")) { tsel_fix(d); return 1; }
+    if (acc_is(acc, "Tournament.RemainingTracks")) { career_callback(d > 0 ? "TOURNREMAININC" : "TOURNREMAINDEC"); return 1; }
+    return 0;
+}
+
+int career_list(const char *acc, int i, char *o, int n) {
+    if (acc_is(acc, "UserList.UserList")) {
+        if (i >= 0 && i < s_nnames) snprintf(o, n, "%s", s_names[i]);
+        return s_nnames;
+    }
+    if (acc_is(acc, "Parts.UsedDamageList") && evo()) {
+        used_build();
+        if (!P.nused) return 0;
+        static const int NAMES[9] = {15108, 15105, 15107, 15106, 15109, 15101, 15104, 15118, 15103};
+        if (i >= 0 && i < 9) snprintf(o, n, "%s  %d%%", fe_str(NAMES[i]), (int)(rep_damage(&P.used[s_usel], i) + 0.5f));
+        return 9;
+    }
+    return 0;
+}
+int career_list_sel(const char *acc, int set) {
+    if (acc_is(acc, "UserList.UserList")) {
+        if (set >= 0 && set < s_nnames) s_name_sel = set;
+        return s_name_sel;
+    }
+    return 0;
+}
+
+float career_value(const char *acc) {
+    if (!evo()) return -1;
+    const char *prm = prm_of(acc);
+    if (acc_is(acc, "OwnedCars.Car") && P.nowned) return car_bar(&P.car[P.sel], prm);
+    if (acc_is(acc, "UsedCar.Car") && P.nused) return car_bar(&P.used[s_usel], prm);
+    return -1;
+}
+
+int career_enabled(const FeCtl *c) {
+    if (evo() && !strcmp(c->cb, "SELLCAR")) return P.nowned > 0;
+    return 1;
+}
+
+void career_enter(const char *screen) {
+    if (!evo()) return;
+    if (!strcmp(screen, "dealership")) dealer_build();
+    if (!strcmp(screen, "usedcars")) used_build();
+    if (!strcmp(screen, "tournament")) { if (P.cur >= 0) s_tsel = P.cur; tsel_fix(0); }
+    if (!strcmp(screen, "prerace") && P.cur >= 0 && (s_rsel >= trn_nraces(P.cur) || P.race[s_rsel].done))
+        career_callback("TOURNREMAININC");
+}
 
 int career_can_race(const char *screen) {
-    (void)screen;
+    if (g_race.mode == MODE_EVOLUTION) return !strcmp(screen, "prerace") && P.cur >= 0;
     return g_race.mode == MODE_QUICK || g_race.mode == MODE_KNOCKOUT || g_race.mode == MODE_QUICKKO;
 }
 
+/* enter the selected tournament: pays the entry fee; a bonus race lends its car */
+static int tournament_enter(void) {
+    int t = s_tsel;
+    if (P.cur == t) return 0;
+    if (!trn(t) || !trn_open(t)) { fe_message("This event is not open yet."); return -1; }
+    if (P.cur >= 0) { fe_message("Finish or forfeit the current tournament first."); return -1; }
+    if (trn_type(t) != 2) {
+        if (!P.nowned) { fe_message("You need a car: visit the dealer or the used car market in the garage."); return -1; }
+        if (!car_allowed(t, P.car[P.sel].cat)) { fe_message(fe_str(rd32(trn(t) + 0x2c))); return -1; }
+        int fee = rd32(trn(t) + 0xdc);
+        if (P.cash < fee) { fe_message("You cannot afford the entry fee."); return -1; }
+        P.cash -= fee;
+    }
+    P.cur = t;
+    P.cur_car = trn_type(t) == 2 ? -1 : P.sel;
+    memset(P.race, 0, sizeof(P.race));
+    s_rsel = 0;
+    profile_save();
+    return 0;
+}
+
+static void tournament_finish(void) {
+    int t = P.cur, l = trn_list(t);
+    int rank = standing(t, 0);
+    char msg[256], m[24];
+    P.cur = -1;
+    if (trn_type(t) == 2) {   /* bonus race: the prize car when won */
+        if (rank == 1) {
+            OwnedCar c;
+            int cat = car_by_id(rd16(trn(t) + 0x30));
+            if (cat >= 0 && P.nowned < MAX_OWNED) { car_stock(&c, cat); c.price = 0; add_car(&c); }
+            snprintf(msg, sizeof(msg), "%s", fe_str(rd32(trn(t) + 0x24)));
+            int k = strlen(msg);
+            snprintf(msg + k, sizeof(msg) - k, ": %s", cat >= 0 ? fg_car_name(cat) : "");
+        } else snprintf(msg, sizeof(msg), "%s", HUD(18156));
+        P.completed[t]++;
+        P.bonus_era = 0;
+    } else {
+        int prize = rank <= 8 ? rd32(trn(t) + 0xec + (rank - 1) * 4) : 0;
+        P.cash += prize;
+        if (l >= 0x20c || rank <= 3) {
+            P.completed[t]++;
+            snprintf(msg, sizeof(msg), "%s: %s  -  %s", fe_str(rd32(trn(t) + 0x24)), HUD(18116 + rank - 1), money(m, sizeof(m), prize));
+            if (l < 0x20c && P.completed[t] == 1) {   /* first completion: the year moves on [0x503ad0] */
+                for (int k = 0; k < 16; k++) if (YEARS[k] == P.year) { P.year = YEARS[k + 1]; break; }
+                int all = 1;
+                for (int i = 0; i < s_ntrn; i++) if (trn_list(i) == l && trn_type(i) != 2 && !P.completed[i]) all = 0;
+                if (all) {
+                    P.bonus_era = l;
+                    if (l == 0x20b) P.career_done = 1; else P.era = l + 1;
+                    int k = strlen(msg);
+                    snprintf(msg + k, sizeof(msg) - k, "  -  %s complete!", fe_str(521 + (l - 0x209)));
+                }
+            }
+        } else snprintf(msg, sizeof(msg), "%s", HUD(18160));
+    }
+    fe_message(msg);
+    profile_save();
+}
+
 int career_callback(const char *cb) {
-    if (!strcmp(cb, "SETTYPECAREERMODE") || !strcmp(cb, "SETTYPEFACTORYDRIVER") || !strcmp(cb, "LOADGAMEBUTTON")) {
-        fe_message("This mode is not in the PSP port yet.");
+    if (!strcmp(cb, "SETTYPECAREERMODE")) {
+        g_race.mode = MODE_EVOLUTION;
+        if (!s_have_profile) { profiles_scan(); fe_goto("selectname"); return -1; }
+        fe_goto("tournament");
         return -1;
     }
+    if (!strcmp(cb, "SETTYPEFACTORYDRIVER")) { fe_message("This mode is not in the PSP port yet."); return -1; }
+    if (!strcmp(cb, "LOADGAMEBUTTON")) { profiles_scan(); fe_goto("selectname"); return -1; }
+    /* profiles */
+    if (!strcmp(cb, "CREATEPLAYERENTER")) { strcpy(s_input, "Player"); s_cursor = 6; return 0; }
+    if (!strcmp(cb, "CANCELCREATEPLAYER")) { fe_back(1); return -1; }
+    if (!strcmp(cb, "CREATEPLAYERDONE")) {
+        int l = strlen(s_input);
+        while (l > 0 && s_input[l - 1] == ' ') s_input[--l] = 0;
+        if (!l) return -1;
+        profile_new(s_input);
+        profile_save();
+        profiles_scan();
+        fe_back(1);                            /* createplayer */
+        if (g_race.mode == MODE_EVOLUTION) { fe_back(1); fe_goto("tournament"); }
+        return -1;
+    }
+    if (!strcmp(cb, "SETNAMETHENBACK")) {
+        if (s_name_sel < s_nnames && profile_load(s_names[s_name_sel]) == 0) {
+            fe_back(1);
+            if (g_race.mode == MODE_EVOLUTION) fe_goto("tournament");
+        }
+        return -1;
+    }
+    if (!strcmp(cb, "REMOVEPLAYER")) {
+        if (s_name_sel < s_nnames) {
+            char p[320];
+            save_path(p, sizeof(p), s_names[s_name_sel]);
+            sceIoRemove(p);
+            if (s_have_profile && !strcmp(P.name, s_names[s_name_sel])) s_have_profile = 0;
+            profiles_scan();
+        }
+        return -1;
+    }
+    if (!evo()) return CB_UNKNOWN;
+    char m[24], msg[160];
+    /* garage */
+    if (!strcmp(cb, "SELLCAR")) {
+        if (!P.nowned) return -1;
+        if (P.cur >= 0 && P.cur_car == P.sel) { fe_message("This car is entered in a tournament."); return -1; }
+        int v = car_value(&P.car[P.sel]);
+        P.cash += v;
+        for (int i = P.sel; i < P.nowned - 1; i++) P.car[i] = P.car[i + 1];
+        P.nowned--;
+        if (P.cur_car > P.sel) P.cur_car--;
+        if (P.sel >= P.nowned) P.sel = P.nowned ? P.nowned - 1 : 0;
+        snprintf(msg, sizeof(msg), "Sold for %s.", money(m, sizeof(m), v));
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
+    if (!strcmp(cb, "DONTSELLCAR") || !strcmp(cb, "GOTOQUICKFIX")) return 0;
+    if (!strcmp(cb, "QUICKFIX")) {
+        if (!P.nowned) return -1;
+        OwnedCar *c = &P.car[P.sel];
+        int cost = total_cost(c);
+        if (cost > P.cash) { fe_message("You cannot afford the repairs."); return -1; }
+        P.cash -= cost;
+        for (int k = 0; k < c->nparts; k++) c->part[k].damage = 0;
+        memset(c->zone, 0, sizeof(c->zone));
+        snprintf(msg, sizeof(msg), "Repaired for %s.", money(m, sizeof(m), cost));
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
+    /* dealer and used cars */
+    if (!strcmp(cb, "DEALERCARINC")) { career_step("DealerCar.Car", 1); return -1; }
+    if (!strcmp(cb, "DEALERCARDEC")) { career_step("DealerCar.Car", -1); return -1; }
+    if (!strcmp(cb, "BUYCAR")) {
+        OwnedCar c;
+        int price, used = !strcmp(fe_screen(), "usedcars");
+        if (used) {
+            used_build();
+            if (!P.nused) return -1;
+            c = P.used[s_usel];
+            price = car_value(&c);
+        } else {
+            const OwnedCar *d = dealer_car();
+            if (!d) return -1;
+            c = *d;
+            price = d->price;
+        }
+        if (P.nowned >= MAX_OWNED) { fe_message("Your garage is full."); return -1; }
+        if (price > P.cash) { fe_message("You cannot afford this car."); return -1; }
+        P.cash -= price;
+        c.price = price;
+        add_car(&c);
+        if (used) {
+            for (int i = s_usel; i < P.nused - 1; i++) P.used[i] = P.used[i + 1];
+            P.nused--;
+            if (s_usel >= P.nused) s_usel = 0;
+        }
+        snprintf(msg, sizeof(msg), "%s bought for %s.", fg_car_name(c.cat), money(m, sizeof(m), price));
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
+    if (!strcmp(cb, "SHOWDAMAGE") || !strcmp(cb, "SHOWPARTS") || !strcmp(cb, "CHANGEDECAL")) return -1;
+    /* tournaments */
+    if (!strcmp(cb, "FORFEITTOURNY")) {
+        P.cur = -1;
+        profile_save();
+        fe_back(1);
+        return -1;
+    }
+    if (!strcmp(cb, "TOURNREMAININC") || !strcmp(cb, "TOURNREMAINDEC")) {
+        if (P.cur < 0) return -1;
+        int n = trn_nraces(P.cur), d = cb[10] == 'I' ? 1 : -1;
+        for (int k = 0; k < n; k++) {
+            s_rsel = ((s_rsel + d) % n + n) % n;
+            if (!P.race[s_rsel].done) break;
+        }
+        return -1;
+    }
+    if (!strcmp(cb, "TESTDRIVE")) { fe_message("Test drives are not in the PSP port yet."); return -1; }
+    if (!strcmp(cb, "PLAYGAME")) return P.cur >= 0 && !strcmp(fe_screen(), "prerace") ? FE_RACE : -1;
     return CB_UNKNOWN;
 }
 
-void career_draw_ctl(const FeCtl *c, int focused) { (void)c; (void)focused; }
+/* the prerace button of the tournament screen enters the event */
+int career_goto(const char *dest) {
+    if (evo() && !strcmp(dest, "prerace") && !strcmp(fe_screen(), "tournament")) return tournament_enter();
+    return 0;
+}
+
+void career_draw_ctl(const FeCtl *c, int focused) {
+    if (c->type != CT_INPUT) return;
+    int h = c->h > 4 ? c->h : 12;
+    fe_rect(c->x, c->y, c->w, h, 0xC0000000);
+    fe_text(5, c->x + 3, c->y + 1, s_input, 0xFFFFFFFF, 0);
+    if (focused) {
+        char t[16];
+        memcpy(t, s_input, s_cursor);
+        t[s_cursor] = 0;
+        fe_rect(c->x + 3 + fe_text_width(5, t), c->y + h - 2, 5, 1, 0xFF00BBFF);
+    }
+}
+
+/* name of the car a 3D-car control shows */
+const char *career_car3d(const char *acc) {
+    if (!evo()) return NULL;
+    if (acc_is(acc, "OwnedCars.Car")) return P.nowned ? fg_car_name(P.car[P.sel].cat) : "";
+    if (acc_is(acc, "DealerCar.Car")) return s_ndealer ? fg_car_name(s_dealer[s_dsel]) : "";
+    if (acc_is(acc, "UsedCar.Car")) return P.nused ? fg_car_name(P.used[s_usel].cat) : "";
+    return NULL;
+}
+/* colour of a colour box (GE order); 0 = not a career control */
+int career_colour(const char *acc, uint32_t *rgb) {
+    if (!evo()) return 0;
+    if (acc_is(acc, "DealerCar.Colour") && s_ndealer) { *rgb = fg_car_colour_rgb(s_dealer[s_dsel], s_dcol); return 1; }
+    if (acc_is(acc, "OwnedCar.ExtColour") && P.nowned) { *rgb = fg_car_colour_rgb(P.car[P.sel].cat, P.car[P.sel].paint); return 1; }
+    if (acc_is(acc, "DealerCar.IntColour") || acc_is(acc, "OwnedCar.IntColour")) {
+        int cat = acc[0] == 'D' ? (s_ndealer ? s_dealer[s_dsel] : -1) : (P.nowned ? P.car[P.sel].cat : -1);
+        int k = acc[0] == 'D' ? s_dint : P.nowned ? P.car[P.sel].interior : 0;
+        const uint8_t *r = fg_car(cat);
+        if (!r) return 0;
+        const uint8_t *e = r + 0x530 + k * 16;   /* interior colours: 16-byte entries, bytes A R G B */
+        *rgb = e[1] | e[2] << 8 | e[3] << 16;
+        return 1;
+    }
+    return 0;
+}
+
+/* name, year and cash on the Evolution screens; the standings on the prerace screen */
+void career_draw_screen(const char *screen) {
+    if (!evo()) return;
+    static const char *EVO[] = {"tournament", "prerace", "garage", "dealership", "usedcars", "repair", "parts",
+                                "paintshop", "carsetup", NULL};
+    int show = 0;
+    for (int i = 0; EVO[i]; i++) if (!strcmp(screen, EVO[i])) show = 1;
+    if (!show) return;
+    char b[64], m[24];
+    snprintf(b, sizeof(b), "%s   %d   %s", P.name, P.year, money(m, sizeof(m), P.cash));
+    fe_text(5, 474, 4, b, 0xFF00BBFF, 2);
+    if (!strcmp(screen, "prerace") && P.cur >= 0) {
+        int t = P.cur, np = trn_nopp(t) + 1, y = 112;
+        fe_text(5, 250, y - 14, HUD(18132), 0xFF00BBFF, 0);
+        for (int p = 0; p < np; p++) {
+            int pts = 0, mon = 0;
+            for (int k = 0; k < trn_nraces(t); k++) if (P.race[k].done) { pts += P.race[k].pts[p]; mon += P.race[k].money[p]; }
+            const char *nm = p == 0 ? P.name : fe_str(career_driver_sid(driver_by_id(rd16(trn_opp(t, p - 1)))));
+            uint32_t c = p == 0 ? 0xFF00BBFF : 0xFFFFFFFF;
+            snprintf(b, sizeof(b), "%d", standing(t, p));
+            fe_text(4, 250, y, b, c, 0);
+            fe_text(4, 264, y, nm, c, 0);
+            snprintf(b, sizeof(b), "%d", pts);
+            fe_text(4, 380, y, b, c, 2);
+            fe_text(4, 460, y, money(m, sizeof(m), mon), c, 2);
+            y += 10;
+        }
+        int done = 0;
+        for (int k = 0; k < trn_nraces(t); k++) done += P.race[k].done;
+        snprintf(b, sizeof(b), "%d / %d", done, trn_nraces(t));
+        fe_text(4, 460, y + 4, b, 0xFFC0C0C0, 2);
+    }
+}
+
+/* ------------------------------------------------------------------ races of the career */
+int career_race_setup(CareerRace *cr) {
+    if (!evo() || P.cur < 0) return -1;
+    int t = P.cur;
+    const uint8_t *rc = trn_race(t, s_rsel);
+    memset(cr, 0, sizeof(*cr));
+    cr->track = trk_by_id(rd16(rc));
+    if (cr->track < 0) cr->track = 0;
+    cr->laps = rd16(rc + 2) > 0 ? rd16(rc + 2) : 1;
+    cr->direction = rc[4] ? 1 : 0;
+    cr->n = trn_nopp(t) + 1;
+    if (P.cur_car >= 0 && P.cur_car < P.nowned) {
+        const OwnedCar *c = &P.car[P.cur_car];
+        cr->cat[0] = c->cat;
+        cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
+        memcpy(cr->zone, c->zone, sizeof(cr->zone));
+    } else {   /* bonus race: the prize car */
+        cr->cat[0] = car_by_id(rd16(trn(t) + 0x30));
+        cr->paint[0] = fg_car_colour_rgb(cr->cat[0], 0);
+    }
+    cr->driver[0] = -1;
+    for (int p = 1; p < cr->n; p++) {
+        const uint8_t *e = trn_opp(t, p - 1);
+        cr->driver[p] = driver_by_id(rd16(e));
+        cr->cat[p] = car_by_id(rd16(e + 2));
+        const uint8_t *col = e + 0x38;    /* paint entry at +0x34 like the car's (+0x3e8): flags, body A R G B */
+        cr->paint[p] = col[1] | col[2] << 8 | col[3] << 16;
+        if (cr->cat[p] < 0) cr->cat[p] = cr->cat[0];
+    }
+    return 0;
+}
+
+/* a finished race: place per participant (1..n), the player's damage zones (0..100) and the distance driven */
+void career_race_done(const int *place, int n, const float zone[10], float km) {
+    if (P.cur < 0) return;
+    int t = P.cur;
+    const uint8_t *rc = trn_race(t, s_rsel);
+    RaceState *rs = &P.race[s_rsel];
+    rs->done = 1;
+    float worst = 0;
+    for (int z = 0; z < 10; z++) if (zone[z] > worst) worst = zone[z];
+    for (int p = 0; p < n && p < 8; p++) {
+        int pl = place[p] > 0 && place[p] <= n ? place[p] : n;
+        rs->pts[p] = (int16_t)(n - pl + 1);             /* the win is worth 8 with 8 cars [0x504370] */
+        rs->money[p] = rd32(rc + 8 + (pl - 1) * 4);
+    }
+    /* bonus [+0x28] for a car that came through below the race's damage threshold [+0x2c] (approx) */
+    if (worst / 100.0f < f32(rc + 0x2c)) rs->money[0] += rd32(rc + 0x28);
+    P.cash += rs->money[0];
+    /* the car keeps its damage: zones for the physics, part wear for repairs (approx mapping) */
+    if (P.cur_car >= 0 && P.cur_car < P.nowned) {
+        OwnedCar *c = &P.car[P.cur_car];
+        memcpy(c->zone, zone, sizeof(c->zone));
+        c->km += (int)km;
+        float body = 0;
+        for (int z = 0; z < 9; z++) body += zone[z];
+        body /= 9.0f;
+        for (int k = 0; k < c->nparts; k++) {
+            int pc = part_cat(c->part[k].part);
+            float add;
+            if (pc == 6 || pc == 7 || pc == 10) add = body;              /* bodywork, cosmetic */
+            else if (pc == 4 || pc == 5 || pc == 8) add = body * 0.5f;   /* suspension */
+            else if (pc == 9) add = km * 0.4f;                           /* tires */
+            else if (pc == 2) add = km * 0.2f;                           /* brakes */
+            else add = km * 0.05f + body * 0.1f;                         /* engine, transmission */
+            int d = c->part[k].damage + (int)(add + 0.5f);
+            c->part[k].damage = d > 100 ? 100 : d;
+        }
+    }
+    int all = 1;
+    for (int k = 0; k < trn_nraces(t); k++) if (!P.race[k].done) all = 0;
+    if (all) {
+        tournament_finish();
+        if (!strcmp(fe_screen(), "prerace")) fe_back(1);
+    } else {
+        career_callback("TOURNREMAININC");
+        char m[24], msg[96];
+        snprintf(msg, sizeof(msg), "%s %s", HUD(18116 + (place[0] > 0 ? place[0] : n) - 1), money(m, sizeof(m), rs->money[0]));
+        fe_message(msg);
+    }
+    profile_save();
+}

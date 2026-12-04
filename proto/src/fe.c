@@ -397,7 +397,7 @@ static void draw_ctl(const FeCtl *c, int focused) {
         break;
     }
     case CT_BOTTOMBTN: {
-        const char *s = c->sid >= 0 ? fe_str(c->sid) : "";
+        const char *s = c->sid > 0 ? fe_str(c->sid) : "";   /* string 0 is "Hello World!" */
         fe_text(F7, c->x, c->y, s[0] ? s : (strstr(c->cb, "INC") ? ">>" : "<<"), !en ? 0xFF808080 : focused ? 0xFF00BBFF : 0xFFFFFFFF, 0);
         break;
     }
@@ -461,6 +461,15 @@ void fe_draw(void) {
 }
 
 /* ------------------------------------------------------------------ input */
+/* the focused control (autotest log) */
+const char *fe_focus_info(void) {
+    static char b[128];
+    if (s_cur.focus < 0) return "-";
+    const FeCtl *c = &s_cur.c[s_cur.focus];
+    snprintf(b, sizeof(b), "t%d sid%d cb=%s dest=%s acc=%s", c->type, (int)c->sid, c->cb, c->dest, c->acc);
+    return b;
+}
+
 static int move_focus(int dx, int dy) {
     if (s_cur.focus < 0) return 0;
     const FeCtl *a = &s_cur.c[s_cur.focus];
@@ -508,6 +517,11 @@ int fe_update(unsigned buttons, unsigned pressed) {
         int n = fg_list(c->acc, -1, NULL, 0), sel = fg_list_sel(c->acc, -1);
         if (sel + ud >= 0 && sel + ud < n) { fg_list_sel(c->acc, sel + ud); ud = 0; }
     }
+    if (c && c->type == CT_INPUT) {   /* name entry: up/down change the letter, left/right move the cursor */
+        if (ud) { fg_step(c->acc, -ud); ud = 0; }
+        if (lr) { fg_step(c->acc, 2 * lr); lr = 0; }
+        if (pressed & PSP_CTRL_CROSS) { move_focus(0, 1); return FE_NONE; }   /* X: on to the buttons below */
+    }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER ||
                     c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
@@ -519,7 +533,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (c->type == CT_CHECK || c->type == CT_SETBTN) { fg_step(c->acc, c->ex[3] ? c->ex[3] : 1); return FE_NONE; }
         char dest[24];
         strcpy(dest, c->dest);
-        int r = c->cb[0] ? fg_callback(c->cb, dest) : FE_NONE;
+        int r = fg_callback(c->cb, dest);
         if (r > 0) return r;
         if (r == 0 && dest[0]) fe_goto(dest);
         return FE_NONE;
