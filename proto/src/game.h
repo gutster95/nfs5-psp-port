@@ -4,11 +4,15 @@
 #include "engine.h"
 
 /* ---- road collision (collide.c) ---- */
+typedef struct { float x0, z0, x1, z1, y0, y1; } WallSeg;   /* wall: xz segment and its height range */
 typedef struct {
     float x0, z0, inv_cell;         /* grid origin and 1 / cell size */
     int nx, nz;
     uint32_t *cell_start;           /* nx*nz + 1 offsets into tri_idx */
-    uint32_t *tri_idx;              /* road triangle = index of its first vertex / 3 */
+    uint32_t *tri_idx;              /* ground triangle = index of its first vertex / 3, bit 31 = off-road */
+    uint32_t *wall_start, *wall_idx;   /* per cell: wall segment indices */
+    WallSeg *walls;
+    int nground, nwalls;
     const Vert *verts;
     float *slice_vmax;              /* per path slice: speed limit from the curvature ahead (m/s, mu = 1) */
     float *slice_len;               /* metres between slice i and i+1 */
@@ -19,9 +23,12 @@ typedef struct {
 
 int road_build(RoadGrid *g, const Track *t);
 void road_free(RoadGrid *g);
-/* ground below (x, y_probe, z): highest road triangle not more than 1.5 m above y_probe.
-   Returns 1 with height and normal, 0 off the road. */
-int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, float *n);
+/* ground below (x, y_probe, z): highest ground triangle not more than 1.5 m above y_probe (the road wins when
+   within 0.3 m). Returns 1 with height, normal and surface (0 road, 1 off-road; surf may be 0), 0 = no ground. */
+int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, float *n, int *surf);
+/* deepest wall segment overlapping the circle (x, z, r) within the height range ylo..yhi:
+   returns 1 with the push-out direction (from the wall to the circle centre) and the penetration */
+int road_wall(const RoadGrid *g, float x, float z, float r, float ylo, float yhi, float *nx, float *nz, float *pen);
 /* advance/retreat a path index so that it is the slice nearest to (x, z); returns lateral offset (left +) */
 float path_track(const Track *t, int *idx, float x, float z, float *frac);
 
@@ -53,7 +60,8 @@ typedef struct {
     float yaw, yaw_rate, pitch, pitch_rate, roll, roll_rate;
     float steer;                         /* front wheel angle, rad */
     float w[4], spin[4], comp[4], ground_h[4];   /* wheel angular velocity, roll angle, spring travel, last ground */
-    int on_road[4];
+    int on_road[4];                      /* wheel has ground below */
+    int surf[4];                         /* 0 road, 1 off-road */
     int gear;                            /* 1..ngears, -1 reverse */
     float rpm, shift_timer, gear_time;   /* gear_time: seconds since the last shift */
     float speed;                         /* forward speed, m/s */

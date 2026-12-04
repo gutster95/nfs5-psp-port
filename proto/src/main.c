@@ -910,9 +910,9 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (res) {
-                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs heap_free=%dKB road_tris=%d road_grid=%dKB loop=%d car0=%s sound_banks=%dKB bank0=%d\n", g_track.name,
+                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs heap_free=%dKB road_tris=%d ground_tris=%d walls=%d road_grid=%dKB loop=%d car0=%s sound_banks=%dKB bank0=%d\n", g_track.name,
                         g_track.ngroups, g_track.nverts / 3, g_track.ntex, g_track.npath, (now_us() - t0) * 1e-6,
-                        heap_free_kb(), g_road.ntris, g_road.bytes / 1024, g_road.loop, g_params[0].name,
+                        heap_free_kb(), g_road.ntris - g_road.nground, g_road.nground, g_road.nwalls, g_road.bytes / 1024, g_road.loop, g_params[0].name,
                         audio_banks_bytes() / 1024, g_bank[0]);
                 fflush(res);
             }

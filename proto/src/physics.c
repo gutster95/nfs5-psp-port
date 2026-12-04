@@ -136,7 +136,7 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     v->pz = a->z - fx * lat;
     v->yaw = atan2f(fx, fz) + (dir < 0 ? 3.14159265f : 0);
     float h, n[3];
-    v->py = road_ground(g, v->px, a->y + 2.0f, v->pz, &h, n) ? h : a->y;
+    v->py = road_ground(g, v->px, a->y + 2.0f, v->pz, &h, n, NULL) ? h : a->y;
     for (int i = 0; i < 4; i++) { v->ground_h[i] = v->py; v->on_road[i] = 1; }
     v->gear = 1;
     v->rpm = 1000;
@@ -144,6 +144,8 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     v->lat = lat;
     v->progress = (float)laps * t->npath + slice;
 }
+
+#define OFFROAD_GRIP 0.70f   /* friction on terrain relative to the road */
 
 int g_upshifts, g_downshifts, g_hunts;   /* statistics: hunts = downshift < 1 s after an upshift */
 
@@ -232,13 +234,16 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
         float wz = v->pz - sy * w->x + cy * w->z;
         float attach = v->py + w->z * v->pitch + w->x * v->roll;
         float gh, n[3] = {0, 1, 0};
-        if (road_ground(g, wx, attach + 1.0f, wz, &gh, n)) {
+        int surf = 0;
+        if (road_ground(g, wx, attach + 1.0f, wz, &gh, n, &surf)) {
             v->on_road[i] = 1;
             v->ground_h[i] = gh;
         } else {
             v->on_road[i] = 0;
             gh = v->ground_h[i];
+            surf = 1;
         }
+        v->surf[i] = surf;
         float d = gh - attach;
         float rate = (d - v->comp[i]) / h;
         v->comp[i] = d;
@@ -274,7 +279,10 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
         }
         float fx = ck * (w1 * r - u) / D;
         float fy = -ca * s / D;
-        float fmax = mu * N;
+        /* off-road grip; slopes steeper than ~35 deg (normal y < 0.82) lose grip down to 20 % at 60 deg */
+        float steep = (n[1] - 0.5f) * (1.0f / 0.32f);
+        steep = steep > 1 ? 1 : steep < 0.2f ? 0.2f : steep;
+        float fmax = (surf ? mu * OFFROAD_GRIP * steep : mu) * N;
         float f2 = fx * fx + fy * fy;
         if (f2 > fmax * fmax) {
             float sc = fmax / sqrtf(f2);
@@ -304,7 +312,10 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
     float af = fz_sum / m, al = fy_sum / m;
     float ax = af * sy + al * cy, az = af * cy - al * sy;
     if (sp > 0.01f) {
-        float drag = p->drag_k * speed2 + (contacts ? 0.012f * m * GRAV : 0);
+        int offroad = v->surf[0] + v->surf[1] + v->surf[2] + v->surf[3];
+        /* rolling resistance; grass/gravel/dirt adds a speed-dependent part */
+        float roll = contacts ? (0.012f + offroad * 0.25f * (0.03f + 0.0025f * sp)) * m * GRAV : 0;
+        float drag = p->drag_k * speed2 + roll;
         ax -= drag / m * v->vx / sp;
         az -= drag / m * v->vz / sp;
     }
@@ -337,11 +348,47 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
 }
 
 static void add_hit(Vehicle *v, float dx, float dz, float dv);
-/* road edge: a wheel without road below while the car is away from the centre line acts like a wall */
-static void walls(Vehicle *v, const Track *t, float h) {
+#define BODY_R 0.95f       /* the body as two circles (front and rear half) against wall segments */
+#define BODY_OFF 1.15f
+#define WALL_BOUNCE 0.15f
+#define WALL_FRICTION 0.35f
+
+/* walls from the track geometry (cliffs, barriers, kerbs, buildings). Without any ground below (left the
+   corridor) the old fallback pushes the car back towards the centre line. */
+static void walls(Vehicle *v, const Track *t, const RoadGrid *g, float h) {
+    float sy = sinf(v->yaw), cy = cosf(v->yaw);
+    int touched = 0;
+    for (int k = 0; k < 2; k++) {
+        float o = k ? -BODY_OFF : BODY_OFF;
+        float rx = sy * o, rz = cy * o;
+        float nx, nz, pen;
+        if (!road_wall(g, v->px + rx, v->pz + rz, BODY_R, v->py + 0.25f, v->py + 1.3f, &nx, &nz, &pen)) continue;
+        touched = 1;
+        v->px += nx * pen;
+        v->pz += nz * pen;
+        /* velocity of the contact point: body + yaw (w x r, y axis: (w*rz, -w*rx)) */
+        float cvx = v->vx + v->yaw_rate * rz, cvz = v->vz - v->yaw_rate * rx;
+        float vn = cvx * nx + cvz * nz;
+        if (vn >= 0) continue;
+        float dv = -vn * (1.0f + WALL_BOUNCE);
+        /* friction along the wall, at most stopping the sliding */
+        float tx = -nz, tz = nx, vt = cvx * tx + cvz * tz;
+        float ft = WALL_FRICTION * dv;
+        if (ft > fabsf(vt)) ft = fabsf(vt);
+        if (vt > 0) ft = -ft;
+        float jx = nx * dv + tx * ft, jz = nz * dv + tz * ft;   /* velocity change of the contact */
+        v->vx += jx;
+        v->vz += jz;
+        /* r x J (y component = rz*Jx - rx*Jz): spin from an off-centre hit */
+        float m = v->p->mass;
+        v->yaw_rate += (rz * jx - rx * jz) * m / v->p->iz * 0.5f;
+        add_hit(v, -nx, -nz, dv);
+    }
+    if (touched) { v->wall_time += h; return; }
+
     int off = 0;
     for (int i = 0; i < 4; i++) off += !v->on_road[i];
-    if (!off || fabsf(v->lat) < 3.0f) { v->wall_time = 0; return; }
+    if (off < 4 || fabsf(v->lat) < 3.0f) { v->wall_time = 0; return; }
     int i = v->path_idx;
     float dx = t->path[i + 1].x - t->path[i].x, dz = t->path[i + 1].z - t->path[i].z;
     float l = sqrtf(dx * dx + dz * dz);
@@ -356,10 +403,8 @@ static void walls(Vehicle *v, const Track *t, float h) {
         v->vz -= oz * vo * 1.3f;
         v->yaw_rate *= 0.8f;
     }
-    v->px -= ox * 2.0f * h * off;
-    v->pz -= oz * 2.0f * h * off;
-    v->vx *= 1.0f - 0.6f * h;
-    v->vz *= 1.0f - 0.6f * h;
+    v->px -= ox * 8.0f * h;
+    v->pz -= oz * 8.0f * h;
     v->wall_time += h;
 }
 
@@ -409,7 +454,7 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         Vehicle *c = &v[i];
         int prev = c->path_idx;
         c->lat = path_track(t, &c->path_idx, c->px, c->pz, &c->path_frac);
-        walls(c, t, h);
+        walls(c, t, g, h);
         /* laps: loop tracks wrap at the end of the centre line, point-to-point tracks restart at the start */
         int np = t->npath;
         if (c->dir < 0) {
