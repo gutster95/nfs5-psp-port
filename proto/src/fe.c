@@ -441,6 +441,7 @@ void fe_draw(void) {
         const FeCtl *c = &s_cur.c[i];
         if (c->type != CT_HEADER) draw_ctl(c, i == s_cur.focus);
     }
+    fg_draw_screen(s_cur.name);
     for (int i = 0; i < s_cur.n; i++)
         if (s_cur.c[i].type == CT_HEADER) draw_ctl(&s_cur.c[i], 0);
     /* help text of the focused control, race and back hints */

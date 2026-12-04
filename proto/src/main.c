@@ -210,6 +210,10 @@ typedef struct {
     uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
     int laps, direction;
     int damage;               /* Game.Damage: zone damage on handling + visible dents (default 1) */
+    int driver[MAX_CARS];     /* AI racer: nfs5.per record (-1: random) */
+    int part[MAX_CARS];       /* knockout: participant of each racer */
+    int ko_laps;              /* quick knockout: last car out on every lap */
+    int title_sid;            /* race summary title (hud.loc) */
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -371,7 +375,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     }
     e = road_build(&g_road, &g_track);
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
-    vehicles_ai_setup(g_veh, g_nrc, su->difficulty);
+    vehicles_ai_setup(g_veh, g_nrc, su->difficulty, su->driver);
     g_odamage = su->damage;
     place_grid(-1, g_nrc);
     place_traffic();
@@ -387,9 +391,12 @@ static void race_restart(const Setup *su) {
         g_veh[i].oc.field_b50 = 0;
         memset(g_veh[i].hit, 0, sizeof(g_veh[i].hit));
     }
+    for (int i = 0; i < g_nrc + g_ntr; i++) g_veh[i].out = 0;
     place_grid(-1, g_nrc);
     place_traffic();
     race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
+    g_rs.ko_laps = su->ko_laps;
+    g_rs.title_sid = su->title_sid;
 }
 
 typedef struct {
@@ -418,7 +425,7 @@ typedef struct {
     int music;          /* play music during the race (default 1) */
     int difficulty;
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
-    int felaps;
+    int felaps, fekoopp;
     char keys[256];     /* mode fe: key script (U D L R X O S=start, P screenshot, W wait) */
 } AutoCfg;
 
@@ -445,6 +452,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
+        else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "keys ", 5)) strncpy(a->keys, line + 5, sizeof(a->keys) - 1);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
@@ -520,6 +528,37 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
 static FILE *g_felog;          /* front-end autotest log (results.txt) */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
+/* knockout series: drivers stay with their participant; the last of the race is out */
+static void ko_after_race(const Setup *su) {
+    for (int i = 0; i < g_nrc; i++) {
+        int p = su->part[i];
+        g_ko.driver[p] = g_veh[i].driver;
+        g_ko.name_sid[p] = g_veh[i].name_sid;
+    }
+    if (g_rs.finish[0] <= 0) {   /* left the race: the series ends */
+        g_ko.active = 0;
+        if (!strcmp(fe_screen(), "knockoutraceinfo")) fe_back(1);
+        return;
+    }
+    int last = 0, lp = 0;
+    for (int i = 0; i < g_nrc; i++) {
+        int pos = race_position_of(&g_rs, g_veh, i);
+        g_ko.last_place[su->part[i]] = pos;
+        if (pos > lp) { lp = pos; last = i; }
+    }
+    g_ko.round++;
+    g_ko.out[su->part[last]] = g_ko.round;
+    int in = 0;
+    for (int p = 0; p < g_ko.n; p++) if (!g_ko.out[p]) in++;
+    if (su->part[last] == 0 || in <= 1) {
+        g_ko.active = 0;
+        if (!strcmp(fe_screen(), "knockoutraceinfo")) fe_back(1);
+        fe_message(su->part[last] == 0 ? "You have been knocked out." : "CONGRATULATIONS - you won the knockout!");
+        return;
+    }
+    if (strcmp(fe_screen(), "knockoutraceinfo")) fe_goto("knockoutraceinfo");
+}
+
 /* names in the race summary: the player, the AI drivers (nfs5.per), the catalogue car names */
 static void race_names(const Setup *su) {
     for (int i = 0; i < g_nrc; i++) {
@@ -554,7 +593,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     int frozen = 0;   /* screenshots: no simulation, cars stay where they were placed */
     if (!script) g_autopilot = 0;
     int session = !script;   /* a race with countdown, laps, finish and menus */
-    if (session) { race_begin(&g_rs, g_nrc, su->laps, g_road.loop); race_names(su); }
+    if (session) {
+        race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
+        g_rs.ko_laps = su->ko_laps;
+        g_rs.title_sid = su->title_sid;
+        race_names(su);
+    }
     if (!at->mode || at->music) music_play("game");
     else music_play("");
     MusicStats ms_dummy;
@@ -702,12 +746,14 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         in.view_dist = vd;
         in.clip = g_clip;
         in.textures = 1;
-        in.ncars = ncars_active;
+        in.ncars = 0;
         for (int i = 0; i < ncars_active; i++) {
-            in.cars[i].model = &g_models[i];
-            in.cars[i].clut = g_cluts[i];
-            vehicle_matrices(&g_veh[i], in.cars[i].m, in.cars[i].wm);
-            in.cars[i].dverts = damage_verts(&g_dmg[i]);
+            if (g_veh[i].out) continue;   /* knocked out */
+            int k = in.ncars++;
+            in.cars[k].model = &g_models[i];
+            in.cars[k].clut = g_cluts[i];
+            vehicle_matrices(&g_veh[i], in.cars[k].m, in.cars[k].wm);
+            in.cars[k].dverts = damage_verts(&g_dmg[i]);
         }
 
         /* ---- engine sounds ---- */
@@ -719,7 +765,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             float vol = i == 0 ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
             float pan = i == 0 ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             int mode = i ? 1 : g_cam_mode == 2 ? 2 : 0;
-            audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen ? 0 : vol, pan,
+            audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen || v->out ? 0 : vol, pan,
                             v->slip * 2.0f);
             float sc = v->wall_time > 0 ? fabsf(v->speed) / 20.0f : 0;
             audio_set_scrape(i, frozen ? 0 : sc);
@@ -903,6 +949,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             int nrace = nsim < g_nrc ? nsim : g_nrc;
             hi.position = session ? race_position_of(&g_rs, g_veh, 0) : race_position(0, nrace);
             hi.ncars = nrace;
+            if (session) { hi.ncars = 0; for (int i = 0; i < nrace; i++) hi.ncars += !g_veh[i].out; }
             hi.lap = session ? (g_rs.lap[0] < g_rs.nlaps ? g_rs.lap[0] + 1 : g_rs.nlaps) : pv->laps + 1;
             hi.race_time = session ? (g_rs.finish[0] > 0 ? g_rs.finish[0] : g_rs.clock) : race_time;
             if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
@@ -950,28 +997,54 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
 /* the race the front end set up (g_race) -> Setup */
 static void fe_race_setup(Setup *su) {
     char name[48];
-    snprintf(name, sizeof(name), "%s", fg_trk_name(g_race.track));
+    int trk = g_race.track, dir = g_race.direction, traffic = g_race.traffic, laps = g_race.laps;
+    for (int i = 0; i < MAX_CARS; i++) { su->driver[i] = -1; su->part[i] = i; }
+    su->ko_laps = 0;
+    su->title_sid = 18129;                       /* Single Race */
+    su->opponents = g_race.opponents;
+    if (g_race.mode == MODE_QUICKKO) {          /* one race on a circuit: the last car is out on every lap */
+        su->ko_laps = 1;
+        su->title_sid = 18175;
+        su->opponents = g_race.ko_opponents;
+        laps = g_race.ko_opponents;
+    }
+    su->cat[0] = g_race.car;
+    su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
+    if (g_race.mode == MODE_KNOCKOUT) {          /* a series: the remaining participants on this race's track */
+        const KoRound *kr = &g_race.ko[g_ko.round];
+        trk = kr->track; dir = kr->direction; traffic = kr->traffic; laps = kr->laps;
+        su->title_sid = 18169;
+        int n = 0;
+        for (int p = 0; p < g_ko.n; p++) {
+            if (g_ko.out[p]) continue;
+            su->cat[n] = g_ko.cat[p];
+            su->paint[n] = fg_car_colour_rgb(g_ko.cat[p], g_ko.paint[p]);
+            su->driver[n] = g_ko.driver[p];
+            su->part[n] = p;
+            n++;
+        }
+        su->opponents = n - 1;
+    } else {
+        int cars[MAX_CARS], paints[MAX_CARS];
+        fg_seed((uint32_t)now_us());
+        fg_pick_opponents(su->opponents, cars, paints);
+        for (int i = 0; i < su->opponents; i++) {
+            su->cat[1 + i] = cars[i];
+            su->paint[1 + i] = fg_car_colour_rgb(cars[i], paints[i]);
+        }
+    }
+    snprintf(name, sizeof(name), "%s", fg_trk_name(trk));
     su->track = 0;
     for (int i = 0; i < g_ntracks; i++) if (!strcasecmp(g_tracks[i], name)) su->track = i;
-    su->opponents = g_race.mode == MODE_QUICK ? g_race.opponents : g_race.ko_opponents;
     static const int traffic_cars[4] = {0, 3, 5, 8};   /* none, light, medium, heavy */
-    su->traffic = traffic_cars[g_race.traffic & 3];
+    su->traffic = traffic_cars[traffic & 3];
     su->manual = g_race.manual;
     su->difficulty = g_race.difficulty;
-    su->laps = g_race.laps;
-    su->direction = g_race.direction;
+    su->laps = laps;
+    su->direction = dir;
     su->damage = g_race.damage;
     su->view = 1;
     su->me = 1;
-    su->cat[0] = g_race.car;
-    su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
-    int cars[MAX_CARS], paints[MAX_CARS];
-    fg_seed((uint32_t)now_us());
-    fg_pick_opponents(su->opponents, cars, paints);
-    for (int i = 0; i < su->opponents; i++) {
-        su->cat[1 + i] = cars[i];
-        su->paint[1 + i] = fg_car_colour_rgb(cars[i], paints[i]);
-    }
     su->car = model_index(fg_car_model(g_race.car));
     if (su->car < 0) su->car = 0;
 }
@@ -1072,6 +1145,8 @@ int main(int argc, char **argv) {
     Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4, 0, 1};
     su.damage = 1;
     su.laps = 3;
+    for (int i = 0; i < MAX_CARS; i++) { su.driver[i] = -1; su.part[i] = i; }
+    su.title_sid = 18129;
     su.cat[0] = -1;
     AutoCfg at;
     read_autotest(&at);
@@ -1132,6 +1207,8 @@ int main(int argc, char **argv) {
     if (keys && at.fetrack[0])
         for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
     if (keys && at.felaps) g_race.laps = at.felaps;
+    if (keys && at.fekoopp) g_race.ko_opponents = at.fekoopp;
+    for (int k = 0; keys && at.fetrack[0] && k < 8; k++) { g_race.ko[k].track = g_race.track; g_race.ko[k].laps = at.felaps ? at.felaps : 1; }
     int kpos = 0, kwait = 30, nshot = 0;
     unsigned int old = PSP_CTRL_CROSS;
     int fb = 0;
@@ -1158,6 +1235,18 @@ int main(int argc, char **argv) {
         if (fres && pressed) { fprintf(fres, "key %x screen %s act %d\n", pressed, fe_screen(), act); fflush(fres); }
         if (act == FE_QUIT) break;
         if (act == FE_RACE) {
+            if (g_race.mode == MODE_KNOCKOUT && !g_ko.active) {   /* a new knockout series */
+                int cars[8], paints[8];
+                fg_seed((uint32_t)now_us());
+                fg_pick_opponents(g_race.ko_opponents, cars, paints);
+                memset(&g_ko, 0, sizeof(g_ko));
+                g_ko.active = 1;
+                g_ko.n = g_race.ko_opponents + 1;
+                g_ko.cat[0] = g_race.car;
+                g_ko.paint[0] = g_race.colour;
+                g_ko.driver[0] = -1;
+                for (int i = 1; i < g_ko.n; i++) { g_ko.cat[i] = cars[i - 1]; g_ko.paint[i] = paints[i - 1]; g_ko.driver[i] = -1; }
+            }
             fe_race_setup(&su);
             if (keys) su.me = at.me;   /* PPSSPP has no Media Engine */
             if (fres) { fprintf(fres, "setup track=%d car=%d opp=%d cat0=%d cat1=%d\n", su.track, su.car, su.opponents, su.cat[0], su.cat[1]); fflush(fres); }
@@ -1174,6 +1263,7 @@ int main(int argc, char **argv) {
                 g_felog = fres;
                 if (keys) { g_fe_auto_frames = at.seconds * 60; free_run.music = 1; }
                 run_race(&su, &free_run, NULL);
+                if (g_race.mode == MODE_KNOCKOUT && g_ko.active) ko_after_race(&su);
                 if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
             } else fe_message(msg);

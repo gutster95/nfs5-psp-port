@@ -59,20 +59,33 @@ int physics_load_ai(const char *ai_path, const char *per_path) {
 
 /* Quick Race opponents (FUN_004e3160): distinct drivers of the difficulty level, their skill values to each AI
    car (res+0x154); the player's autopilot uses the fe.txt defaults (1.0, ranges 0) */
-void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty) {
+void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty, const int *force) {
     g_oai_skill = difficulty;
     int pool[64], np = 0;
-    for (int i = 0; i < g_ndrivers; i++) if ((int)g_drivers[i][0] == difficulty) pool[np++] = i;
+    for (int i = 0; i < g_ndrivers; i++) {
+        if ((int)g_drivers[i][0] != difficulty) continue;
+        int taken = 0;
+        for (int k = 1; force && k < nracers; k++) if (force[k] == i) taken = 1;
+        if (!taken) pool[np++] = i;
+    }
     for (int i = 0; i < nracers; i++) {
         float *sk = v[i].oa.skill154;
-        if (i == 0 || np == 0) {
+        v[i].driver = -1;
+        v[i].name_sid = 0;
+        int pick = -1;
+        if (i > 0 && force && force[i] >= 0 && force[i] < g_ndrivers) pick = force[i];
+        else if (i > 0 && np > 0) {
+            int k = (int)(orig_rand() % (uint32_t)np);
+            pick = pool[k];
+            pool[k] = pool[--np];
+        }
+        if (pick < 0) {
             for (int k = 0; k < 8; k++) sk[k] = k < 4 ? 1.0f : 0.0f;
             continue;
         }
-        int pick = (int)(orig_rand() % (uint32_t)np);
-        memcpy(sk, &g_drivers[pool[pick]][1], 8 * sizeof(float));
-        v[i].name_sid = g_driver_sid[pool[pick]];
-        pool[pick] = pool[--np];
+        memcpy(sk, &g_drivers[pick][1], 8 * sizeof(float));
+        v[i].driver = pick;
+        v[i].name_sid = g_driver_sid[pick];
     }
 }
 
@@ -306,14 +319,14 @@ static uint8_t pedal(float x) {
     return (uint8_t)(x * 254.0f);
 }
 
-static Vehicle *s_veh;
+static Vehicle **s_vp;   /* the vehicles in the step (eliminated ones left out), in OCar order */
 static int s_nveh;
 /* prio 6 locate of every car on the node graph, race order, then the AI planners of the AI racers */
 static void ai_hook(OCar **cars, int n) {
     static OaCar *ai[MAX_CARS];
     if (!g_oai.nnodes) return;
     for (int i = 0; i < n; i++) {
-        ai[i] = &s_veh[i].oa;
+        ai[i] = &s_vp[i]->oa;
         oai_track_locate(ai[i], &g_oai, cars[i]);
     }
     for (int i = 0; i < n; i++) {   /* order 0x417710: by progress, ascending (index 0 = last) */
@@ -323,17 +336,21 @@ static void ai_hook(OCar **cars, int n) {
         ai[i]->order = k;
     }
     for (int i = 0; i < n; i++)
-        if (s_veh[i].ai && s_veh[i].dir == 0) oai_plan(ai, cars, n, i, 0, &g_oai);
+        if (s_vp[i]->ai && s_vp[i]->dir == 0) oai_plan(ai, cars, n, i, 0, &g_oai);
 }
 
 void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h) {
     (void)h;
     static OCar *cars[MAX_CARS];
-    s_veh = v;
+    static Vehicle *vp[MAX_CARS];
+    int all = n;
+    n = 0;
+    for (int i = 0; i < all; i++) if (!v[i].out) vp[n++] = &v[i];   /* knocked-out cars leave the race */
+    s_vp = vp;
     s_nveh = n;
     g_oinput_hook = ai_hook;
     for (int i = 0; i < n; i++) {
-        Vehicle *e = &v[i];
+        Vehicle *e = vp[i];
         OCar *c = &e->oc;
         cars[i] = c;
         /* Car_ReadInputs: the 32 Hz queue reads the latest input word */
@@ -349,10 +366,10 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         c->edge_contacts = 0;
     }
     float dmg_before[MAX_CARS][10];
-    for (int i = 0; i < n; i++) memcpy(dmg_before[i], v[i].oc.damage, sizeof(dmg_before[i]));
+    for (int i = 0; i < n; i++) memcpy(dmg_before[i], vp[i]->oc.damage, sizeof(dmg_before[i]));
     orig_step(cars, n, &g_oworld);
     for (int i = 0; i < n; i++) {
-        Vehicle *c = &v[i];
+        Vehicle *c = vp[i];
         OCar *o = &c->oc;
         sync(c);
         if (c->oa.event == 5 && g_oai.nnodes) {   /* AI reset request: back onto its node, facing along it */

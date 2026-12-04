@@ -26,6 +26,13 @@ void race_begin(Race *r, int ncars, int nlaps, int loop) {
     r->ncars = ncars;
     r->nlaps = loop ? (nlaps < 1 ? 1 : nlaps) : 1;
     r->loop = loop;
+    r->title_sid = 18129;
+}
+
+static void knock_out(Race *r, Vehicle *v, int i) {
+    r->out[i] = ++r->nout;
+    v[i].out = 1;
+    if (i == 0 && r->state != RS_DONE) { r->state = RS_DONE; r->t = 0; }
 }
 
 int race_frozen(const Race *r) { return r->state == RS_COUNTDOWN || r->ui == RUI_PAUSE || r->ui == RUI_CONFIRM; }
@@ -58,7 +65,7 @@ void race_update(Race *r, Vehicle *v, float dt) {
     }
     r->clock += dt;
     for (int i = 0; i < r->ncars; i++) {
-        if (r->finish[i] > 0) continue;
+        if (r->finish[i] > 0 || r->out[i]) continue;
         int l = laps_done(r, &v[i], i);
         if (l > r->lap[i]) {
             float lt = r->clock - r->lap_t0[i];
@@ -75,14 +82,34 @@ void race_update(Race *r, Vehicle *v, float dt) {
             }
         }
     }
+    /* quick knockout: each lap of the leader knocks out the last car still racing */
+    if (r->ko_laps) {
+        int lead = 0, nact = 0;
+        for (int i = 0; i < r->ncars; i++) {
+            if (r->out[i]) continue;
+            if (r->lap[i] > lead) lead = r->lap[i];
+            if (r->finish[i] <= 0) nact++;
+        }
+        while (r->ko_done < lead && r->ko_done < r->nlaps) {
+            r->ko_done++;
+            int last = -1;
+            float lp = 1e30f;
+            for (int i = 0; i < r->ncars; i++)
+                if (!r->out[i] && r->finish[i] <= 0 && progress(&v[i]) < lp) { lp = progress(&v[i]); last = i; }
+            if (last >= 0 && nact > 0) { knock_out(r, v, last); nact--; }
+        }
+    }
     if (r->state == RS_DONE && r->ui == RUI_NONE && r->t > 2.5f) { r->ui = RUI_SUMMARY; r->sel = 0; }
 }
 
 int race_position_of(const Race *r, const Vehicle *v, int i) {
     for (int k = 0; k < r->nfin; k++) if (r->fin_order[k] == i) return k + 1;
+    int active = 0;
+    for (int j = 0; j < r->ncars; j++) if (r->finish[j] <= 0 && !r->out[j]) active++;
+    if (r->out[i]) return r->nfin + active + (r->nout - r->out[i]) + 1;   /* the last knocked out ranks best */
     int pos = r->nfin + 1;
     for (int j = 0; j < r->ncars; j++)
-        if (j != i && r->finish[j] <= 0 && progress(&v[j]) > progress(&v[i])) pos++;
+        if (j != i && r->finish[j] <= 0 && !r->out[j] && progress(&v[j]) > progress(&v[i])) pos++;
     return pos;
 }
 
@@ -138,7 +165,7 @@ static void menu_box(const char *title, const int *items, int n, int sel, const 
 static void summary(const Race *r, const Vehicle *v) {
     fe_rect(0, 0, SCR_W, SCR_H, 0xB0000000);
     fe_text(F14, 8, 6, hs(18130), 0xFFFFFFFF, 0);              /* Race Summary */
-    fe_text(F8, SCR_W - 8, 10, hs(18129), 0xFF00BBFF, 2);      /* Single Race */
+    fe_text(F8, SCR_W - 8, 10, hs(r->title_sid), 0xFF00BBFF, 2);   /* Single Race / (Quick) Knockout */
     static const int col[] = {14, 52, 150, 340, 410};
     int y = 34;
     fe_text(F7, col[1], y, hs(18111), 0xFF00BBFF, 0);
@@ -158,7 +185,8 @@ static void summary(const Race *r, const Vehicle *v) {
         fe_text(F7, col[2], y + 1, r->car[i] ? r->car[i] : "", c, 0);
         fmt_time(b, sizeof(b), r->best[i]);
         fe_text(F8, col[3], y, b, c, 0);
-        if (r->finish[i] > 0) fmt_time(t, sizeof(t), r->finish[i]);
+        if (r->out[i]) snprintf(t, sizeof(t), "%s", hs(18169));   /* Knockout */
+        else if (r->finish[i] > 0) fmt_time(t, sizeof(t), r->finish[i]);
         else snprintf(t, sizeof(t), "%s", hs(18191));         /* DNF (still driving) */
         fe_text(F8, col[4], y, t, c, 0);
         y += 18;

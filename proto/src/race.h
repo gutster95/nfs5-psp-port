@@ -21,6 +21,11 @@ typedef struct {
     int fin_order[MAX_CARS], nfin;
     const char *name[MAX_CARS], *car[MAX_CARS];
     int track, direction, recorded;
+    int ko_laps;             /* quick knockout: the last car is knocked out each time the leader completes a lap */
+    int ko_done;             /* laps already judged */
+    int out[MAX_CARS];       /* knock-out order (1 = first out), 0 = still racing */
+    int nout;
+    int title_sid;           /* summary title (hud.loc): 18129 single race, 18175 quick knockout, 18169 knockout */
 } Race;
 
 void race_begin(Race *r, int ncars, int nlaps, int loop);

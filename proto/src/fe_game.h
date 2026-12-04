@@ -6,6 +6,8 @@
 
 enum { MODE_QUICK = 0, MODE_KNOCKOUT, MODE_QUICKKO, MODE_EVOLUTION, MODE_FACTORY, MODE_TESTDRIVE };
 
+typedef struct { int track, direction, traffic, laps; } KoRound;
+
 typedef struct {
     int mode;
     int track;          /* nfs5.trk index */
@@ -19,8 +21,19 @@ typedef struct {
     int colour;         /* paint option of that car */
     int difficulty;     /* 0 beginner, 1 advanced, 2 expert */
     int damage, traction, abs, roof, manual;
+    KoRound ko[8];      /* knockout: track settings per race (Track1..Track8 of the original) */
+    int ko_sel;         /* Knockout.TrackNumber: the race being edited */
 } FeRace;
 extern FeRace g_race;
+
+/* a knockout series in progress: participants (0 = player), each race knocks out the last of them */
+typedef struct {
+    int active, round, n;
+    int cat[8], paint[8], driver[8], name_sid[8];
+    int out[8];         /* race in which the participant was knocked out (1 ..), 0 = still in */
+    int last_place[8];  /* place in the last race */
+} KoSession;
+extern KoSession g_ko;
 
 /* catalogue access (fe_game.c) */
 int fg_init(const char *base);

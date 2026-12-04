@@ -114,12 +114,19 @@ int fg_init(const char *base) {
     g_race.damage = 1;      /* Game.Damage default on [0x4e5520] */
     g_race.manual = 1;      /* Car.Transmission default index 0 = manual [0x5dab5c] */
     g_race.track = s_qtrk[0];
+    for (int k = 0; k < 8; k++) {   /* knockout races: the free tracks in turn, 2 laps on circuits */
+        g_race.ko[k].track = s_qtrk[k % (s_nqtrk ? s_nqtrk : 1)];
+        g_race.ko[k].laps = 2;
+    }
     for (int i = 0; i < s_nqcar; i++)
         if (!strcmp(fg_car_sim(s_qcar[i]), "993coupe36") || !strcmp(fg_car_sim(s_qcar[i]), "Boxster25")) g_race.car = s_qcar[i];
     if (!s_nqcar) return -2;
     if (!fg_car(g_race.car)) g_race.car = s_qcar[0];
     return 0;
 }
+
+static int rnd(int n);
+KoSession g_ko;
 
 /* ------------------------------------------------------------------ helpers */
 static void fmt_time(char *o, int n, int t64) {
@@ -149,10 +156,36 @@ int fg_text(const char *acc, char *o, int n) {
         } else snprintf(o, n, "%s", fe_str(fg_trk_title(t)));
         return 1;
     }
-    if (acc_is(acc, "Track1.Direction") || acc_is(acc, "Knockout.Direction")) { snprintf(o, n, "%s", fe_str(410 + g_race.direction)); return 1; }
-    if (acc_is(acc, "Track1.Traffic") || acc_is(acc, "Knockout.Traffic")) { snprintf(o, n, "%s", fe_str(403 - g_race.traffic)); return 1; }
-    if (acc_is(acc, "Track1.Laps") || acc_is(acc, "Knockout.Laps")) {
-        if (!fg_trk_circuit(g_race.track) && g_race.mode != MODE_KNOCKOUT) snprintf(o, n, "%s", fe_str(420));
+    if (acc_is(acc, "Knockout.Track") || acc_is(acc, "Knockout.TrackNumber")) {
+        /* Knockout.TrackNumber(<k>TRACKNAME|TRACKLAPS|TRACKTRAFFIC|TRACKDIRECTION|TRACKNUMBER): race k of the list;
+           without a digit the selected race */
+        int k = g_race.ko_sel;
+        if (*prm >= '0' && *prm <= '9') { k = *prm - '0'; prm++; }
+        o[0] = 0;
+        if (k >= g_race.ko_opponents) return 1;   /* fewer races than list rows */
+        const KoRound *kr = &g_race.ko[k];
+        if (!strncmp(prm, "TRACKNUMBER", 11)) snprintf(o, n, "%d", k + 1);
+        else if (!strncmp(prm, "TRACKLAPS", 9)) snprintf(o, n, "%s", fe_str(fg_trk_circuit(kr->track) ? 419 + kr->laps : 420));
+        else if (!strncmp(prm, "TRACKTRAFFIC", 12)) snprintf(o, n, "%s", fe_str(403 - kr->traffic));
+        else if (!strncmp(prm, "TRACKDIRECTION", 14)) snprintf(o, n, "%s", fe_str(410 + kr->direction));
+        else if (!strncmp(prm, "DIFFICULTY", 10)) snprintf(o, n, "%s", fe_str(450 + fg_trk_difficulty(kr->track)));
+        else if (!strncmp(prm, "RECORDTIME", 10)) {
+            int r = record_time(kr->track, kr->direction);
+            if (r > 0) fmt_time(o, n, r); else snprintf(o, n, "--:--.--");
+        } else snprintf(o, n, "%s", fe_str(fg_trk_title(kr->track)));
+        return 1;
+    }
+    if (acc_is(acc, "Knockout.Direction")) { snprintf(o, n, "%s", fe_str(410 + g_race.ko[g_race.ko_sel].direction)); return 1; }
+    if (acc_is(acc, "Knockout.Traffic")) { snprintf(o, n, "%s", fe_str(403 - g_race.ko[g_race.ko_sel].traffic)); return 1; }
+    if (acc_is(acc, "Knockout.Laps")) {
+        const KoRound *kr = &g_race.ko[g_race.ko_sel];
+        snprintf(o, n, "%s", fe_str(fg_trk_circuit(kr->track) ? 419 + kr->laps : 420));
+        return 1;
+    }
+    if (acc_is(acc, "Track1.Direction")) { snprintf(o, n, "%s", fe_str(410 + g_race.direction)); return 1; }
+    if (acc_is(acc, "Track1.Traffic")) { snprintf(o, n, "%s", fe_str(403 - g_race.traffic)); return 1; }
+    if (acc_is(acc, "Track1.Laps")) {
+        if (!fg_trk_circuit(g_race.track)) snprintf(o, n, "%s", fe_str(420));
         else snprintf(o, n, "%s", fe_str(419 + g_race.laps));
         return 1;
     }
@@ -188,11 +221,20 @@ int fg_step(const char *acc, int d) {
         g_race.track = s_qtrk[i];
         return 1;
     }
-    if (acc_is(acc, "Track1.Direction") || acc_is(acc, "Knockout.Direction")) { g_race.direction = wrap(g_race.direction, d, 4); return 1; }
-    if (acc_is(acc, "Track1.Traffic") || acc_is(acc, "Knockout.Traffic")) { g_race.traffic = wrap(g_race.traffic, d, 4); return 1; }
-    if (acc_is(acc, "Track1.Laps") || acc_is(acc, "Knockout.Laps")) { g_race.laps = wrap(g_race.laps - 1, d, 8) + 1; return 1; }
+    if (acc_is(acc, "Track1.Direction")) { g_race.direction = wrap(g_race.direction, d, 4); return 1; }
+    if (acc_is(acc, "Track1.Traffic")) { g_race.traffic = wrap(g_race.traffic, d, 4); return 1; }
+    if (acc_is(acc, "Track1.Laps")) { g_race.laps = wrap(g_race.laps - 1, d, 8) + 1; return 1; }
+    KoRound *kr = &g_race.ko[g_race.ko_sel];
+    if (acc_is(acc, "Knockout.Track")) { kr->track = s_qtrk[wrap(find_idx(s_qtrk, s_nqtrk, kr->track), d, s_nqtrk)]; return 1; }
+    if (acc_is(acc, "Knockout.Direction")) { kr->direction = wrap(kr->direction, d, 4); return 1; }
+    if (acc_is(acc, "Knockout.Traffic")) { kr->traffic = wrap(kr->traffic, d, 4); return 1; }
+    if (acc_is(acc, "Knockout.Laps")) { kr->laps = wrap(kr->laps - 1, d, 8) + 1; return 1; }
     if (acc_is(acc, "Game.NumOpponents")) { g_race.opponents = wrap(g_race.opponents, d, 8); return 1; }
-    if (acc_is(acc, "Game.NumKOOpponents")) { g_race.ko_opponents = wrap(g_race.ko_opponents - 1, d, 7) + 1; return 1; }
+    if (acc_is(acc, "Game.NumKOOpponents")) {
+        g_race.ko_opponents = wrap(g_race.ko_opponents - 1, d, 7) + 1;
+        if (g_race.ko_sel >= g_race.ko_opponents) g_race.ko_sel = g_race.ko_opponents - 1;
+        return 1;
+    }
     if (acc_is(acc, "Game.Difficutly")) { g_race.difficulty = wrap(g_race.difficulty, d, 3); return 1; }
     if (acc_is(acc, "zMergedList.Car") || acc_is(acc, "GenericCar.Car")) {
         g_race.car = s_qcar[wrap(find_idx(s_qcar, s_nqcar, g_race.car), d, s_nqcar)];
@@ -223,6 +265,7 @@ int fg_enabled(const FeCtl *c) {
 void fg_enter(const char *screen, const char *cblist) {
     (void)cblist;
     build_lists();
+    if (!strcmp(screen, "knockout")) g_ko.active = 0;   /* back at the setup: the series is over */
     career_enter(screen);
 }
 
@@ -234,8 +277,26 @@ int fg_callback(const char *cb, const char *dest) {
     if (r != CB_UNKNOWN) return r;
     if (!strcmp(cb, "SETTYPEQUICKRACE")) { g_race.mode = MODE_QUICK; return 0; }
     if (!strcmp(cb, "SETTYPEKNOCKOUT")) { g_race.mode = MODE_KNOCKOUT; return 0; }
-    if (!strcmp(cb, "SETTYPEQUICKKNOCKOUT")) { g_race.mode = MODE_QUICKKO; return 0; }
+    if (!strcmp(cb, "SETTYPEQUICKKNOCKOUT")) {
+        g_race.mode = MODE_QUICKKO;
+        if (!fg_trk_circuit(g_race.track)) fg_step("LoopedTrack.Track", 1);
+        return 0;
+    }
     if (!strcmp(cb, "TRACK1INC")) { fg_step("Track1.Track", 1); return -1; }
+    if (!strcmp(cb, "LOOPEDINC")) { fg_step("LoopedTrack.Track", 1); return -1; }
+    if (!strcmp(cb, "LOOPEDDEC")) { fg_step("LoopedTrack.Track", -1); return -1; }
+    if (!strcmp(cb, "KNOCKOUTTRACKINC")) { g_race.ko_sel = wrap(g_race.ko_sel, 1, g_race.ko_opponents); return -1; }
+    if (!strcmp(cb, "KNOCKOUTTRACKDEC")) { g_race.ko_sel = wrap(g_race.ko_sel, -1, g_race.ko_opponents); return -1; }
+    if (!strcmp(cb, "MAKERANDOMKNOCKOUT")) {   /* a random list of races on the available tracks */
+        for (int k = 0; k < 8; k++) {
+            KoRound *r = &g_race.ko[k];
+            r->track = s_qtrk[rnd(s_nqtrk)];
+            r->direction = 0;
+            r->traffic = 0;
+            r->laps = 1 + rnd(3);
+        }
+        return -1;
+    }
     if (!strcmp(cb, "TRACK1DEC")) { fg_step("Track1.Track", -1); return -1; }
     if (!strcmp(cb, "GOBACK")) return 0;
     if (!strcmp(cb, "GOBACKMINUSONE")) { fe_back(2); return -1; }
@@ -260,6 +321,29 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     default:
         career_draw_ctl(c, focused);
         break;
+    }
+}
+
+/* knockout race info: the next race and who is still in */
+void fg_draw_screen(const char *screen) {
+    if (strcmp(screen, "knockoutraceinfo") || !g_ko.active) return;
+    char b[96];
+    const KoRound *kr = &g_race.ko[g_ko.round];
+    snprintf(b, sizeof(b), "%d / %d", g_ko.round + 1, g_ko.n - 1);
+    fe_text(2, 24, 40, b, 0xFF00BBFF, 0);
+    snprintf(b, sizeof(b), "%s", fe_str(fg_trk_title(kr->track)));
+    fe_text(2, 90, 40, b, 0xFFFFFFFF, 0);
+    snprintf(b, sizeof(b), "%s  %s  %s", fe_str(410 + kr->direction), fe_str(403 - kr->traffic),
+             fe_str(fg_trk_circuit(kr->track) ? 419 + kr->laps : 420));
+    fe_text(4, 90, 58, b, 0xFFC0C0C0, 0);
+    int y = 84;
+    for (int i = 0; i < g_ko.n; i++) {
+        uint32_t c = g_ko.out[i] ? 0xFF606060 : i == 0 ? 0xFF00BBFF : 0xFFFFFFFF;
+        fe_text(5, 24, y, i == 0 ? "Player" : fe_str(g_ko.name_sid[i]), c, 0);
+        fe_text(4, 110, y + 1, fg_car_name(g_ko.cat[i]), c, 0);
+        if (g_ko.out[i]) { snprintf(b, sizeof(b), "%s %d", fe_str(100000 + 18169), g_ko.out[i]); fe_text(5, 330, y, b, c, 0); }
+        else if (g_ko.last_place[i]) { snprintf(b, sizeof(b), "%s", fe_str(100000 + 18116 + g_ko.last_place[i] - 1)); fe_text(5, 330, y, b, c, 0); }
+        y += 16;
     }
 }
 

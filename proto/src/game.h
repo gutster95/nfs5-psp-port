@@ -89,6 +89,8 @@ typedef struct {
     int placed;
     int finished;                        /* crossed the finish line (no restart at the end of a point-to-point) */
     int name_sid;                        /* AI racer: driver name (festrings id from nfs5.per), 0 = none */
+    int driver;                          /* AI racer: nfs5.per record, -1 = none */
+    int out;                             /* knocked out: no longer simulated or drawn */
 } Vehicle;
 
 void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);   /* .sim + .phy (NULL: next to the .sim) */
@@ -97,7 +99,7 @@ int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
 extern OaTrack g_oai;                                       /* the original AI's node graph and tables */
 int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<name>.ai, ai/drivers.per */
-void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty);  /* opponents' driver skills */
+void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty, const int *force);   /* opponents' drivers (force[i] >= 0: that nfs5.per record) */
 void vehicle_place_grid(Vehicle *v, const Track *t, int start, int racers, int g);   /* original start grid */
 int vehicles_node_at_slice(const Track *t, int slice);
 void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose between the last two steps */

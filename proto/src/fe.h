@@ -58,4 +58,5 @@ int fg_enabled(const FeCtl *c);                         /* 0 = drawn disabled */
 void fg_enter(const char *screen, const char *cblist);  /* a screen becomes current */
 int fg_can_race(const char *screen);                    /* START may start the race here */
 void fg_draw_ctl(const FeCtl *c, int focused);          /* game-drawn controls (3D car, pictures ...) */
+void fg_draw_screen(const char *screen);                /* game-drawn content of a screen, after its controls */
 #endif
