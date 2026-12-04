@@ -17,6 +17,8 @@ track.trk (version 2)
           flags: 1 = road, 2 = blended
   verts (24 bytes): f32 u,v; u32 colour RGBA; f32 x,y,z   (right-handed: x mirrored)
   path: f32 x,y,z, fx,fy,fz per centre-line slice (6 m)
+sound/<bank>.snd: engine sound bank (see build_sound); sound/cars.txt: "<car> <bank>" per line
+
 car.car (version 2)
   header: 'NF5C', u32 version, u32 npages, u32 nbatches, u32 nverts, u32 off_pages, u32 off_batches,
           u32 off_verts, u32 lod_first[4], u32 lod_count[4], u32 npaints, u32 paints[8] RGBA, f32 radius,
@@ -27,6 +29,7 @@ car.car (version 2)
 """
 import configparser
 import os
+import re
 import struct
 import sys
 
@@ -35,6 +38,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import car_model as cm  # noqa: E402
+import ea_audio as ea  # noqa: E402
 import nfs5model as m  # noqa: E402
 from build_proto_data import fsh_images  # noqa: E402
 from refpack import load  # noqa: E402
@@ -401,6 +405,94 @@ def load_raw(path):
         return fh.read()
 
 
+# ------------------------------------------------------------ engine sounds --
+TRAFFIC_BANK = 'sd8c'
+
+
+def sim_sound_banks(root):
+    """simulation variant (lower case) -> engine sound bank (sdXX), from FEData/Data/nfs5.car."""
+    d = load_raw(os.path.join(root, 'FEData', 'Data', 'nfs5.car'))
+    sims = {f[:-4].lower() for f in os.listdir(os.path.join(root, 'GameData', 'Simulation', 'CarData'))
+            if f.lower().endswith('.sim')}
+    out = {}
+    for m in re.finditer(rb'finallogos', d):
+        strs = [s.decode('latin1') for s in re.findall(rb'[ -~]{3,}', d[max(0, m.start() - 400):m.start() + 120])]
+        fl = next((i for i, x in enumerate(strs) if 'finallogos' in x), None)
+        if fl is None:
+            continue
+        sd = next((s for s in strs[fl:] if re.fullmatch(r'sd[0-9x][a-c]?', s)), None)
+        sim = next((s.lower() for s in reversed(strs[:fl]) if s.lower() in sims), None)
+        if sd and sim:
+            out.setdefault(sim, sd)
+    return out
+
+
+def car_sound_bank(root, car, table):
+    return table.get(SIM_FILES.get(car, '').lower(), TRAFFIC_BANK)
+
+
+def build_sound(root, bank, redline, out_path):
+    """Engine sound bank -> .snd: the samples of the four crossfade tables (exterior load/coast, cockpit
+    load/coast) decoded to 16-bit PCM, their recording rpm, loop points and the tables' volume curves.
+
+    Format (little endian): 'NF5S', u32 version 1, u32 sample count, u32 0; 4 tables (ELT, ECT, CLT, CCT) of
+    8 x i32 sample index (-1 = unused) + 8 x 512 volume bytes (0..127 over the rpm axis, index = rpm * 447 /
+    redline: the curves are the same in every bank and were calibrated on the 993); then per sample
+    u32 data offset, u32 length, u32 loop start, u32 loop end, u32 rate, f32 recording rpm; then int16 data.
+    Recording rpm: the PT root note (0x07) + fine tune (0x10, 1/256 semitone) is the firing frequency of a six
+    (rpm / 20); octave errors are corrected toward the slot's expected share of the redline."""
+    v = ea.viv_files(load_raw(_find(os.path.join(root, 'GameData', 'Sounds'), bank + '.viv')))
+    bnk = v[bank + '.bnk']
+    ents = ea.bank_entries(bnk)
+    expected = {0: 0.35, 1: 0.55, 2: 0.75, 3: 0.92}
+    used, tables = [], []
+    for ext in ('elt', 'ect', 'clt', 'cct'):
+        t = v.get(bank + '.' + ext)
+        idx, vols = [], []
+        for k in range(8):
+            s = t[0x20 + k] if t else 255
+            off = struct.unpack_from('<I', t, 0x128 + 4 * k)[0] if t else 0
+            if s == 255 or not off or s not in ents:
+                idx.append(-1)
+                vols.append(bytes(512))
+                continue
+            vol = t[0x128 + off:0x128 + off + 510]
+            key = (s, k % 4, ext[1] == 'c' and k % 4 == 0)
+            if key not in used:
+                used.append(key)
+            idx.append(used.index(key))
+            vols.append(bytes(vol) + bytes(512 - len(vol)))
+        tables.append((idx, vols))
+    recs, blobs, pos = [], [], 0
+    for slot, k, idle in used:
+        t = ents[slot]
+        pcm = ea.decode(bnk, t)
+        note = t.get(0x07)
+        fine = t.get(0x10, 0)
+        if fine > 127:
+            fine -= 256
+        exp = (0.13 if idle else expected[k]) * redline
+        rpm = 440.0 * 2 ** ((note + fine / 256.0 - 69) / 12) * 20 if note else exp
+        while rpm > exp * 1.42:
+            rpm /= 2
+        while rpm < exp / 1.42:
+            rpm *= 2
+        ls, le = t.get(0x86, 0), t.get(0x87, 0)
+        if le <= ls + 64 or le >= len(pcm):
+            ls, le = 0, len(pcm) - 1
+        recs.append(struct.pack('<5If', pos, len(pcm), ls, le, ea.rate(t), rpm))
+        blobs.append(pcm.astype('<i2').tobytes())
+        pos += len(pcm) * 2
+    hdr = b'NF5S' + struct.pack('<3I', 1, len(used), 0)
+    tb = b''.join(struct.pack('<8i', *idx) + b''.join(vols) for idx, vols in tables)
+    base = len(hdr) + len(tb) + 24 * len(recs)
+    recs = [struct.pack('<5If', *((struct.unpack('<5If', r)[0] + base,) + struct.unpack('<5If', r)[1:]))
+            for r in recs]
+    with open(out_path, 'wb') as fh:
+        fh.write(hdr + tb + b''.join(recs) + b''.join(blobs))
+    return dict(samples=len(used), kb=(base + pos) // 1024)
+
+
 # ------------------------------------------------------------ main -----------
 def main():
     root, out = sys.argv[1], sys.argv[2]
@@ -425,6 +517,22 @@ def main():
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
     for c in cars:
         copy_sim(root, c, os.path.join(out, 'cars', c + '.sim'))
+    # engine sounds: one .snd per bank, data/sound/cars.txt maps every converted car to its bank
+    os.makedirs(os.path.join(out, 'sound'), exist_ok=True)
+    banks = sim_sound_banks(root)
+    allcars = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
+    done = set()
+    with open(os.path.join(out, 'sound', 'cars.txt'), 'w') as fh:
+        for c in allcars:
+            b = car_sound_bank(root, c, banks)
+            fh.write(c + ' ' + b + chr(10))
+            if b in done or (c not in cars and os.path.exists(os.path.join(out, 'sound', b + '.snd'))):
+                continue
+            done.add(b)
+            sim = load_raw(os.path.join(out, 'cars', c + '.sim'))
+            redline = struct.unpack_from('<f', sim, 148)[0] or 6500.0
+            print('sound', b, 'for', c, build_sound(root, b, redline, os.path.join(out, 'sound', b + '.snd')),
+                  flush=True)
     alltr = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'tracks')) if f.endswith('.trk'))
     allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
     with open(os.path.join(out, 'index.txt'), 'w') as f:

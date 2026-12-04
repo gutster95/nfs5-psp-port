@@ -37,3 +37,7 @@ Thumbs.db
 # local assistant instructions, not part of the project
 CLAUDE.md
 .claude/
+
+# rendered game audio (derived from EA data)
+analysis/engine_audio/
+*.wav

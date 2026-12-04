@@ -86,10 +86,17 @@ void ai_drive(AiDriver *ai, Vehicle *v, int self, int n, const Track *t, const R
 /* ---- audio (audio.c) ---- */
 int audio_start(void);
 void audio_stop(void);
-/* per car: rpm share 0..1, throttle 0..1, volume 0..1 (distance), pan -1..1, tyre squeal 0..1 */
-void audio_set_voice(int i, float rpm01, float load, float vol, float pan, float squeal);
+/* engine sound bank (data/sound/<bank>.snd); returns a bank handle (same name -> same handle) or < 0 */
+int audio_bank_load(const char *path, const char *name);
+void audio_banks_free(void);
+int audio_banks_bytes(void);
+/* per car: bank handle, mode (0 player exterior, 1 opponent, 2 cockpit), engine rpm, redline rpm,
+   throttle 0..1, volume 0..1 (distance), pan -1..1, tyre squeal 0..1 */
+void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
+                     float squeal);
 void audio_set_voices(int n);
-float audio_cpu_ms(void);   /* average main-CPU time of the mixer per 10 ms of sound */
+float audio_cpu_ms(void);   /* average main-CPU time of the mixer per 11.6 ms block */
+float audio_streams(void);  /* average number of resampled sample streams per block */
 
 /* ---- HUD (hud.c): GE commands added to the frame's main list ---- */
 typedef struct {

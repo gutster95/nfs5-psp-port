@@ -199,6 +199,23 @@ typedef struct {
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
 static CarParams g_params[MAX_CARS];
+static int g_bank[MAX_CARS];   /* engine sound bank per car */
+
+/* data/sound/cars.txt: "<car> <bank>" -> load the bank of a car */
+static int load_car_sound(const char *car) {
+    char p[320], line[96], bank[32] = "";
+    snprintf(p, sizeof(p), "%sdata/sound/cars.txt", g_base);
+    FILE *f = fopen(p, "r");
+    if (!f) return -10;
+    while (fgets(line, sizeof(line), f)) {
+        char c[48], b[32];
+        if (sscanf(line, "%47s %31s", c, b) == 2 && !strcmp(c, car)) { strcpy(bank, b); break; }
+    }
+    fclose(f);
+    if (!bank[0]) return -11;
+    snprintf(p, sizeof(p), "%sdata/sound/%s.snd", g_base, bank);
+    return audio_bank_load(p, bank);
+}
 static Vehicle g_veh[MAX_CARS];
 static AiDriver g_ai[MAX_CARS];
 static RoadGrid g_road;
@@ -241,6 +258,7 @@ static void place_grid(int s0, int n) {
 
 static int load_race(const Setup *su, char *err, int errn) {
     char p[320];
+    audio_banks_free();
     road_free(&g_road);
     track_free(&g_track);
     for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
@@ -265,6 +283,7 @@ static int load_race(const Setup *su, char *err, int errn) {
         car_make_clut(m, m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
         snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
         car_params_load(&g_params[i], p);
+        g_bank[i] = load_car_sound(g_cars[names[i]]);
         memset(&g_veh[i], 0, sizeof(g_veh[i]));
         g_veh[i].p = &g_params[i];
         car_wheels_from_model(m, g_veh[i].wg);
@@ -497,9 +516,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             const Vehicle *v = &g_veh[i];
             float dx = v->px - eye[0], dy = v->py - eye[1], dz = v->pz - eye[2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
-            float vol = i == 0 ? 0.55f : 0.9f / (1.0f + d / 10.0f);
-            float pan = (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
-            audio_set_voice(i, v->rpm / v->p->redline, v->throttle, frozen ? 0 : vol, pan, v->slip * 2.0f);
+            float vol = i == 0 ? 0.8f : 1.0f / (1.0f + d / 12.0f);
+            float pan = i == 0 ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
+            int mode = i ? 1 : g_cam_mode == 2 ? 2 : 0;
+            audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen ? 0 : vol, pan,
+                            v->slip * 2.0f);
         }
         float sim_ms = (now_us() - t_sim0) * 1e-3f;
 
@@ -579,13 +600,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                             fprintf(res, "bench track=%s me=%d cars=%d view=%.0fm vsync=%s frames=%d avg_ms=%.2f (%.1f fps) max_ms=%.2f "
                                          "over16=%d over33=%d missed_vblank=%d tris_avg=%.0f tris_max=%.0f build_avg=%.2f "
                                          "build_max=%.2f main_cpu_avg=%.2f me_wait_avg=%.2f me_wait_max=%.2f ge_avg=%.2f ge_max=%.2f "
-                                         "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f player_slice=%d laps=%d avg_kmh=%.0f\n",
+                                         "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f audio_streams=%.1f player_slice=%d laps=%d avg_kmh=%.0f\n",
                                     g_track.name, use_me, ncars_active, g_vd_list[g_view], g_vsync_names[g_vsync_mode], bench.frames,
                                     bench.sum_ms / bench.frames, 1000.0 * bench.frames / bench.sum_ms, bench.max_ms,
                                     bench.over16, bench.over33, g_missed - bench.missed0, bench.sum_tris / bench.frames,
                                     bench.max_tris, bench.sum_cpu / bench.frames, bench.max_cpu, bench.sum_main / bench.frames,
                                     bench.sum_wait / bench.frames, bench.max_wait, bench.sum_ge / bench.frames,
-                                    bench.max_ge, bench.sum_sim / bench.frames, bench.max_sim, bench.sum_audio / bench.frames,
+                                    bench.max_ge, bench.sum_sim / bench.frames, bench.max_sim, bench.sum_audio / bench.frames, audio_streams(),
                                     g_veh[0].path_idx, g_veh[0].laps, kmh / nsim);
                             fflush(res);
                         }
@@ -773,9 +794,10 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (res) {
-                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs heap_free=%dKB road_tris=%d road_grid=%dKB loop=%d car0=%s\n", g_track.name,
+                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs heap_free=%dKB road_tris=%d road_grid=%dKB loop=%d car0=%s sound_banks=%dKB bank0=%d\n", g_track.name,
                         g_track.ngroups, g_track.nverts / 3, g_track.ntex, g_track.npath, (now_us() - t0) * 1e-6,
-                        heap_free_kb(), g_road.ntris, g_road.bytes / 1024, g_road.loop, g_params[0].name);
+                        heap_free_kb(), g_road.ntris, g_road.bytes / 1024, g_road.loop, g_params[0].name,
+                        audio_banks_bytes() / 1024, g_bank[0]);
                 fflush(res);
             }
             run_race(&su, &at, res);

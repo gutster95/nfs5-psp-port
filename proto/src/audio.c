@@ -1,34 +1,54 @@
 /* Engine audio: a mixer thread on the main CPU, 44.1 kHz stereo, 512-frame blocks.
  *
- * Each car is one voice with two looped layers (on-load and off-load, crossfaded by the throttle) played at a
- * pitch that follows the engine rpm, plus a tyre squeal noise layer; volume and pan come from the distance
- * and direction to the camera. The layers are synthesised placeholders for now: the mixing work (resampling
- * two looped samples per car with interpolation, panning, 8 cars) is what the game's own engine samples will
- * cost, so the measured CPU time is representative. Decoding the game's sample banks is still open.
+ * Each car plays the game's own engine recordings (tools/convert.py -> data/sound/<bank>.snd): looped samples
+ * recorded at known rpm, crossfaded over the rpm axis with the game's volume curves (ELT/ECT = exterior on/off
+ * throttle, CLT/CCT = cockpit on/off throttle) and pitched by rpm / recording rpm. The on/off throttle sets are
+ * blended by the throttle. The player's car uses all eight exterior slots (two recording sets) or the cockpit
+ * tables in the bumper view; opponents use the first four exterior slots. Tyre squeal is still synthesised noise.
  */
 #include <pspkernel.h>
 #include <pspaudio.h>
 #include <pspfpu.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <math.h>
+#include <malloc.h>
 #include "game.h"
 
 #define RATE 44100
 #define BLOCK 512
-#define TAB_BITS 12
-#define TAB (1 << TAB_BITS)
-#define PULSES 8                 /* firing pulses stored in one table */
 #define NV MAX_CARS
+#define MAX_BANKS MAX_CARS
+#define FRAC 12
+#define AXIS_PER_REDLINE 447.0f   /* volume curve index at the redline (calibrated on the 993) */
 
-static int16_t s_on[TAB + 1], s_off[TAB + 1];
-static int16_t __attribute__((aligned(64))) s_buf[2][BLOCK * 2];
+typedef struct { uint32_t off, len, ls, le, rate; float rpm; } SndRec;
+typedef struct {
+    int32_t idx[8];
+    uint8_t vol[8][512];
+} SndTable;
 
 typedef struct {
-    volatile float rpm01, load, vol, pan, squeal;
-    uint32_t ph_on, ph_off;
-    float cur_vol;
+    uint8_t *blob;
+    int nsamp;
+    const SndTable *tab;  /* 4 tables: ELT, ECT, CLT, CCT */
+    const SndRec *rec;
+    char name[16];
+} Bank;
+
+typedef struct {
+    volatile int bank, mode;
+    volatile float rpm, redline, load, vol, pan, squeal;
+    uint32_t pos[4][8];
+    int32_t gain[4][8];   /* Q15 of the previous block (ramped to the new value) */
+    float cur_vol, cur_pan;
 } Voice;
+
+static Bank s_banks[MAX_BANKS];
+static int s_nbanks;
 static Voice s_v[NV];
+static int16_t __attribute__((aligned(64))) s_buf[2][BLOCK * 2];
+static int32_t s_mono[BLOCK], s_acc[BLOCK * 2];
 static volatile int s_nvoices, s_run;
 static int s_ch = -1, s_thread = -1;
 static volatile float s_cpu_ms;
@@ -39,70 +59,138 @@ static inline int noise(void) {
     return (int)(s_rng >> 16) - 32768;
 }
 
-static void make_tables(void) {
-    /* rough engine waveform: decaying pulses with harmonics, amplitude jitter per pulse */
-    uint32_t r = 0xBEEF1234u;
-    for (int p = 0; p < PULSES; p++) {
-        r = r * 1664525u + 1013904223u;
-        float amp = 0.75f + 0.25f * (float)(r >> 24) / 255.0f;
-        for (int i = 0; i < TAB / PULSES; i++) {
-            float t = (float)i / (TAB / PULSES);
-            float env = expf(-t * 5.0f);
-            float on = amp * env * (sinf(6.2831853f * t * 1.0f) + 0.6f * sinf(6.2831853f * t * 2.0f) +
-                                    0.45f * sinf(6.2831853f * t * 3.0f) + 0.3f * sinf(6.2831853f * t * 5.0f));
-            float off = amp * (0.7f * sinf(6.2831853f * t) + 0.2f * sinf(6.2831853f * t * 2.0f)) * (0.4f + 0.6f * env);
-            s_on[p * (TAB / PULSES) + i] = (int16_t)(on * 9000.0f);
-            s_off[p * (TAB / PULSES) + i] = (int16_t)(off * 9000.0f);
-        }
-    }
-    s_on[TAB] = s_on[0];
-    s_off[TAB] = s_off[0];
+/* ---- banks (main thread; voices are stopped while banks change) ---- */
+int audio_bank_load(const char *path, const char *name) {
+    for (int i = 0; i < s_nbanks; i++)
+        if (!strcmp(s_banks[i].name, name)) return i;
+    if (s_nbanks >= MAX_BANKS) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -2;
+    fseek(f, 0, SEEK_END);
+    int n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *p = memalign(64, n);
+    if (!p || (int)fread(p, 1, n, f) != n) { fclose(f); free(p); return -3; }
+    fclose(f);
+    if (memcmp(p, "NF5S", 4)) { free(p); return -4; }
+    Bank *b = &s_banks[s_nbanks];
+    b->blob = p;
+    b->nsamp = (int)((uint32_t *)p)[2];
+    b->tab = (const SndTable *)(p + 16);
+    b->rec = (const SndRec *)(p + 16 + 4 * sizeof(SndTable));
+    strncpy(b->name, name, 15);
+    b->name[15] = 0;
+    return s_nbanks++;
 }
 
-static void mix_block(int16_t *out) {
-    static int32_t acc[BLOCK * 2];
-    memset(acc, 0, sizeof(acc));
-    int nv = s_nvoices;
-    for (int v = 0; v < nv; v++) {
-        Voice *vo = &s_v[v];
-        float target = vo->vol;
-        if (target < 0.003f && vo->cur_vol < 0.003f) continue;
-        /* firing frequency of a six: rpm / 20 Hz; idle 900 rpm .. redline */
-        float rpm = 900.0f + vo->rpm01 * 6800.0f;
-        float f_table = rpm / 20.0f / PULSES;
-        uint32_t step = (uint32_t)(f_table * TAB / RATE * 65536.0f);
-        int load = (int)(vo->load * 256.0f);
-        if (load > 256) load = 256;
-        int sq = (int)(vo->squeal * 3000.0f);
-        float pan = vo->pan;
-        /* volume ramps over the block to avoid clicks */
-        float v0 = vo->cur_vol, v1 = target;
-        int gl0 = (int)(v0 * (1.0f - pan * 0.6f) * 256), gr0 = (int)(v0 * (1.0f + pan * 0.6f) * 256);
-        int gl1 = (int)(v1 * (1.0f - pan * 0.6f) * 256), gr1 = (int)(v1 * (1.0f + pan * 0.6f) * 256);
-        uint32_t pon = vo->ph_on, poff = vo->ph_off;
-        uint32_t step_off = step - step / 64;   /* layers slightly detuned */
-        int32_t lp = 0;
-        for (int i = 0; i < BLOCK; i++) {
-            uint32_t io = pon >> 16, fo = (pon >> 4) & 0xFFF;
-            uint32_t jo = poff >> 16, fj = (poff >> 4) & 0xFFF;
-            int a = s_on[io & (TAB - 1)], b = s_on[(io & (TAB - 1)) + 1];
-            int c = s_off[jo & (TAB - 1)], d = s_off[(jo & (TAB - 1)) + 1];
-            int son = a + (((b - a) * (int)fo) >> 12);
-            int soff = c + (((d - c) * (int)fj) >> 12);
-            int s = (son * load + soff * (256 - load)) >> 8;
-            if (sq) { lp += ((noise() >> 2) - lp) >> 2; s += (lp * sq) >> 12; }
-            pon += step;
-            poff += step_off;
-            int gl = gl0 + (((gl1 - gl0) * i) >> 9), gr = gr0 + (((gr1 - gr0) * i) >> 9);
-            acc[i * 2] += (s * gl) >> 8;
-            acc[i * 2 + 1] += (s * gr) >> 8;
-        }
-        vo->ph_on = pon;
-        vo->ph_off = poff;
-        vo->cur_vol = v1;
+int audio_banks_bytes(void) {
+    int n = 0;
+    for (int i = 0; i < s_nbanks; i++) {
+        const SndRec *r = &s_banks[i].rec[s_banks[i].nsamp - 1];
+        n += r->off + r->len * 2;
     }
+    return n;
+}
+
+void audio_banks_free(void) {
+    audio_set_voices(0);
+    sceKernelDelayThread(40000);   /* the mixer finishes its current block */
+    for (int i = 0; i < s_nbanks; i++) free(s_banks[i].blob);
+    memset(s_banks, 0, sizeof(s_banks));
+    s_nbanks = 0;
+}
+
+/* ---- mixer ---- */
+static void mix_stream(const Bank *b, int si, uint32_t *ppos, float ratio, int g0, int g1) {
+    const SndRec *r = &b->rec[si];
+    const int16_t *s = (const int16_t *)(b->blob + r->off);
+    uint32_t step = (uint32_t)((float)r->rate * (1.0f / RATE) * ratio * (1 << FRAC));
+    uint32_t le = r->le << FRAC, span = (r->le - r->ls) << FRAC;
+    uint32_t pos = *ppos;
+    if (pos >= le) pos = r->ls << FRAC;     /* new stream: start at the loop start */
+    int dg = (g1 - g0) / BLOCK, g = g0;
+    for (int i = 0; i < BLOCK; i++) {
+        uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
+        int a = s[ip], c = s[ip + 1];
+        int v = a + (((c - a) * (int)fr) >> FRAC);
+        s_mono[i] += (v * g) >> 15;
+        g += dg;
+        pos += step;
+        if (pos >= le) pos -= span;
+    }
+    *ppos = pos;
+}
+
+static int s_streams;
+
+static void mix_voice(Voice *vo) {
+    int bi = vo->bank;
+    memset(s_mono, 0, sizeof(s_mono));
+    int any = 0;
+    if (bi >= 0 && bi < s_nbanks && vo->redline > 0) {
+        const Bank *b = &s_banks[bi];
+        float rpm = vo->rpm, load = vo->load;
+        if (load < 0) load = 0;
+        if (load > 1) load = 1;
+        float fi = rpm / vo->redline * AXIS_PER_REDLINE;
+        if (fi < 0) fi = 0;
+        if (fi > 509) fi = 509;
+        int i0 = (int)fi, i1 = i0 < 509 ? i0 + 1 : i0;
+        float fr = fi - i0;
+        int mode = vo->mode;                 /* 0 player exterior, 1 opponent, 2 cockpit */
+        int t0 = mode == 2 ? 2 : 0, nslot = mode == 0 ? 8 : 4;
+        float scale = mode == 0 ? 0.40f : 0.55f;
+        for (int set = 0; set < 2; set++) {
+            int t = t0 + set;
+            const SndTable *tab = &b->tab[t];
+            float w = set == 0 ? load : 1.0f - load;
+            for (int k = 0; k < 8; k++) {
+                int si = tab->idx[k], g1 = 0;
+                if (k < nslot && si >= 0 && si < b->nsamp) {
+                    float v = (tab->vol[k][i0] + (tab->vol[k][i1] - tab->vol[k][i0]) * fr) * (1.0f / 127.0f);
+                    g1 = (int)(v * w * scale * 32767.0f);
+                }
+                int g0 = vo->gain[t][k];
+                vo->gain[t][k] = g1;
+                if (g0 < 64 && g1 < 64) { vo->pos[t][k] = 0xFFFFFFFFu; continue; }
+                float ratio = rpm / b->rec[si < 0 ? 0 : si].rpm;
+                if (ratio < 0.25f) ratio = 0.25f;
+                if (ratio > 3.0f) ratio = 3.0f;
+                mix_stream(b, si < 0 ? 0 : si, &vo->pos[t][k], ratio, g0, g1);
+                s_streams++;
+                any = 1;
+            }
+        }
+    }
+    int sq = (int)(vo->squeal * 2500.0f);
+    if (sq > 0) {
+        int32_t lp = 0;
+        for (int i = 0; i < BLOCK; i++) { lp += ((noise() >> 2) - lp) >> 2; s_mono[i] += (lp * sq) >> 12; }
+        any = 1;
+    }
+    float v0 = vo->cur_vol, v1 = vo->vol, p0 = vo->cur_pan, p1 = vo->pan;
+    vo->cur_vol = v1;
+    vo->cur_pan = p1;
+    if (!any) return;
+    int gl0 = (int)(v0 * (1.0f - p0 * 0.6f) * 256), gr0 = (int)(v0 * (1.0f + p0 * 0.6f) * 256);
+    int gl1 = (int)(v1 * (1.0f - p1 * 0.6f) * 256), gr1 = (int)(v1 * (1.0f + p1 * 0.6f) * 256);
+    for (int i = 0; i < BLOCK; i++) {
+        int gl = gl0 + (((gl1 - gl0) * i) >> 9), gr = gr0 + (((gr1 - gr0) * i) >> 9);
+        s_acc[i * 2] += (s_mono[i] * gl) >> 8;
+        s_acc[i * 2 + 1] += (s_mono[i] * gr) >> 8;
+    }
+}
+
+static volatile float s_streams_avg;
+
+static void mix_block(int16_t *out) {
+    memset(s_acc, 0, sizeof(s_acc));
+    int nv = s_nvoices;
+    s_streams = 0;
+    for (int v = 0; v < nv; v++) mix_voice(&s_v[v]);
+    s_streams_avg = s_streams_avg * 0.95f + s_streams * 0.05f;
     for (int i = 0; i < BLOCK * 2; i++) {
-        int s = acc[i];
+        int s = s_acc[i];
         out[i] = s > 32767 ? 32767 : s < -32768 ? -32768 : s;
     }
 }
@@ -126,8 +214,11 @@ static int audio_thread(SceSize args, void *argp) {
 
 int audio_start(void) {
     if (s_run) return 1;
-    make_tables();
     memset(s_v, 0, sizeof(s_v));
+    for (int i = 0; i < NV; i++) {
+        s_v[i].bank = -1;
+        memset(s_v[i].pos, 0xFF, sizeof(s_v[i].pos));
+    }
     s_ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, BLOCK, PSP_AUDIO_FORMAT_STEREO);
     if (s_ch < 0) return s_ch;
     s_run = 1;
@@ -147,10 +238,14 @@ void audio_stop(void) {
 
 void audio_set_voices(int n) { s_nvoices = n > NV ? NV : n; }
 
-void audio_set_voice(int i, float rpm01, float load, float vol, float pan, float squeal) {
+void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
+                     float squeal) {
     if (i < 0 || i >= NV) return;
     Voice *v = &s_v[i];
-    v->rpm01 = rpm01 < 0 ? 0 : rpm01 > 1.1f ? 1.1f : rpm01;
+    v->bank = bank;
+    v->mode = mode;
+    v->rpm = rpm;
+    v->redline = redline;
     v->load = load;
     v->vol = vol;
     v->pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
@@ -158,3 +253,4 @@ void audio_set_voice(int i, float rpm01, float load, float vol, float pan, float
 }
 
 float audio_cpu_ms(void) { return s_cpu_ms; }
+float audio_streams(void) { return s_streams_avg; }
