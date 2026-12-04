@@ -992,6 +992,16 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.race_time = session ? (g_rs.finish[0] > 0 ? g_rs.finish[0] : g_rs.clock) : race_time;
             hi.path_xyz = &g_track.path[0].x; hi.path_stride = sizeof(PathPt) / sizeof(float); hi.npath = g_track.npath;
             hi.nmap = nsim; hi.yaw = pv->yaw;
+            hi.nrace = 0; hi.names = session ? g_rs.name : NULL;
+            for (int i = 0; i < nrace; i++) {
+                if (session && g_veh[i].out) continue;
+                int p = session ? race_position_of(&g_rs, g_veh, i) : race_position(i, nrace);
+                if (p >= 1 && p <= MAX_CARS) { hi.order[p - 1] = i; if (p > hi.nrace) hi.nrace = p; }
+            }
+            hi.record = su->fe_track >= 0 ? record_time(su->fe_track, su->direction) / 64.0f : 0;
+            hi.best = session ? g_rs.best[0] : 0; hi.last = session ? g_rs.last[0] : 0;
+            for (int k = 0; k < 4; k++) hi.dmg[k] = pv->dmg[k];
+            hi.place_done = session && g_rs.state == RS_DONE ? hi.position : 0;
             for (int i = 0; i < nsim && i < MAX_CARS; i++) { hi.map_x[i] = g_veh[i].px; hi.map_z[i] = g_veh[i].pz; }
             if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
         }

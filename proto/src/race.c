@@ -216,9 +216,9 @@ void race_draw(const Race *r, const Vehicle *v) {
                 fe_text(F7, SCR_W - 8, 32, s, 0xFF00BBFF, 2);
             }
         }
-        if (r->state == RS_DONE) {
+        if (r->state == RS_DONE) {   /* the place digit is drawn by the HUD (congrats art); its ordinal below */
             snprintf(s, sizeof(s), "%s", hs(18116 + race_position_of(r, v, 0) - 1));
-            fe_text(F24, SCR_W / 2, SCR_H / 2 - 50, s, 0xFF00BBFF, 1);
+            fe_text(F14, SCR_W / 2, SCR_H / 2 + 2, s, 0xFF00BBFF, 1);
         }
     }
     static const int pause_items[] = {18108, 18148, 18110}, yesno[] = {18141, 18142};

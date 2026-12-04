@@ -13,6 +13,7 @@
 #include <pspgu.h>
 #include "game.h"
 #include "fe.h"
+#include "fe_game.h"
 
 #define F10 0
 #define F14 2
@@ -28,7 +29,8 @@ typedef struct {
 static Gauge s_tach, s_speed;
 static FeImg s_back;           /* circletach: dark disc behind each dial */
 static FeImg s_count[3][2];
-static FeImg s_disc, s_ring, s_car;   /* map: circlefull, circleoutline, radar car */    /* countdown 1, 2, 3: solid, outline */
+static FeImg s_disc, s_ring, s_car;   /* map: circlefull, circleoutline, radar car */
+static FeImg s_place[9], s_pring;      /* finishing place digits 1..8 (congrats2..4), ring (congrats1) */    /* countdown 1, 2, 3: solid, outline */
 static int s_ready, s_mph, s_pivot;
 static float s_lay[11][2];
 
@@ -53,6 +55,8 @@ static void load_layout(void) {
 static void free_all(void) {
     Gauge *g[2] = {&s_tach, &s_speed};
     for (int i = 0; i < 2; i++) { fe_img_free(&g[i]->dial); fe_img_free(&g[i]->needle); fe_img_free(&g[i]->cap); }
+    for (int i = 0; i < 9; i++) fe_img_free(&s_place[i]);
+    fe_img_free(&s_pring);
     fe_img_free(&s_back); fe_img_free(&s_disc); fe_img_free(&s_ring); fe_img_free(&s_car);
     for (int i = 0; i < 3; i++) { fe_img_free(&s_count[i][0]); fe_img_free(&s_count[i][1]); }
     s_ready = 0;
@@ -67,7 +71,9 @@ static void img(FeImg *im, const char *file, int n) {
 void hud_setup(const uint8_t *car, int mph, int night) {
     free_all();
     load_layout();
-    s_mph = mph;
+    (void)mph;
+    s_mph = g_disp[DISP_UNITS] == 1;
+    mph = s_mph;
     /* car record defaults: '50 356 (record 0) */
     static const int16_t def[19] = {0, 200, 0, -45, 1350, 18, 0, 100, 0, -44, 2702, 18, 1, 600, 0, -48, 500, 18, 0};
     int16_t v[19];
@@ -94,19 +100,25 @@ void hud_setup(const uint8_t *car, int mph, int night) {
     img(&s_count[0][0], "321go2", 0); img(&s_count[0][1], "321go2", 1);
     img(&s_count[1][0], "321go", 0);  img(&s_count[1][1], "321go", 3);
     img(&s_count[2][0], "321go", 1);  img(&s_count[2][1], "321go", 2);
+    /* congrats2: 7OL 6OL 5OL 4OL, congrats3: 8OL 1, congrats4: 2 3, congrats1: ring */
+    img(&s_place[1], "congrats3", 1); img(&s_place[2], "congrats4", 0); img(&s_place[3], "congrats4", 1);
+    img(&s_place[4], "congrats2", 3); img(&s_place[5], "congrats2", 2); img(&s_place[6], "congrats2", 1);
+    img(&s_place[7], "congrats2", 0); img(&s_place[8], "congrats3", 0);
+    img(&s_pring, "congrats1", 0);
     s_tach.fx = s_lay[6][0]; s_tach.fy = s_lay[6][1];
     s_speed.fx = s_lay[7][0]; s_speed.fy = s_lay[7][1];
     s_ready = 1;
 }
 
 /* one gauge: background disc, dial, needle at value (units), centre cap; returns the dial's centre and size */
+static uint32_t s_alpha = 0xFF000000;
 static void gauge(const Gauge *g, float value, float *cx, float *cy, float *size) {
     float S = SCR_H / 480.0f;                /* uniform scale keeps the dials round */
     float d = 128.0f * S;
     float x = g->fx * SCR_W, y = g->fy * SCR_H;
     if (x + d > SCR_W) x = SCR_W - d;
-    fe_img_draw(&s_back, (int)x, (int)y, (int)d, (int)d, 0xFFFFFFFF);
-    fe_img_draw(&g->dial, (int)x, (int)y, (int)d, (int)d, 0xFFFFFFFF);
+    fe_img_draw(&s_back, (int)x, (int)y, (int)d, (int)d, s_alpha | 0xFFFFFF);
+    fe_img_draw(&g->dial, (int)x, (int)y, (int)d, (int)d, s_alpha | 0xFFFFFF);
     float c_x = x + d * 0.5f, c_y = y + d * 0.5f;
     if (value < 0) value = 0;
     if (value > g->total) value = g->total;
@@ -133,21 +145,23 @@ static void gauge(const Gauge *g, float value, float *cx, float *cy, float *size
 
 /* circular map at layout item 8 (bottom left, 128x128 at 640x480): the centre line around the player, heading up,
    the other cars as dots. The range is an assumption (the original's scale is not recovered). */
-#define MAP_RANGE 300.0f
 static void draw_map(const HudInfo *h) {
     if (!h->path_xyz || h->npath < 2 || h->nmap < 1) return;
     float S = SCR_H / 480.0f, d = 128.0f * S, r = d * 0.5f;
     float x0 = s_lay[8][0] * SCR_W, y0 = s_lay[8][1] * SCR_H;
     if (y0 + d > SCR_H) y0 = SCR_H - d;
-    float cx = x0 + r, cy = y0 + r, k = (r - 3) / MAP_RANGE;
+    /* Display.MapScale default, 25 %, 50 %, 75 %, 100 %: ranges are an assumption */
+    static const float range[5] = {300, 1200, 600, 400, 300};
+    float cx = x0 + r, cy = y0 + r, k = (r - 3) / range[g_disp[DISP_MAPSCALE] % 5];
     fe_img_draw(&s_disc, (int)x0, (int)y0, (int)d, (int)d, 0xA0FFFFFF);
-    float sy = sinf(h->yaw), cyw = cosf(h->yaw), px = h->map_x[0], pz = h->map_z[0];
+    float yaw = g_disp[DISP_MAP] == 2 ? 0.0f : h->yaw;   /* static: world z up */
+    float sy = sinf(yaw), cyw = cosf(yaw), px = h->map_x[0], pz = h->map_z[0];
     /* world -> map: forward (sin yaw, cos yaw) is up, right (-cos yaw, sin yaw) is right */
 #define MAPX(wx, wz) (cx + (((wx) - px) * -cyw + ((wz) - pz) * sy) * k)
 #define MAPY(wx, wz) (cy - (((wx) - px) * sy + ((wz) - pz) * cyw) * k)
     /* the centre line as 2x2 dots every slice (6 m) */
     float r2 = (r - 3) * (r - 3);
-    for (int i = 0; i < h->npath; i++) {
+    for (int i = 0; g_disp[DISP_MAP] != 3 && i < h->npath; i++) {   /* radar: cars only */
         const float *a = h->path_xyz + i * h->path_stride;
         float ax = MAPX(a[0], a[2]), ay = MAPY(a[0], a[2]);
         if ((ax - cx) * (ax - cx) + (ay - cy) * (ay - cy) > r2) continue;
@@ -162,7 +176,15 @@ static void draw_map(const HudInfo *h) {
 #undef MAPY
     if (s_car.px) {
         int cw = (int)(s_car.w * S * 0.35f), ch = (int)(s_car.h * S * 0.35f);
-        fe_img_draw(&s_car, (int)cx - cw / 2, (int)cy - ch / 2, cw, ch, 0xFFFFFFFF);
+        if (yaw == h->yaw)
+            fe_img_draw(&s_car, (int)cx - cw / 2, (int)cy - ch / 2, cw, ch, 0xFFFFFFFF);
+        else {   /* static map: the car icon turns with the heading */
+            float fx = -sinf(h->yaw - yaw) , fy = -cosf(h->yaw - yaw), ex = -fy, ey = fx;
+            float hw = cw * 0.5f, hh = ch * 0.5f;
+            float q[8] = {cx + fx * hh - ex * hw, cy + fy * hh - ey * hw, cx + fx * hh + ex * hw, cy + fy * hh + ey * hw,
+                          cx - fx * hh + ex * hw, cy - fy * hh + ey * hw, cx - fx * hh - ex * hw, cy - fy * hh - ey * hw};
+            fe_img_quad(&s_car, q, 0xFFFFFFFF);
+        }
     }
     fe_img_draw(&s_ring, (int)x0, (int)y0, (int)d, (int)d, 0xFFFFFFFF);
 }
@@ -172,30 +194,105 @@ static void fmt_time(char *o, int n, float t) {
     snprintf(o, n, "%d:%02d.%02d", c / 6000, (c / 100) % 60, c % 100);
 }
 
+static uint32_t text_col(void) {
+    static const uint32_t c[3] = {0xFF00BBFF, 0xFF2020FF, 0xFF20FF20};   /* Display.DispCols amber, red, green */
+    return c[g_disp[DISP_COLS] % 3];
+}
+
+/* damage display (Display.Damage): bars or percentages for the zones front, rear, left, right; the car icon
+   variant shows the radar car tinted by the worst zone (the original's car icon pieces are not placed yet) */
+static void draw_damage(const HudInfo *h, int x, int y) {
+    static const char *zn[4] = {"F", "R", "L", "R"};
+    int mode = g_disp[DISP_DAMAGE];
+    char s[16];
+    if (mode == 1) {
+        float m = 0;
+        for (int k = 0; k < 4; k++) if (h->dmg[k] > m) m = h->dmg[k];
+        int g = (int)(255 * (1 - m)), r = (int)(255 * m);
+        float S = SCR_H / 480.0f;
+        fe_img_draw(&s_car, x, y, (int)(s_car.w * S), (int)(s_car.h * S), 0xFF000000u | (uint32_t)g << 8 | (uint32_t)r);
+    } else if (mode == 2) {
+        for (int k = 0; k < 4; k++) {
+            fe_text(F7, x, y + k * 9, zn[k], 0xFFFFFFFF, 0);
+            fe_rect(x + 8, y + k * 9 + 2, 40, 5, 0x80000000);
+            fe_rect(x + 8, y + k * 9 + 2, (int)(40 * h->dmg[k]), 5, 0xFF2020FF);
+        }
+    } else if (mode == 3) {
+        for (int k = 0; k < 4; k++) {
+            snprintf(s, sizeof(s), "%s %d%%", zn[k], (int)(h->dmg[k] * 100 + 0.5f));
+            fe_text(F7, x, y + k * 9, s, 0xFFFFFFFF, 0);
+        }
+    }
+}
+
 void hud_draw(const HudInfo *h) {
     if (!s_ready) hud_setup(NULL, 0, 0);
     fe_begin2d();
+    s_alpha = g_disp[DISP_TRANSLUCENT] == 0 ? 0xC0000000u : 0xFF000000u;
     float cx, cy, d;
-    char s[32];
-    /* tachometer: units of 10 rpm */
-    gauge(&s_tach, h->rpm / 10.0f, &cx, &cy, &d);
-    if (h->gear < 0) snprintf(s, sizeof(s), "R");
-    else if (h->gear == 0) snprintf(s, sizeof(s), "N");
-    else snprintf(s, sizeof(s), "%d", h->gear);
-    fe_text(F10, (int)cx, (int)(cy + d * 0.22f), s, 0xFF00BBFF, 1);
-    /* speedometer */
+    char s[48];
+    uint32_t tc = text_col();
     float sp = s_mph ? h->speed_kmh / 1.609344f : h->speed_kmh;
-    gauge(&s_speed, sp, &cx, &cy, &d);
-    snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
-    fe_text(F8, (int)cx, (int)(cy + d * 0.24f), s, 0xFFFFFFFF, 1);
-    draw_map(h);
-    /* position, top left; race time at layout item 2 */
+    const char *gear = h->gear < 0 ? "R" : h->gear == 0 ? "N" : NULL;
+    char gbuf[12];
+    if (!gear) { snprintf(gbuf, sizeof(gbuf), "%d", h->gear); gear = gbuf; }
+    /* tachometer (units of 10 rpm) and speedometer: analog dials or digital readouts at the dial positions */
+    if (g_disp[DISP_TACH] == 2) {
+        gauge(&s_tach, h->rpm / 10.0f, &cx, &cy, &d);
+        if (g_disp[DISP_GEAR]) fe_text(F10, (int)cx, (int)(cy + d * 0.22f), gear, tc, 1);
+    } else {
+        int x = (int)(s_tach.fx * SCR_W) + 36, y = (int)(s_tach.fy * SCR_H) + 30;
+        if (g_disp[DISP_TACH] == 1) { snprintf(s, sizeof(s), "%d rpm", (int)h->rpm); fe_text(F8, x, y, s, tc, 1); }
+        if (g_disp[DISP_GEAR]) fe_text(F14, x, y + 12, gear, tc, 1);
+    }
+    if (g_disp[DISP_SPEEDO] == 2) {
+        gauge(&s_speed, sp, &cx, &cy, &d);
+        snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
+        fe_text(F8, (int)cx, (int)(cy + d * 0.24f), s, 0xFFFFFFFF, 1);
+    } else if (g_disp[DISP_SPEEDO] == 1) {
+        int x = (int)(s_speed.fx * SCR_W) + 36, y = (int)(s_speed.fy * SCR_H) + 30;
+        snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
+        fe_text(F14, x, y, s, tc, 1);
+        fe_text(F7, x, y + 18, s_mph ? "mph" : "km/h", tc, 1);
+    }
+    if (g_disp[DISP_MAP]) draw_map(h);
+    draw_damage(h, (int)(s_lay[8][0] * SCR_W) + 76, SCR_H - 40);
+    /* position and opponent list, top left */
+    int y = 4;
     if (h->ncars > 1) {
         snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
-        fe_text(F14, 6, 4, s, 0xFFFFFFFF, 0);
+        fe_text(F14, 6, y, s, 0xFFFFFFFF, 0);
+        y += 20;
+        if (g_disp[DISP_OPPLIST] && h->names)
+            for (int p = 0; p < h->nrace && p < 8; p++) {
+                int i = h->order[p];
+                snprintf(s, sizeof(s), "%d %s", p + 1, h->names[i] ? h->names[i] : "");
+                fe_text(F7, 6, y, s, i == 0 ? tc : 0xFFFFFFFF, 0);
+                y += 9;
+            }
     }
-    fmt_time(s, sizeof(s), h->race_time);
-    fe_text(F8, (int)(s_lay[2][0] * SCR_W), (int)(s_lay[2][1] * SCR_H), s, 0xFFFFFFFF, 0);
+    /* race time at layout item 2, split reference (record / best / last lap) and record time below it */
+    int tx = (int)(s_lay[2][0] * SCR_W), ty = (int)(s_lay[2][1] * SCR_H);
+    char t[24];
+    fmt_time(t, sizeof(t), h->race_time);
+    fe_text(F8, tx, ty, t, 0xFFFFFFFF, 0);
+    ty += 11;
+    float ref = g_disp[DISP_SPLITS] == 1 ? h->record : g_disp[DISP_SPLITS] == 2 ? h->best : g_disp[DISP_SPLITS] == 3 ? h->last : 0;
+    if (ref > 0) { fmt_time(t, sizeof(t), ref); fe_text(F7, tx, ty, t, tc, 0); ty += 9; }
+    if (g_disp[DISP_RECORD] && h->record > 0) {
+        fmt_time(t, sizeof(t), h->record);
+        snprintf(s, sizeof(s), "R %s", t);
+        fe_text(F7, tx, ty, s, 0xFFC0C0C0, 0);
+    }
+    /* finishing place: the original congrats digit in its ring */
+    if (h->place_done >= 1 && h->place_done <= 8 && s_place[h->place_done].px) {
+        float S = SCR_H / 480.0f * 1.3f;
+        const FeImg *im = &s_place[h->place_done];
+        int rw = (int)(s_pring.w * S), w = (int)(im->w * S), hh = (int)(im->h * S);
+        int px = SCR_W / 2, py = SCR_H / 2 - 50;
+        fe_img_draw(&s_pring, px - rw / 2, py - rw / 2, rw, rw, 0xFFFFFFFF);
+        fe_img_draw(im, px - w / 2, py - hh / 2, w, hh, 0xFF00BBFF);
+    }
     fe_end2d();
 }
 

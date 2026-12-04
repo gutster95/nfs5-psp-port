@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "fe.h"
+#include "game.h"
 #include "fe_game.h"
 
 FeRace g_race;
@@ -144,7 +145,25 @@ static const char *acc_param(const char *acc) {
 }
 
 /* ------------------------------------------------------------------ accessors */
+/* ---- in-race display options: the original Display.* accessors and their string lists (Porsche.exe 0x5b6c48..
+   0x5b6d18); defaults from savedata/XXhud2XX.hud */
+int g_disp[DISP_N] = {2, 0, 2, 1, 1, 0, 1, 1, 0, 0, 0, 1, 1, 1};
+static const struct { const char *acc; int sid[5], n; } s_dispopt[DISP_N] = {
+    {"Display.Speedometer", {1500, 1801, 1802}, 3}, {"Display.SpeedUnits", {1803, 1804}, 2},
+    {"Display.Tach", {1500, 1801, 1802}, 3}, {"Display.Damage", {1500, 1805, 1806, 1807}, 4},
+    {"Display.Map", {1500, 1808, 1809, 1830}, 4}, {"Display.MapScale", {1810, 1811, 1812, 1813, 1814}, 5},
+    {"Display.OppList", {1500, 1832, 1833}, 3}, {"Display.SplitTimes", {1500, 1816, 1817, 1819}, 4},
+    {"Display.DispCols", {1821, 1822, 1823}, 3}, {"Display.Translucency", {1501, 1500}, 2},
+    {"Display.RearView", {1500, 1501}, 2}, {"Display.RecordTime", {1500, 1501}, 2},
+    {"Display.Gear", {1500, 1501}, 2}, {"Display.ScreenLayout", {1824, 1825, 1826, 1827}, 4},
+};
+static int disp_find(const char *acc) {
+    for (int i = 0; i < DISP_N; i++) if (acc_is(acc, s_dispopt[i].acc)) return i;
+    return -1;
+}
+
 int fg_text(const char *acc, char *o, int n) {
+    { int k = disp_find(acc); if (k >= 0) { snprintf(o, n, "%s", fe_str(s_dispopt[k].sid[g_disp[k]])); return 1; } }
     const char *prm = acc_param(acc);
     if (career_text(acc, o, n)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
@@ -211,6 +230,7 @@ int fg_text(const char *acc, char *o, int n) {
 }
 
 int fg_step(const char *acc, int d) {
+    { int k = disp_find(acc); if (k >= 0) { g_disp[k] = (g_disp[k] + d + s_dispopt[k].n) % s_dispopt[k].n; return 1; } }
     if (career_step(acc, d)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
         int i = find_idx(s_qtrk, s_nqtrk, g_race.track);

@@ -172,6 +172,11 @@ void music_mix(int32_t *acc, int n, int out_rate);   /* audio thread */
 void music_stats(MusicStats *st, int reset);
 
 /* ---- HUD (hud.c): GE commands added to the frame's main list ---- */
+/* in-race display options (the original's Display.* accessors, config keys 0x5b..0x69; defaults from
+   savedata/XXhud2XX.hud): values index the option's string list (fe_game.c) */
+enum { DISP_SPEEDO, DISP_UNITS, DISP_TACH, DISP_DAMAGE, DISP_MAP, DISP_MAPSCALE, DISP_OPPLIST, DISP_SPLITS,
+       DISP_COLS, DISP_TRANSLUCENT, DISP_REARVIEW, DISP_RECORD, DISP_GEAR, DISP_LAYOUT, DISP_N };
+extern int g_disp[DISP_N];
 typedef struct {
     float speed_kmh, rpm01, redline_rpm, rpm;
     int gear, position, ncars, lap;
@@ -180,6 +185,12 @@ typedef struct {
     const float *path_xyz;               /* npath points, stride path_stride floats */
     int npath, path_stride, nmap;
     float map_x[MAX_CARS], map_z[MAX_CARS], yaw;
+    /* opponent list: racers by position, their names; record lap, player's damage zones (front, rear, left,
+       right 0..1), the player's finishing place (0 = racing) */
+    int nrace, order[MAX_CARS];
+    const char *const *names;
+    float record, best, last, dmg[4];
+    int place_done;
 } HudInfo;
 void hud_setup(const uint8_t *car_record, int mph, int night);   /* nfs5.car record (NULL: default gauges) */
 void hud_draw(const HudInfo *h);
