@@ -18,6 +18,7 @@
 OWorld g_oworld;
 OaTrack g_oai;
 static float g_drivers[64][9];   /* nfs5.per: level, skill values and ranges */
+static uint16_t g_driver_sid[64];  /* nfs5.per +4: driver name (festrings id) */
 static int g_ndrivers;
 float g_phys_alpha = 1.0f;
 int g_upshifts, g_downshifts, g_hunts;
@@ -43,6 +44,9 @@ int physics_load_ai(const char *ai_path, const char *per_path) {
         while (g_ndrivers < 64 && fread(r, 1, sizeof(r), f) == sizeof(r)) {
             int16_t level;
             memcpy(&level, r + 8, 2);
+            uint16_t sid;
+            memcpy(&sid, r + 4, 2);
+            g_driver_sid[g_ndrivers] = sid;
             float *d = g_drivers[g_ndrivers++];
             d[0] = level;
             static const int off[8] = {0x0c, 0x14, 0x1c, 0x24, 0x10, 0x18, 0x20, 0x28};
@@ -67,6 +71,7 @@ void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty) {
         }
         int pick = (int)(orig_rand() % (uint32_t)np);
         memcpy(sk, &g_drivers[pool[pick]][1], 8 * sizeof(float));
+        v[i].name_sid = g_driver_sid[pool[pick]];
         pool[pick] = pool[--np];
     }
 }
@@ -390,7 +395,7 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         } else if (g->loop && prev >= np - 3 && c->path_idx >= np - 2 && c->path_frac >= 1.0f) {
             c->path_idx = 0;
             c->laps++;
-        } else if (!g->loop && c->path_idx >= np - 4) {
+        } else if (!g->loop && c->path_idx >= np - 4 && !c->finished) {
             c->laps++;
             float lat = c->lat;
             vehicle_place(c, t, g, 4, lat > 4 ? 4 : lat < -4 ? -4 : lat);

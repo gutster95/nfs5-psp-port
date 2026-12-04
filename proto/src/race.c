@@ -1,0 +1,203 @@
+/* Race session (see race.h). Laps count on the original node graph (OaCar.progress = laps + lap fraction, as the
+ * original ranks the cars); a car that finishes gets the original's finished state (field_b50 = 2: the AI brakes
+ * to a stop). Point-to-point tracks finish at the end of the centre line (Vehicle.laps). */
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <pspctrl.h>
+#include "race.h"
+#include "fe.h"
+#include "fe_game.h"
+
+#define F10 0
+#define F11 1
+#define F14 2
+#define F24 3
+#define F7 4
+#define F8 5
+#define RED 0xFF0000BCu      /* GOTOBUTTON maincolor 0xFFBC0000 (GE byte order) */
+#define HOVER 0xFF00BBFFu    /* hovercolor 0xffffBB00 */
+#define COUNTDOWN 3.0f
+
+static const char *hs(int id) { return fe_str(HUD_STR + id); }
+
+void race_begin(Race *r, int ncars, int nlaps, int loop) {
+    memset(r, 0, sizeof(*r));
+    r->ncars = ncars;
+    r->nlaps = loop ? (nlaps < 1 ? 1 : nlaps) : 1;
+    r->loop = loop;
+}
+
+int race_frozen(const Race *r) { return r->state == RS_COUNTDOWN || r->ui == RUI_PAUSE || r->ui == RUI_CONFIRM; }
+
+static float progress(const Vehicle *v) { return g_oai.nnodes ? v->oa.progress : v->progress; }
+
+/* completed laps: line crossings since the green light; a grid behind the line (lap fraction > 0.5) crosses it
+   once at the start */
+static int laps_done(const Race *r, const Vehicle *v, int i) {
+    if (!r->loop) return v->laps > 0 ? 1 : 0;
+    float p0 = r->p0[i];
+    int c = (int)floorf(progress(v)) - (int)floorf(p0);
+    if (p0 - floorf(p0) > 0.5f) c--;
+    return c < 0 ? 0 : c;
+}
+
+void race_update(Race *r, Vehicle *v, float dt) {
+    if (r->ui == RUI_PAUSE || r->ui == RUI_CONFIRM) return;
+    r->t += dt;
+    if (r->state == RS_COUNTDOWN) {
+        if (r->t >= COUNTDOWN) {
+            r->state = RS_RACE;
+            r->t = 0;
+            for (int i = 0; i < r->ncars; i++) {
+                r->p0[i] = progress(&v[i]);
+                v[i].laps = 0;
+            }
+        }
+        return;
+    }
+    r->clock += dt;
+    for (int i = 0; i < r->ncars; i++) {
+        if (r->finish[i] > 0) continue;
+        int l = laps_done(r, &v[i], i);
+        if (l > r->lap[i]) {
+            float lt = r->clock - r->lap_t0[i];
+            r->last[i] = lt;
+            if (r->best[i] <= 0 || lt < r->best[i]) r->best[i] = lt;
+            r->lap_t0[i] = r->clock;
+            r->lap[i] = l;
+            if (l >= r->nlaps) {
+                r->finish[i] = r->clock;
+                r->fin_order[r->nfin++] = i;
+                v[i].oc.field_b50 = 2;      /* finished: brakes to a stop */
+                v[i].finished = 1;
+                if (i == 0) { r->state = RS_DONE; r->t = 0; }
+            }
+        }
+    }
+    if (r->state == RS_DONE && r->ui == RUI_NONE && r->t > 2.5f) { r->ui = RUI_SUMMARY; r->sel = 0; }
+}
+
+int race_position_of(const Race *r, const Vehicle *v, int i) {
+    for (int k = 0; k < r->nfin; k++) if (r->fin_order[k] == i) return k + 1;
+    int pos = r->nfin + 1;
+    for (int j = 0; j < r->ncars; j++)
+        if (j != i && r->finish[j] <= 0 && progress(&v[j]) > progress(&v[i])) pos++;
+    return pos;
+}
+
+int race_input(Race *r, unsigned pressed) {
+    int n = r->ui == RUI_PAUSE ? 3 : r->ui == RUI_CONFIRM || r->ui == RUI_SUMMARY ? 2 : 0;
+    if (r->ui == RUI_NONE) {
+        if (pressed & PSP_CTRL_START) { r->ui = RUI_PAUSE; r->sel = 0; }
+        return RACT_NONE;
+    }
+    if (pressed & PSP_CTRL_UP) r->sel = (r->sel + n - 1) % n;
+    if (pressed & PSP_CTRL_DOWN) r->sel = (r->sel + 1) % n;
+    if (r->ui == RUI_SUMMARY && (pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT))) r->sel ^= 1;
+    int ok = pressed & PSP_CTRL_CROSS, back = pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START);
+    switch (r->ui) {
+    case RUI_PAUSE:
+        if (back || (ok && r->sel == 0)) { r->ui = RUI_NONE; return RACT_RESUME; }
+        if (ok && r->sel == 1) return RACT_RESTART;
+        if (ok && r->sel == 2) { r->ui = RUI_CONFIRM; r->sel = 1; }
+        break;
+    case RUI_CONFIRM:
+        if (ok && r->sel == 0) return RACT_QUIT;
+        if (back || ok) { r->ui = RUI_PAUSE; r->sel = 2; }
+        break;
+    case RUI_SUMMARY:
+        if (ok) return r->sel == 0 ? RACT_QUIT : RACT_RESTART;
+        break;
+    }
+    return RACT_NONE;
+}
+
+static void fmt_time(char *o, int n, float t) {
+    if (t <= 0) { snprintf(o, n, "--:--.--"); return; }
+    int c = (int)(t * 100.0f + 0.5f);
+    snprintf(o, n, "%d:%02d.%02d", c / 6000, (c / 100) % 60, c % 100);
+}
+
+static void button(int x, int y, int w, const char *s, int focus) {
+    fe_rect(x, y, w, 12, focus ? HOVER : RED);
+    fe_text(F7, x + w / 2, y + 1, s, focus ? 0xFF000000 : 0xFFFFFFFF, 1);
+}
+
+static void menu_box(const char *title, const int *items, int n, int sel, const char *question) {
+    int h = 34 + n * 16 + (question ? 16 : 0), y = (SCR_H - h) / 2;
+    fe_rect(140, y, 200, h, 0xD0000000);
+    fe_rect(140, y, 200, 1, HOVER);
+    fe_rect(140, y + h - 1, 200, 1, HOVER);
+    fe_text(F11, 150, y + 6, title, 0xFFFFFFFF, 0);
+    y += 26;
+    if (question) { fe_text(F7, 240, y, question, 0xFFFFFFFF, 1); y += 16; }
+    for (int i = 0; i < n; i++) button(180, y + i * 16, 120, hs(items[i]), i == sel);
+}
+
+static void summary(const Race *r, const Vehicle *v) {
+    fe_rect(0, 0, SCR_W, SCR_H, 0xB0000000);
+    fe_text(F14, 8, 6, hs(18130), 0xFFFFFFFF, 0);              /* Race Summary */
+    fe_text(F8, SCR_W - 8, 10, hs(18129), 0xFF00BBFF, 2);      /* Single Race */
+    static const int col[] = {14, 52, 150, 340, 410};
+    int y = 34;
+    fe_text(F7, col[1], y, hs(18111), 0xFF00BBFF, 0);
+    fe_text(F7, col[2], y, hs(18112), 0xFF00BBFF, 0);
+    fe_text(F7, col[3], y, hs(18113), 0xFF00BBFF, 0);
+    fe_text(F7, col[4], y, hs(18114), 0xFF00BBFF, 0);
+    fe_rect(10, y + 11, SCR_W - 20, 1, 0x80FFFFFF);
+    y += 16;
+    int order[MAX_CARS];
+    for (int i = 0; i < r->ncars; i++) order[race_position_of(r, v, i) - 1] = i;
+    for (int p = 0; p < r->ncars; p++) {
+        int i = order[p];
+        uint32_t c = i == 0 ? 0xFF00BBFF : 0xFFFFFFFF;
+        char t[24], b[24];
+        fe_text(F8, col[0], y, hs(18116 + (p < 8 ? p : 7)), c, 0);
+        fe_text(F8, col[1], y, r->name[i] ? r->name[i] : "", c, 0);
+        fe_text(F7, col[2], y + 1, r->car[i] ? r->car[i] : "", c, 0);
+        fmt_time(b, sizeof(b), r->best[i]);
+        fe_text(F8, col[3], y, b, c, 0);
+        if (r->finish[i] > 0) fmt_time(t, sizeof(t), r->finish[i]);
+        else snprintf(t, sizeof(t), "%s", hs(18191));         /* DNF (still driving) */
+        fe_text(F8, col[4], y, t, c, 0);
+        y += 18;
+    }
+    button(SCR_W / 2 - 130, SCR_H - 24, 120, hs(18108), r->sel == 0);   /* continue */
+    button(SCR_W / 2 + 10, SCR_H - 24, 120, hs(18109), r->sel == 1);    /* race again */
+}
+
+void race_draw(const Race *r, const Vehicle *v) {
+    fe_begin2d();
+    if (r->state == RS_COUNTDOWN) {
+        char s[4];
+        snprintf(s, sizeof(s), "%d", (int)(COUNTDOWN - r->t) + 1);
+        fe_text(F24, SCR_W / 2, SCR_H / 2 - 40, s, 0xFF00BBFF, 1);
+    }
+    /* lap: current / total, last and best lap, top right */
+    if (r->ui != RUI_SUMMARY) {
+        char s[48], t[24];
+        int l = r->lap[0] + 1 > r->nlaps ? r->nlaps : r->lap[0] + 1;
+        if (r->loop) {
+            snprintf(s, sizeof(s), "%s %d/%d", hs(19), l, r->nlaps);
+            fe_text(F10, SCR_W - 8, 6, s, 0xFFFFFFFF, 2);
+            if (r->last[0] > 0) {
+                fmt_time(t, sizeof(t), r->last[0]);
+                snprintf(s, sizeof(s), "%s %s", hs(24), t);
+                fe_text(F7, SCR_W - 8, 22, s, 0xFFFFFFFF, 2);
+                fmt_time(t, sizeof(t), r->best[0]);
+                snprintf(s, sizeof(s), "%s %s", hs(23), t);
+                fe_text(F7, SCR_W - 8, 32, s, 0xFF00BBFF, 2);
+            }
+        }
+        if (r->state == RS_DONE) {
+            snprintf(s, sizeof(s), "%s", hs(18116 + race_position_of(r, v, 0) - 1));
+            fe_text(F24, SCR_W / 2, SCR_H / 2 - 50, s, 0xFF00BBFF, 1);
+        }
+    }
+    static const int pause_items[] = {18108, 18148, 18110}, yesno[] = {18141, 18142};
+    if (r->ui == RUI_PAUSE) menu_box(hs(18128), pause_items, 3, r->sel, NULL);
+    else if (r->ui == RUI_CONFIRM) menu_box(hs(18174), yesno, 2, r->sel, hs(18171));
+    else if (r->ui == RUI_SUMMARY) summary(r, v);
+    fe_end2d();
+}

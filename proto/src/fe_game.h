@@ -63,4 +63,5 @@ void career_draw_ctl(const FeCtl *c, int focused);
 int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */
+void record_submit(int trk, int direction, int t64);
 #endif

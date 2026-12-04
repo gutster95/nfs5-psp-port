@@ -414,14 +414,28 @@ static void draw_ctl(const FeCtl *c, int focused) {
     }
 }
 
-void fe_draw(void) {
-    s_frame++;
+void fe_begin2d(void) {
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_FOG);
     sceGuDisable(GU_ALPHA_TEST);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuShadeModel(GU_FLAT);
+}
+void fe_end2d(void) {
+    sceGuShadeModel(GU_SMOOTH);
+    sceGuDisable(GU_BLEND);
+    sceGuEnable(GU_DEPTH_TEST);
+    sceGuEnable(GU_FOG);
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuEnable(GU_TEXTURE_2D);
+    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+}
+
+void fe_draw(void) {
+    s_frame++;
+    fe_begin2d();
     draw_img(&s_cur.bg, 0, 0);
     for (int i = 0; i < s_cur.n; i++) {
         const FeCtl *c = &s_cur.c[i];
@@ -442,19 +456,12 @@ void fe_draw(void) {
         fe_wrap(F8, 70, 88, 340, 80, s_msg, 0xFFFFFFFF);
         fe_text(F7, 240, 178, "X", 0xFF00BBFF, 1);
     }
-    sceGuShadeModel(GU_SMOOTH);
-    sceGuDisable(GU_BLEND);
-    sceGuEnable(GU_DEPTH_TEST);
-    sceGuEnable(GU_FOG);
-    sceGuEnable(GU_ALPHA_TEST);
-    sceGuEnable(GU_TEXTURE_2D);
-    sceGuTexFilter(GU_LINEAR, GU_LINEAR);
-    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    fe_end2d();
 }
 
 /* ------------------------------------------------------------------ input */
-static void move_focus(int dx, int dy) {
-    if (s_cur.focus < 0) return;
+static int move_focus(int dx, int dy) {
+    if (s_cur.focus < 0) return 0;
     const FeCtl *a = &s_cur.c[s_cur.focus];
     int ax = a->x + a->w / 2, ay = a->y + a->h / 2;
     int best = -1, bs = 1 << 30;
@@ -470,6 +477,16 @@ static void move_focus(int dx, int dy) {
         if (sc < bs) { bs = sc; best = i; }
     }
     if (best >= 0) s_cur.focus = best;
+    return best >= 0;
+}
+
+/* up/down at the end of a column: the next/previous focusable control in layout order (the other column) */
+static void cycle_focus(int d) {
+    if (s_cur.focus < 0) return;
+    for (int k = 1; k < s_cur.n; k++) {
+        int i = ((s_cur.focus + d * k) % s_cur.n + s_cur.n) % s_cur.n;
+        if (focusable(&s_cur.c[i])) { s_cur.focus = i; return; }
+    }
 }
 
 int fe_update(unsigned buttons, unsigned pressed) {
@@ -493,7 +510,10 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER ||
                     c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
-    if (ud) move_focus(0, ud);
+    if (ud && !move_focus(0, ud)) cycle_focus(ud);
+    /* L/R triggers: focus to the left/right column (left/right change values) */
+    if (pressed & PSP_CTRL_LTRIGGER) move_focus(-1, 0);
+    if (pressed & PSP_CTRL_RTRIGGER) move_focus(1, 0);
     if (c && (pressed & PSP_CTRL_CROSS)) {
         if (c->type == CT_CHECK || c->type == CT_SETBTN) { fg_step(c->acc, c->ex[3] ? c->ex[3] : 1); return FE_NONE; }
         char dest[24];

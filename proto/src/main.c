@@ -35,6 +35,7 @@
 #include "game.h"
 #include "fe.h"
 #include "fe_game.h"
+#include "race.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -208,6 +209,7 @@ typedef struct {
     int cat[MAX_CARS];        /* front end: nfs5.car index per racer (-1: g_cars model of `car`) */
     uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
     int laps, direction;
+    int damage;               /* Game.Damage: zone damage on handling + visible dents (default 1) */
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -230,6 +232,7 @@ static int load_car_sound(const char *car) {
     return audio_bank_load(p, bank);
 }
 static Vehicle g_veh[MAX_CARS];
+static Race g_rs;              /* race session of a front-end race */
 static AiDriver g_ai[MAX_CARS];
 static CarDamage g_dmg[MAX_CARS];
 #define DMG_VERTS_PER_FRAME 2500   /* deformed vertices rebuilt per frame (a car has ~9k in LOD 0/1) */
@@ -369,10 +372,24 @@ static int load_race(const Setup *su, char *err, int errn) {
     e = road_build(&g_road, &g_track);
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
     vehicles_ai_setup(g_veh, g_nrc, su->difficulty);
+    g_odamage = su->damage;
     place_grid(-1, g_nrc);
     place_traffic();
     g_view = su->view;
     return 0;
+}
+
+/* the race again from the grid: cars, damage and race state reset */
+static void race_restart(const Setup *su) {
+    for (int i = 0; i < g_nrc + g_ntr; i++) {
+        damage_free(&g_dmg[i]);
+        g_veh[i].finished = 0;
+        g_veh[i].oc.field_b50 = 0;
+        memset(g_veh[i].hit, 0, sizeof(g_veh[i].hit));
+    }
+    place_grid(-1, g_nrc);
+    place_traffic();
+    race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
 }
 
 typedef struct {
@@ -400,6 +417,8 @@ typedef struct {
     int traffic;        /* traffic cars (default 0) */
     int music;          /* play music during the race (default 1) */
     int difficulty;
+    char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
+    int felaps;
     char keys[256];     /* mode fe: key script (U D L R X O S=start, P screenshot, W wait) */
 } AutoCfg;
 
@@ -424,6 +443,8 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
         else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
+        else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
+        else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "keys ", 5)) strncpy(a->keys, line + 5, sizeof(a->keys) - 1);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
@@ -497,7 +518,16 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
 }
 
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
+static FILE *g_felog;          /* front-end autotest log (results.txt) */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
+/* names in the race summary: the player, the AI drivers (nfs5.per), the catalogue car names */
+static void race_names(const Setup *su) {
+    for (int i = 0; i < g_nrc; i++) {
+        g_rs.name[i] = i == 0 ? "Player" : g_veh[i].name_sid ? fe_str(g_veh[i].name_sid) : "AI";
+        g_rs.car[i] = su->cat[0] >= 0 && su->cat[i] >= 0 ? fg_car_name(su->cat[i]) : g_cars[su->car];
+    }
+}
+
 static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     static SceneIn in_buf[2];
     SceneStats st[2];
@@ -523,6 +553,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     float ge_ms = 0;
     int frozen = 0;   /* screenshots: no simulation, cars stay where they were placed */
     if (!script) g_autopilot = 0;
+    int session = !script;   /* a race with countdown, laps, finish and menus */
+    if (session) { race_begin(&g_rs, g_nrc, su->laps, g_road.loop); race_names(su); }
     if (!at->mode || at->music) music_play("game");
     else music_play("");
     MusicStats ms_dummy;
@@ -535,10 +567,29 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         old = pad.Buttons;
         if (g_fe_auto_frames > 0) {   /* front-end autotest: drive by autopilot, then a screenshot */
             g_autopilot = 1;
+            if (g_felog && g_fe_auto_frames % 300 == 0) {
+                fprintf(g_felog, "race frames_left=%d state=%d ui=%d clock=%.1f lap=%d/%d pos=%d fin=%d best=%.2f%c", g_fe_auto_frames,
+                        g_rs.state, g_rs.ui, g_rs.clock, g_rs.lap[0], g_rs.nlaps, race_position_of(&g_rs, g_veh, 0), g_rs.nfin,
+                        g_rs.best[0], 10);
+                fflush(g_felog);
+            }
+            if (g_fe_auto_frames % 900 == 0 && prev_fb >= 0) {
+                char nm[32]; snprintf(nm, sizeof(nm), "shot_fe_race%03d.bmp", g_fe_auto_frames / 900); save_bmp(nm, prev_fb);
+            }
+            if (g_rs.ui == RUI_SUMMARY && g_rs.t > 6.0f) { save_bmp("shot_fe_summary.bmp", prev_fb); break; }
             if (--g_fe_auto_frames == 0) { save_bmp("shot_fe_race.bmp", prev_fb); break; }
         }
+        int ract = session ? race_input(&g_rs, pressed) : RACT_NONE;
+        if (ract == RACT_QUIT) break;
+        if (ract == RACT_RESTART) {
+            race_restart(su);
+            race_names(su);
+            g_autopilot = 0;
+            continue;
+        }
+        if (session && g_rs.ui != RUI_NONE) pressed = 0;   /* menus take the buttons */
         if (!script) {
-            if (pressed & PSP_CTRL_START) break;
+            if (!session && (pressed & PSP_CTRL_START)) break;
             if (pressed & PSP_CTRL_LEFT) g_autopilot ^= 1;
             if (pressed & PSP_CTRL_UP) g_view = (g_view + 1) % 4;
             if (pressed & PSP_CTRL_DOWN) g_view = (g_view + 3) % 4;
@@ -589,7 +640,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         float dmg_ms = 0;
         float impact[MAX_CARS] = {0};   /* strongest hit of this frame per car (m/s) -> crash sound */
         uint64_t t_sim0 = now_us();
-        if (!frozen) {
+        int hold = session && race_frozen(&g_rs);   /* countdown, pause */
+        if (session && g_rs.state == RS_DONE) g_autopilot = 1;   /* finished: the AI brings the car to a stop */
+        if (!frozen && !hold) {
             g_veh[0].manual = su->manual && !g_autopilot;
             g_air_car = &g_veh[0];
             for (int i = 0; i < nsim; i++) {
@@ -617,11 +670,19 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 for (int z = 0; z < 4; z++) if (g_veh[i].hit[z] > impact[i]) impact[i] = g_veh[i].hit[z];
                 if (g_veh[i].impact > impact[i]) impact[i] = g_veh[i].impact;
                 g_veh[i].impact = 0;
-                damage_hit(&g_dmg[i], g_veh[i].hit);
+                if (su->damage) damage_hit(&g_dmg[i], g_veh[i].hit);
+                else memset(g_veh[i].hit, 0, sizeof(g_veh[i].hit));
                 budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
             }
             dmg_ms = (now_us() - t_d0) * 1e-3f;
             race_time += dt;
+        }
+        if (session) {
+            race_update(&g_rs, g_veh, dt);
+            if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0) {
+                g_rs.recorded = 1;
+                record_submit(g_race.track, su->direction, (int)(g_rs.finish[0] * 64.0f));
+            }
         }
 
         /* ---- camera ---- */
@@ -840,12 +901,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.rpm01 = pv->rpm / pv->p->redline;
             hi.gear = pv->gear;
             int nrace = nsim < g_nrc ? nsim : g_nrc;
-            hi.position = race_position(0, nrace);
+            hi.position = session ? race_position_of(&g_rs, g_veh, 0) : race_position(0, nrace);
             hi.ncars = nrace;
-            hi.lap = pv->laps + 1;
-            hi.race_time = race_time;
-            hud_draw(&hi);
+            hi.lap = session ? (g_rs.lap[0] < g_rs.nlaps ? g_rs.lap[0] + 1 : g_rs.nlaps) : pv->laps + 1;
+            hi.race_time = session ? (g_rs.finish[0] > 0 ? g_rs.finish[0] : g_rs.clock) : race_time;
+            if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
         }
+        if (session) race_draw(&g_rs, g_veh);
         sceGuFinish();
         t_submit = now_us();
 
@@ -898,6 +960,7 @@ static void fe_race_setup(Setup *su) {
     su->difficulty = g_race.difficulty;
     su->laps = g_race.laps;
     su->direction = g_race.direction;
+    su->damage = g_race.damage;
     su->view = 1;
     su->me = 1;
     su->cat[0] = g_race.car;
@@ -1007,6 +1070,8 @@ int main(int argc, char **argv) {
     }
 
     Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4, 0, 1};
+    su.damage = 1;
+    su.laps = 3;
     su.cat[0] = -1;
     AutoCfg at;
     read_autotest(&at);
@@ -1064,6 +1129,9 @@ int main(int argc, char **argv) {
     fe_reset("GameSetup");
     music_play("menu");
     const char *keys = at.mode == 3 ? at.keys : NULL;
+    if (keys && at.fetrack[0])
+        for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
+    if (keys && at.felaps) g_race.laps = at.felaps;
     int kpos = 0, kwait = 30, nshot = 0;
     unsigned int old = PSP_CTRL_CROSS;
     int fb = 0;
@@ -1077,7 +1145,7 @@ int main(int argc, char **argv) {
             else {
                 static const struct { char k; unsigned b; } km[] = {{'U', PSP_CTRL_UP}, {'D', PSP_CTRL_DOWN},
                     {'L', PSP_CTRL_LEFT}, {'R', PSP_CTRL_RIGHT}, {'X', PSP_CTRL_CROSS}, {'O', PSP_CTRL_CIRCLE},
-                    {'S', PSP_CTRL_START}, {'T', PSP_CTRL_TRIANGLE}};
+                    {'S', PSP_CTRL_START}, {'T', PSP_CTRL_TRIANGLE}, {'[', PSP_CTRL_LTRIGGER}, {']', PSP_CTRL_RTRIGGER}};
                 char k = keys[kpos++];
                 for (unsigned i = 0; i < sizeof(km) / sizeof(km[0]); i++) if (km[i].k == k) pad.Buttons = km[i].b;
                 if (k == 'P') { char nm[32]; snprintf(nm, sizeof(nm), "shot_fe%02d.bmp", nshot++); save_bmp(nm, fb); }
@@ -1091,6 +1159,7 @@ int main(int argc, char **argv) {
         if (act == FE_QUIT) break;
         if (act == FE_RACE) {
             fe_race_setup(&su);
+            if (keys) su.me = at.me;   /* PPSSPP has no Media Engine */
             if (fres) { fprintf(fres, "setup track=%d car=%d opp=%d cat0=%d cat1=%d\n", su.track, su.car, su.opponents, su.cat[0], su.cat[1]); fflush(fres); }
             fe_loading_screen(fb ^= 1);
             int lr = load_race(&su, msg, sizeof(msg));
@@ -1102,7 +1171,8 @@ int main(int argc, char **argv) {
                 }
                 AutoCfg free_run;
                 memset(&free_run, 0, sizeof(free_run));
-                if (keys) { g_fe_auto_frames = 240; free_run.music = 1; }
+                g_felog = fres;
+                if (keys) { g_fe_auto_frames = at.seconds * 60; free_run.music = 1; }
                 run_race(&su, &free_run, NULL);
                 if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }

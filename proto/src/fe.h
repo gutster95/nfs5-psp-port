@@ -1,5 +1,5 @@
-/* Front end: the original game's layouts (FEData/Layouts, compiled by tools/fe_data.py into data/fe/lay/*.lyt +
- * *.bg), strings, Univers fonts and art, drawn by the GE. fe.c is the engine (screens, controls, navigation);
+/* Front end: the original game's layouts (FEData/Layouts, compiled by tools/fe_data.py into data/fe/lay/<name>.lyt +
+ * <name>.bg), strings, Univers fonts and art, drawn by the GE. fe.c is the engine (screens, controls, navigation);
  * fe_game.c binds the layouts' accessors and callbacks to the game. */
 #ifndef FE_H
 #define FE_H
@@ -37,7 +37,9 @@ const char *fe_str(int id);                    /* festrings text ("" if missing)
 void fe_message(const char *text);             /* a popup message, closed with X */
 const char *fe_music(void);                    /* music file pattern of the current screen ("menu*") */
 
-/* 2D drawing helpers (also used by fe_game.c) */
+/* 2D drawing helpers (also used by fe_game.c, race.c); fe_begin2d/fe_end2d wrap 2D drawing inside a 3D frame */
+void fe_begin2d(void);
+void fe_end2d(void);
 void fe_rect(int x, int y, int w, int h, uint32_t abgr);
 int fe_text(int font, int x, int y, const char *s, uint32_t abgr, int align);   /* returns width */
 int fe_text_width(int font, const char *s);

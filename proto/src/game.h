@@ -87,6 +87,8 @@ typedef struct {
     OCar oc;                             /* the original vehicle state */
     OaCar oa;                            /* the original AI fields (node locator, planner state) */
     int placed;
+    int finished;                        /* crossed the finish line (no restart at the end of a point-to-point) */
+    int name_sid;                        /* AI racer: driver name (festrings id from nfs5.per), 0 = none */
 } Vehicle;
 
 void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);   /* .sim + .phy (NULL: next to the .sim) */

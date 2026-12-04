@@ -396,6 +396,9 @@ def write_image(a, path, quant=True):
         f.write(data)
 
 
+HUD_STR = 100000   # proto/src/race.h
+
+
 def write_strings(strings, path):
     ids = sorted(strings)
     blob = b''
@@ -427,6 +430,8 @@ def write_font(f, path):
 def build_fe(root, out):
     os.makedirs(os.path.join(out, 'lay'), exist_ok=True)
     strings = load_strings(root)
+    # the in-race strings (hud.loc: pause menu, race summary ...) at HUD_STR (race.h) + id
+    strings.update({HUD_STR + k: v for k, v in load_strings(root, 'hud.loc').items()})
     write_strings(strings, os.path.join(out, 'strings.str'))
     # the game's catalogues, read by fe_game.c / career.c at their original offsets
     for n in ('nfs5.car', 'nfs5.trk', 'nfs5.trn', 'nfs5.fac', 'nfs5.prt', 'nfs5.per'):

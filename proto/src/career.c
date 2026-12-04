@@ -24,6 +24,14 @@ int record_time(int trk, int direction) {
     return direction == 0 ? fg_trk_record(trk) : 0;
 }
 
+/* a finished race: keeps the best time per track and direction */
+void record_submit(int trk, int direction, int t64) {
+    if (trk < 0 || trk >= 16 || t64 <= 0) return;
+    int *r = &s_record[trk][direction & 3];
+    int old = record_time(trk, direction);
+    if (old <= 0 || t64 < old) *r = t64;
+}
+
 int fg_car_owned(int car) { (void)car; return 0; }
 int fg_trk_unlocked(int trk) { (void)trk; return 0; }
 

@@ -3,14 +3,14 @@
 # Usage: powershell -ExecutionPolicy Bypass -File proto\run_ppsspp_test.ps1 [-Name run] [-Mode shots|bench]
 #        [-Tracks all|alps,monaco1] [-Car 993] [-Timeout 1800]
 param([string]$Name = "run", [string]$Mode = "shots", [string]$Tracks = "all", [string]$Car = "993", [int]$Traffic = 0,
-      [int]$Timeout = 1800, [string]$Keys = "")
+      [int]$Timeout = 1800, [string]$Keys = "", [int]$Seconds = 10, [string]$FeTrack = "", [int]$FeLaps = 0)
 $root = Split-Path -Parent $PSScriptRoot
 $game = "$root\emu\ppsspp\memstick\PSP\GAME\NFS5PROTO"
 New-Item -ItemType Directory -Force $game | Out-Null
 Copy-Item "$root\proto\src\EBOOT.PBP" $game -Force
 robocopy "$root\proto\data" "$game\data" /MIR /NJH /NJS /NFL /NDL /XF *.bin | Out-Null
 Remove-Item "$game\track.bin", "$game\car.bin" -ErrorAction SilentlyContinue
-"mode $Mode`ntracks $Tracks`ncar $Car`nseconds 10`nme 0`ntraffic $Traffic`nkeys $Keys" | Set-Content "$game\autotest.txt" -Encoding ascii
+"mode $Mode`ntracks $Tracks`ncar $Car`nseconds $Seconds`nme 0`ntraffic $Traffic`nkeys $Keys`nfetrack $FeTrack`nfelaps $FeLaps" | Set-Content "$game\autotest.txt" -Encoding ascii
 Remove-Item "$game\results.txt", "$game\shot_*.bmp" -ErrorAction SilentlyContinue
 $p = Start-Process "$root\emu\ppsspp\PPSSPPWindows64.exe" -ArgumentList "`"$game\EBOOT.PBP`"" -PassThru
 $t0 = Get-Date
