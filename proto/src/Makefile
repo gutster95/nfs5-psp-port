@@ -12,6 +12,7 @@ LIBS = -lpspgu -lpspfpu -lpspaudio -lpspctrl -lpsppower -lpsprtc -lpspdebug -lps
 
 BUILD_PRX = 1
 EXTRA_TARGETS = EBOOT.PBP
+PSP_LARGE_MEMORY = 1
 PSP_EBOOT_TITLE = NFS5 PSP Engine
 
 PSPSDK = $(shell psp-config --pspsdk-path)
