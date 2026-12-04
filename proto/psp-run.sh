@@ -2,7 +2,7 @@
 # Runs the prototype on a real PSP through PSPLink (Git Bash on Windows).
 # Needs: PSP on USB with PSPLink running ("PSP Type B", libusb-win32 driver).
 # host0:/ = proto/psplink_host (nfs5proto.prx + data/; results.txt and shot_*.bmp are written there).
-#   proto/psp-run.sh [bench|shots|free] [seconds] [tracks] [traffic cars]
+#   proto/psp-run.sh [bench|shots|free] [seconds] [tracks] [traffic cars] [player car]
 #   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
 #   shots: screenshots of [tracks] (default all) with clip on/off
 #   free: no autotest; menu, runs until START is pressed in the menu
@@ -14,6 +14,7 @@ MODE="${1:-bench}"
 SECS="${2:-240}"
 TRACKS="${3:-}"
 TRAFFIC="${4:-0}"
+CAR="${5:-993}"
 
 cp "$PROJ/proto/src/nfs5proto.prx" "$HOST/"
 mkdir -p "$HOST/data/tracks" "$HOST/data/cars"
@@ -26,9 +27,9 @@ case "$MODE" in
   bench) printf 'mode bench
 traffic %s
 tracks %s
-car 993
+car %s
 seconds 20
-' "$TRAFFIC" "${TRACKS:-alps}" > "$HOST/autotest.txt" ;;
+' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993

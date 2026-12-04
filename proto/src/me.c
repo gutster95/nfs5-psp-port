@@ -75,6 +75,7 @@ __attribute__((noinline, aligned(4))) void meLibOnProcess(void) {
 /* ---- main CPU side ---- */
 #include <me-core-mapper/me-core.h>   /* ME boot code (meLibHandler, meLibOnPreProcess); included once */
 
+#define ME_TIMEOUT_US 300000
 static int g_active;
 static uint32_t g_seq;
 
@@ -106,9 +107,17 @@ void me_post(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, int 
 }
 
 static float g_wait_ms;
-void me_wait(SceneStats *st) {
+int me_wait(SceneStats *st) {
     uint32_t t0 = sceKernelGetSystemTimeLow();
-    while (MB->done != g_seq) {}
+    /* watchdog: a job takes < 10 ms; if the ME does not answer, give up on it instead of spinning forever (the
+       spin starves every lower-priority thread, PSPLink included, so a dead ME looked like a frozen PSP) */
+    while (MB->done != g_seq) {
+        if (sceKernelGetSystemTimeLow() - t0 > ME_TIMEOUT_US) {
+            g_wait_ms = (sceKernelGetSystemTimeLow() - t0) * 1e-3f;
+            g_active = 0;
+            return -1;
+        }
+    }
     g_wait_ms = (sceKernelGetSystemTimeLow() - t0) * 1e-3f;
     st->tris = MB->st.tris;
     st->groups = MB->st.groups;
@@ -118,7 +127,10 @@ void me_wait(SceneStats *st) {
     st->tex_binds = MB->st.tex_binds;
     st->words = MB->st.words;
     st->overflow = MB->st.overflow;
+    return 0;
 }
 
 uint32_t me_alive(void) { return MB->alive; }
+uint32_t me_seq(void) { return g_seq; }
+uint32_t me_done(void) { return MB->done; }
 float me_wait_ms(void) { return g_wait_ms; }

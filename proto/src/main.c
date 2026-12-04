@@ -222,6 +222,7 @@ static CarDamage g_dmg[MAX_CARS];
 #define DMG_VERTS_PER_FRAME 2500   /* deformed vertices rebuilt per frame (a car has ~9k in LOD 0/1) */
 static RoadGrid g_road;
 static int g_nrc;          /* racers: vehicles 0 .. g_nrc-1 */
+static char g_me_msg[64];  /* set when the ME watchdog fired */
 static int g_ntr;          /* traffic: vehicles g_nrc .. g_nrc+g_ntr-1 */
 
 /* traffic spread over the track, alternating direction (oncoming on the other side of the centre line) */
@@ -609,8 +610,32 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         sceGuSync(0, 0);
         if (prev_fb >= 0) ge_ms = g_ge_done_us > t_submit ? (g_ge_done_us - t_submit) * 1e-3f : 0;   /* no callback yet: 0 */
         if (use_me) {
-            me_wait(&st[b]);
-            cpu_ms = me_wait_ms();   /* ME has no usable timer: time the main CPU waits for it after the GE */
+            if (me_wait(&st[b]) == 0) {
+                cpu_ms = me_wait_ms();   /* ME has no usable timer: time the main CPU waits for it after the GE */
+            } else {
+                /* ME hung or crashed: log it, continue on the main CPU (rebuild this frame there) */
+                uint32_t a0 = me_alive();
+                sceKernelDelayThread(2000);
+                char p[320];
+                make_path(p, sizeof(p), "me_error.txt");
+                FILE *f = fopen(p, "a");
+                if (f) {
+                    fprintf(f, "ME timeout: track=%s car0=%s cars=%d frame=%d seq=%lu done=%lu alive=%lu->%lu view=%.0f "
+                               "cam=%d player=(%.1f %.1f %.1f) slice=%d\n",
+                            g_track.name, g_models[0].name, in.ncars, frame, me_seq(), me_done(), a0, me_alive(),
+                            in.view_dist, g_cam_mode, g_veh[0].px, g_veh[0].py, g_veh[0].pz, g_veh[0].path_idx);
+                    for (int i = 0; i < in.ncars; i++)
+                        fprintf(f, "  car%d %s pos=(%.1f %.1f %.1f) dverts=%d\n", i, g_models[i].name, in.cars[i].m[12],
+                                in.cars[i].m[13], in.cars[i].m[14], in.cars[i].dverts != 0);
+                    fclose(f);
+                }
+                if (res) { fprintf(res, "me_timeout frame=%d\n", frame); fflush(res); }
+                use_me = 0;
+                su->me = 0;
+                snprintf(g_me_msg, sizeof(g_me_msg), "Media Engine stopped - running on the CPU");
+                scene_build(&in, g_scene_list[b], LIST_WORDS, g_vbuf[b], VBUF_VERTS, &st[b]);
+                sceKernelDcacheWritebackAll();
+            }
         }
 
         /* HUD / screenshot on frame k-1, which is complete now */
@@ -931,6 +956,7 @@ int main(int argc, char **argv) {
                 at.mode = 0;
                 run_race(&su, &at, NULL);
                 msg[0] = 0;
+                if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; }
             }
             old = 0xFFFFFFFF;
         }
