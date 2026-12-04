@@ -1,0 +1,39 @@
+# --- Copyrighted game data and anything derived from it: NEVER commit ---
+NFS5/
+proto/data/
+proto/psp_package/
+proto/psplink_host/
+proto/shots/
+analysis/car_check/
+analysis/car_preview/
+*.bmp
+*.png
+*.crp
+*.fsh
+*.trk
+*.car
+
+# --- Local tools / emulators / downloads ---
+emu/
+
+# --- Build artefacts and logs ---
+*.o
+*.a
+*.elf
+*.prx
+EBOOT.PBP
+PARAM.SFO
+__pycache__/
+*.pyc
+*.log
+*.err
+
+# --- OS / editor ---
+Thumbs.db
+.DS_Store
+.vscode/
+.idea/
+
+# local assistant instructions, not part of the project
+CLAUDE.md
+.claude/

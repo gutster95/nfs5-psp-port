@@ -1,0 +1,58 @@
+#!/bin/bash
+# Runs the prototype on a real PSP through PSPLink (Git Bash on Windows).
+# Needs: PSP on USB with PSPLink running ("PSP Type B", libusb-win32 driver).
+# host0:/ = proto/psplink_host (nfs5proto.prx + data/; results.txt and shot_*.bmp are written there).
+#   proto/psp-run.sh [bench|shots|free] [seconds] [tracks]
+#   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
+#   shots: screenshots of [tracks] (default all) with clip on/off
+#   free: no autotest; menu, runs until START is pressed in the menu
+set -u
+PROJ="$(cd "$(dirname "$0")/.." && pwd)"
+TOOLS="$PROJ/emu/psplinkusb-windows"
+HOST="$PROJ/proto/psplink_host"
+MODE="${1:-bench}"
+SECS="${2:-240}"
+TRACKS="${3:-}"
+
+cp "$PROJ/proto/src/nfs5proto.prx" "$HOST/"
+mkdir -p "$HOST/data/tracks" "$HOST/data/cars"
+cp -u "$PROJ/proto/data/index.txt" "$HOST/data/"
+cp -u "$PROJ"/proto/data/tracks/*.trk "$HOST/data/tracks/"
+cp -u "$PROJ"/proto/data/cars/*.car "$HOST/data/cars/"
+rm -f "$HOST/results.txt" "$HOST"/shot_*.bmp "$HOST/track.bin" "$HOST/car.bin"
+case "$MODE" in
+  bench) printf 'mode bench
+tracks %s
+car 993
+seconds 20
+' "${TRACKS:-alps}" > "$HOST/autotest.txt" ;;
+  shots) printf 'mode shots
+tracks %s
+car 993
+' "${TRACKS:-all}" > "$HOST/autotest.txt" ;;
+  *) rm -f "$HOST/autotest.txt" ;;
+esac
+
+if ! tasklist | grep -qi usbhostfs_pc; then
+    powershell -NoProfile -Command "Start-Process -WindowStyle Hidden -WorkingDirectory '$(cygpath -w "$HOST")' -FilePath '$(cygpath -w "$TOOLS/usbhostfs_pc.exe")' -ArgumentList '-n','.' -RedirectStandardOutput '$(cygpath -w "$PROJ/proto/usbhostfs.log")' -RedirectStandardError '$(cygpath -w "$PROJ/proto/usbhostfs.err")'" || exit 1
+    sleep 3
+fi
+sh_() { (cd "$TOOLS" && timeout 15 ./pspsh.exe -e "$1" 2>&1); }
+
+sh_ "reset" >/dev/null
+ok=0
+for i in $(seq 1 30); do
+    sleep 1
+    if sh_ "ls host0:/" 2>/dev/null | grep -q "nfs5proto.prx"; then ok=1; break; fi
+done
+[ $ok = 1 ] || { echo "psp-run: PSPLink/host0 antwortet nicht"; sh_ "ls host0:/"; exit 1; }
+
+sh_ "./nfs5proto.prx" | head -5
+if [ "$MODE" != free ]; then
+    for i in $(seq 1 "$SECS"); do
+        sleep 1
+        grep -q "^done" "$HOST/results.txt" 2>/dev/null && break
+    done
+    sleep 2
+    cat "$HOST/results.txt" 2>/dev/null || echo "psp-run: keine results.txt"
+fi

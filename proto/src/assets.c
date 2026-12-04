@@ -1,0 +1,160 @@
+/* Loading of converted tracks (.trk) and cars (.car), path and matrix helpers. Main CPU only. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <malloc.h>
+#include <pspkernel.h>
+#include "engine.h"
+
+static uint8_t *load_blob(const char *path, int *size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    int n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *p = memalign(64, n);
+    if (p && (int)fread(p, 1, n, f) != n) { free(p); p = NULL; }
+    fclose(f);
+    if (size) *size = n;
+    return p;
+}
+
+static TexRec **tex_table(uint8_t *p, int n) {
+    TexRec **t = malloc(sizeof(TexRec *) * (n ? n : 1));
+    for (int i = 0; i < n; i++) {
+        t[i] = (TexRec *)p;
+        int sz = sizeof(TexRec) + t[i]->w * t[i]->h;
+        p += (sz + 15) & ~15;
+    }
+    return t;
+}
+
+static void base_name(char *dst, const char *path) {
+    const char *s = strrchr(path, '/');
+    s = s ? s + 1 : path;
+    strncpy(dst, s, 31);
+    dst[31] = 0;
+    char *dot = strrchr(dst, '.');
+    if (dot) *dot = 0;
+}
+
+int track_load(Track *t, const char *path) {
+    memset(t, 0, sizeof(*t));
+    t->blob = load_blob(path, NULL);
+    if (!t->blob) return -1;
+    if (memcmp(t->blob, "NF5T", 4)) { free(t->blob); t->blob = NULL; return -2; }
+    uint32_t *h = (uint32_t *)t->blob;
+    if (h[1] != 2) { free(t->blob); t->blob = NULL; return -3; }
+    t->ntex = h[2]; t->ngroups = h[3]; t->nverts = h[4]; t->npath = h[5];
+    t->tex = tex_table(t->blob + h[6], t->ntex);
+    t->groups = (Group *)(t->blob + h[7]);
+    t->verts = (Vert *)(t->blob + h[8]);
+    t->path = (PathPt *)(t->blob + h[9]);
+    t->sky_tex = (int)h[10];
+    t->sky_top = h[11]; t->sky_horizon = h[12]; t->fog = h[13];
+    base_name(t->name, path);
+    sceKernelDcacheWritebackAll();
+    return 0;
+}
+
+void track_free(Track *t) {
+    free(t->tex);
+    free(t->blob);
+    memset(t, 0, sizeof(*t));
+}
+
+int car_load(CarModel *c, const char *path) {
+    memset(c, 0, sizeof(*c));
+    c->blob = load_blob(path, NULL);
+    if (!c->blob) return -1;
+    if (memcmp(c->blob, "NF5C", 4)) { free(c->blob); c->blob = NULL; return -2; }
+    uint32_t *h = (uint32_t *)c->blob;
+    c->npages = h[2]; c->nbatches = h[3];
+    c->pages = tex_table(c->blob + h[5], c->npages);
+    c->batches = (Batch *)(c->blob + h[6]);
+    c->verts = (Vert *)(c->blob + h[7]);
+    for (int i = 0; i < 4; i++) { c->lod_first[i] = h[8 + i]; c->lod_count[i] = h[12 + i]; }
+    c->npaints = h[16];
+    for (int i = 0; i < 8; i++) c->paints[i] = h[17 + i];
+    memcpy(&c->radius, &h[25], 4);
+    base_name(c->name, path);
+    sceKernelDcacheWritebackAll();
+    return 0;
+}
+
+void car_free(CarModel *c) {
+    free(c->pages);
+    free(c->blob);
+    memset(c, 0, sizeof(*c));
+}
+
+/* palette of the paintable page with the grey ramp (entries 0..npaint-1) multiplied by the paint colour */
+void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut) {
+    const TexRec *t = NULL;
+    for (int i = 0; i < c->npages; i++)
+        if (c->pages[i]->flags & TEX_PAINT) { t = c->pages[i]; break; }
+    if (!t) return;
+    memcpy(clut, t->pal, 1024);
+    int pr = paint & 255, pg = (paint >> 8) & 255, pb = (paint >> 16) & 255;
+    for (int i = 0; i < t->npaint; i++) {
+        int l = t->pal[i] & 255;
+        /* paint x brightness, lifted 12 % toward white so dark paints keep their shading, plus a highlight boost */
+        int hl = l > 200 ? (l - 200) : 0;
+        int r = (pr * l + (255 - pr) * l * 12 / 100) / 255 + hl;
+        int g = (pg * l + (255 - pg) * l * 12 / 100) / 255 + hl;
+        int b = (pb * l + (255 - pb) * l * 12 / 100) / 255 + hl;
+        if (r > 255) r = 255;
+        if (g > 255) g = 255;
+        if (b > 255) b = 255;
+        clut[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+    }
+    sceKernelDcacheWritebackRange(clut, 1024);
+}
+
+void path_at(const Track *t, float s, float *pos, float *fwd) {
+    int n = t->npath;
+    if (n < 2) { pos[0] = pos[1] = pos[2] = 0; fwd[0] = fwd[1] = 0; fwd[2] = 1; return; }
+    if (s < 0) s = 0;
+    if (s > n - 1.001f) s = n - 1.001f;
+    int i = (int)s;
+    float f = s - i;
+    const PathPt *a = &t->path[i], *b = &t->path[i + 1];
+    pos[0] = a->x + (b->x - a->x) * f; pos[1] = a->y + (b->y - a->y) * f; pos[2] = a->z + (b->z - a->z) * f;
+    /* direction from the positions (the stored forward vectors are not always continuous at segment joins) */
+    int j = i + 2 < n ? i + 2 : n - 1, k = i > 0 ? i - 1 : 0;
+    float dx = t->path[j].x - t->path[k].x, dy = t->path[j].y - t->path[k].y, dz = t->path[j].z - t->path[k].z;
+    float l = sqrtf(dx * dx + dy * dy + dz * dz);
+    if (l < 1e-3f) { fwd[0] = a->fx; fwd[1] = a->fy; fwd[2] = a->fz; return; }
+    fwd[0] = dx / l; fwd[1] = dy / l; fwd[2] = dz / l;
+}
+
+void mat_identity(float *m) {
+    memset(m, 0, 64);
+    m[0] = m[5] = m[10] = m[15] = 1;
+}
+
+void mat_lookat(float *a, const float *eye, const float *at, const float *up) {
+    float f[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]};
+    float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    f[0] /= l; f[1] /= l; f[2] /= l;
+    float s[3] = {f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]};
+    l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    s[0] /= l; s[1] /= l; s[2] /= l;
+    float u[3] = {s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]};
+    mat_identity(a);
+    a[0] = s[0]; a[4] = s[1]; a[8] = s[2];
+    a[1] = u[0]; a[5] = u[1]; a[9] = u[2];
+    a[2] = -f[0]; a[6] = -f[1]; a[10] = -f[2];
+    a[12] = -(s[0] * eye[0] + s[1] * eye[1] + s[2] * eye[2]);
+    a[13] = -(u[0] * eye[0] + u[1] * eye[1] + u[2] * eye[2]);
+    a[14] = (f[0] * eye[0] + f[1] * eye[1] + f[2] * eye[2]);
+}
+
+void mat_persp(float *a, float fovy_deg, float aspect, float n, float f) {
+    float t = 1.0f / tanf(fovy_deg * 0.5f * 3.14159265f / 180.0f);
+    memset(a, 0, 64);
+    a[0] = t / aspect; a[5] = t;
+    a[10] = (f + n) / (n - f); a[11] = -1;
+    a[14] = 2 * f * n / (n - f);
+}

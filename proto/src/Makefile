@@ -1,0 +1,18 @@
+TARGET = nfs5proto
+OBJS = main.o scene.o assets.o me.o
+
+INCDIR =
+CFLAGS = -O2 -G0 -Wall -ffast-math
+CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
+ASFLAGS = $(CFLAGS)
+
+LIBDIR =
+LDFLAGS =
+LIBS = -lpspgu -lpspctrl -lpsppower -lpsprtc -lpspdebug -lpspdisplay -lpspge -lme-core -lm
+
+BUILD_PRX = 1
+EXTRA_TARGETS = EBOOT.PBP
+PSP_EBOOT_TITLE = NFS5 PSP Engine
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+include $(PSPSDK)/lib/build.mak

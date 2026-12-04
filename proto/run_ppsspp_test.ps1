@@ -1,0 +1,27 @@
+# Deploys the engine + converted data to the portable PPSSPP memstick, runs the autotest and builds a contact
+# sheet of the screenshots.
+# Usage: powershell -ExecutionPolicy Bypass -File proto\run_ppsspp_test.ps1 [-Name run] [-Mode shots|bench]
+#        [-Tracks all|alps,monaco1] [-Car 993] [-Timeout 1800]
+param([string]$Name = "run", [string]$Mode = "shots", [string]$Tracks = "all", [string]$Car = "993",
+      [int]$Timeout = 1800)
+$root = Split-Path -Parent $PSScriptRoot
+$game = "$root\emu\ppsspp\memstick\PSP\GAME\NFS5PROTO"
+New-Item -ItemType Directory -Force $game | Out-Null
+Copy-Item "$root\proto\src\EBOOT.PBP" $game -Force
+robocopy "$root\proto\data" "$game\data" /MIR /NJH /NJS /NFL /NDL /XF *.bin | Out-Null
+Remove-Item "$game\track.bin", "$game\car.bin" -ErrorAction SilentlyContinue
+"mode $Mode`ntracks $Tracks`ncar $Car`nseconds 10`nme 0" | Set-Content "$game\autotest.txt" -Encoding ascii
+Remove-Item "$game\results.txt", "$game\shot_*.bmp" -ErrorAction SilentlyContinue
+$p = Start-Process "$root\emu\ppsspp\PPSSPPWindows64.exe" -ArgumentList "`"$game\EBOOT.PBP`"" -PassThru
+$t0 = Get-Date
+while (((Get-Date) - $t0).TotalSeconds -lt $Timeout) {
+    Start-Sleep -Seconds 3
+    if ((Test-Path "$game\results.txt") -and (Select-String -Path "$game\results.txt" -Pattern "^done" -Quiet)) { break }
+    if ($p.HasExited) { break }
+}
+Start-Sleep 1
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+"elapsed $([int]((Get-Date)-$t0).TotalSeconds)s"
+if (Test-Path "$game\results.txt") { Get-Content "$game\results.txt" } else { "no results.txt" }
+New-Item -ItemType Directory -Force "$root\proto\shots" | Out-Null
+python -I -c "from PIL import Image, ImageDraw; import glob,sys,os; fs=sorted(glob.glob(sys.argv[1]+'/shot_*.bmp')); cols=4; s=Image.new('RGB',(480*cols,272*((len(fs)+cols-1)//cols)),'white'); [ (s.paste(Image.open(f).convert('RGB'),((i%cols)*480,(i//cols)*272)), ImageDraw.Draw(s).text(((i%cols)*480+4,(i//cols)*272+258),os.path.basename(f),fill=(255,255,0))) for i,f in enumerate(fs)]; s.save(sys.argv[2]); print(len(fs),'shots ->',sys.argv[2])" "$game" "$root\proto\shots\${Name}_sheet.png"

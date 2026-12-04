@@ -1,0 +1,403 @@
+"""Converter: the user's NFS5 PC files -> PSP engine data (all tracks and cars).
+
+Usage: python -I convert.py <NFS5 dir> <out dir> [--tracks a,b] [--cars x,y]
+Writes <out>/tracks/<name>.trk, <out>/cars/<name>.car, <out>/index.txt.
+Data is derived from EA files: for the user's own use only, never distribute.
+
+Common texture record (16-byte aligned):
+  u16 w, u16 h, u16 flags, u16 npaint, u32 pad[2], u32 palette[256] RGBA, u8 pixels[w*h] (swizzled 16x8)
+  flags: 1 = has cut-out alpha, 2 = blended (keep alpha), 4 = paintable (palette entries 0..npaint-1 are a grey
+  ramp that the engine multiplies with the paint colour)
+
+track.trk (version 2)
+  header: 'NF5T', u32 version, u32 ntex, u32 ngroups, u32 nverts, u32 npath,
+          u32 off_tex, u32 off_groups, u32 off_verts, u32 off_path, u32 sky_tex (index or -1),
+          u32 sky_top (RGBA), u32 sky_horizon (RGBA), u32 fog (RGBA), u32 pad[2]   (64 bytes)
+  groups (32 bytes): f32 cx,cy,cz,r; u32 first_vert; u32 nverts; i16 tex; u16 flags; u32 pad
+          flags: 1 = road, 2 = blended
+  verts (24 bytes): f32 u,v; u32 colour RGBA; f32 x,y,z   (right-handed: x mirrored)
+  path: f32 x,y,z, fx,fy,fz per centre-line slice (6 m)
+car.car (version 2)
+  header: 'NF5C', u32 version, u32 npages, u32 nbatches, u32 nverts, u32 off_pages, u32 off_batches,
+          u32 off_verts, u32 lod_first[4], u32 lod_count[4], u32 npaints, u32 paints[8] RGBA, f32 radius,
+          u32 pad (to 112 bytes)
+  batches (32 bytes): u32 first_vert, u32 nverts, i16 page, u16 flags, u8 part, u8 pad[3], f32 pivot x,y,z, u32 pad
+          flags: 2 = blended; part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
+  verts (24 bytes): f32 u,v; u32 colour (baked light); f32 x,y,z  (right-handed, front = +z, ground y = 0)
+"""
+import configparser
+import os
+import struct
+import sys
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import car_model as cm  # noqa: E402
+import nfs5model as m  # noqa: E402
+from build_proto_data import fsh_images  # noqa: E402
+from refpack import load  # noqa: E402
+
+TRACK_TEX_MAX = 128
+CAR_TEX_MAX = 256
+CAR_LODS = (1, 2, 3, 4)
+VERT = np.dtype([('u', '<f4'), ('v', '<f4'), ('c', 'u1', 4), ('x', '<f4'), ('y', '<f4'), ('z', '<f4')])
+
+
+# ------------------------------------------------------------ textures -------
+def swizzle(pix, w, h):
+    a = pix.reshape(h // 8, 8, w // 16, 16)
+    return a.transpose(0, 2, 1, 3).reshape(-1).tobytes()
+
+
+def _pow2(n, lo, hi):
+    n = max(lo, min(hi, n))
+    return 1 << (n - 1).bit_length()
+
+
+def _prep(arr, maxsize, paint_mask=None, force_opaque=False):
+    """resize to power-of-two <= maxsize; returns (RGBA array, paint mask)"""
+    img = Image.fromarray(arr, 'RGBA')
+    w, h = img.size
+    while w > maxsize or h > maxsize:
+        w, h = max(16, w // 2), max(8, h // 2)
+    w, h = _pow2(w, 16, maxsize), _pow2(h, 8, maxsize)
+    a = np.asarray(img.resize((w, h), Image.LANCZOS)).copy()
+    if force_opaque:
+        a[..., 3] = 255
+    if paint_mask is not None:
+        pm = np.asarray(Image.fromarray(paint_mask.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 127
+    else:
+        pm = np.zeros((h, w), bool)
+    return a, pm
+
+
+def _palette(items, npaint):
+    """one palette for all (array, paint mask) items: entries 0..npaint-1 grey ramp, the rest quantized"""
+    pal = np.zeros((256, 4), np.uint8)
+    if npaint:
+        pal[:npaint, :3] = (np.arange(npaint) * 255 // (npaint - 1))[:, None]
+        pal[:npaint, 3] = 255
+    rest = [np.where(pm[..., None], 0, a).astype(np.uint8).reshape(-1, 4) for a, pm in items]
+    rest = np.concatenate(rest)[None]
+    q = Image.fromarray(rest, 'RGBA').quantize(256 - npaint, method=Image.Quantize.FASTOCTREE)
+    p = np.frombuffer(bytes(q.getpalette('RGBA')), np.uint8).reshape(-1, 4)[:256 - npaint]
+    pal[npaint:npaint + len(p)] = p
+    return pal
+
+
+def _encode(a, pm, pal, npaint, blended):
+    """index the pixels with the given palette (nearest colour, paint pixels -> grey ramp)"""
+    h, w = a.shape[:2]
+    cand = pal[npaint:].astype(np.int32)
+    px = a.reshape(-1, 4).astype(np.int32)
+    idx = np.empty(len(px), np.int32)
+    for i in range(0, len(px), 4096):            # nearest palette entry in RGBA space
+        dd = ((px[i:i + 4096, None, :] - cand[None]) ** 2).sum(-1)
+        idx[i:i + 4096] = dd.argmin(1) + npaint
+    idx = idx.reshape(h, w)
+    if npaint:
+        lum = a[..., :3].astype(np.float32).mean(-1)
+        idx = np.where(pm, np.clip(lum * (npaint - 1) / 255 + 0.5, 0, npaint - 1).astype(np.int32), idx)
+    idx = idx.astype(np.uint8)
+    flags = 4 if pm.any() else 0
+    if blended:
+        flags |= 2
+    elif (pal[np.unique(idx)][:, 3] < 128).any():
+        flags |= 1
+    rec = struct.pack('<HHHHII', w, h, flags, npaint if pm.any() else 0, 0, 0) + pal.tobytes() + swizzle(idx, w, h)
+    return rec + b'\0' * (-len(rec) % 16)
+
+
+def tex_record(arr, maxsize, blended=False, paint_mask=None, force_opaque=False):
+    """arr: HxWx4 uint8 RGBA. Returns the packed record (own palette)."""
+    a, pm = _prep(arr, maxsize, paint_mask, force_opaque)
+    npaint = 64 if pm.any() else 0
+    return _encode(a, pm, _palette([(a, pm)], npaint), npaint, blended)
+
+
+def rgba(c):
+    return struct.unpack('<I', bytes(int(x) & 255 for x in c))[0]
+
+
+# ------------------------------------------------------------ tracks ---------
+def _find(dirpath, name):
+    for fn in os.listdir(dirpath):
+        if fn.lower() == name.lower():
+            return os.path.join(dirpath, fn)
+    return None
+
+
+def track_sky(root, track):
+    sky_dir = os.path.join(root, 'GameData', 'Track', 'Sky')
+    f = _find(sky_dir, track + '.fsh') or _find(sky_dir, track.rstrip('0123456789') + '.fsh') \
+        or _find(sky_dir, 'default.fsh')
+    imgs = fsh_images(load(f))
+    horz = np.asarray(imgs['horz'].convert('RGBA')) if 'horz' in imgs else None
+    top, hor = (110, 150, 210, 255), (200, 215, 230, 255)
+    if 'hzcl' in imgs:
+        hz = np.asarray(imgs['hzcl'].convert('RGBA')).reshape(-1, 4)
+        top, hor = tuple(hz[0]), tuple(hz[-1])
+    return horz, top, hor
+
+
+def build_track(root, track, out_path):
+    d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
+    imgs = fsh_images(load(os.path.join(root, 'GameData', 'Track', track + '.fsh')))
+    mat_tex, mat_shader, path = {}, {}, []
+    for raw, ln, cnt, t in m.misc(d):
+        if raw[2:4] == b'tm':
+            k = raw[0] | raw[1] << 8
+            mat_tex[k] = d[t + 0x28:t + 0x2C].decode('latin1')
+            mat_shader[k] = d[t + 0x10:t + 0x20].split(b'\0')[0].decode('latin1')
+        elif raw == b'DmiS':
+            for i in range(cnt):
+                pos = struct.unpack_from('<3f', d, t + i * 80 + 4)
+                fwd = struct.unpack_from('<3f', d, t + i * 80 + 28)
+                path.append((-pos[0], pos[1], pos[2], -fwd[0], fwd[1], fwd[2]))
+    # SimD holds the main line followed by branches: keep the longest run without a jump > 50 m
+    runs, cur = [], []
+    for q in path:
+        if cur and np.linalg.norm(np.subtract(q[:3], cur[-1][:3])) > 50:
+            runs.append(cur)
+            cur = []
+        cur.append(q)
+    runs.append(cur)
+    # the runs form a graph (junctions): chain from run 0, always continuing with the unused run whose
+    # start is nearest to the current end (< 30 m)
+    main = list(runs[0])
+    used = {0}
+    while True:
+        end = np.array(main[-1][:3])
+        best, bd = None, 30.0
+        for i, r in enumerate(runs):
+            if i in used:
+                continue
+            dist = np.linalg.norm(np.array(r[0][:3]) - end)
+            if dist < bd:
+                best, bd = i, dist
+        if best is None:
+            break
+        used.add(best)
+        main.extend(runs[best])
+    tex_names = sorted({n for n in mat_tex.values() if n in imgs})
+    tex_index = {n: i for i, n in enumerate(tex_names)}
+    groups, verts = [], []
+    nvert = 0
+    st = dict(groups=0, tris=0, dropped=0, nocolour=0)
+    for name, ents in m.articles(d):
+        is_road = name.startswith('RD')
+        for p in m.mesh(d, ents, 0):
+            pos = p['pos'] * np.array([-1.0, 1.0, 1.0], np.float32)
+            n = len(pos)
+            if not n:
+                continue
+            col = p['col']
+            if col is None:
+                col = np.full((n, 4), 255, np.uint8)
+                st['nocolour'] += 1
+            # mirroring x flips the winding: swap the 2nd and 3rd corner
+            order = np.arange(n).reshape(-1, 3)[:, [0, 2, 1]].reshape(-1)
+            pos, uv, col = pos[order], p['uv'][order], col[order]
+            tex = tex_index.get(mat_tex.get(p['mat']), -1)
+            c = pos.mean(axis=0)
+            r = float(np.linalg.norm(pos - c, axis=1).max())
+            flags = 1 if is_road else 0
+            groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, 0))
+            rec = np.zeros(n, VERT)
+            rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
+            rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
+            verts.append(rec.tobytes())
+            nvert += n
+            st['groups'] += 1
+            st['tris'] += n // 3
+            st['dropped'] += p['dropped']
+    texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX) for n in tex_names]
+    horz, top, hor = track_sky(root, track)
+    sky_tex = -1
+    if horz is not None:
+        sky_tex = len(texrecs)
+        texrecs.append(tex_record(horz, 256))
+    texblob = b''.join(texrecs)
+    gblob, vblob = b''.join(groups), b''.join(verts)
+    pblob = b''.join(struct.pack('<6f', *q) for q in main)
+    off_tex = 64
+    off_groups = off_tex + len(texblob)
+    off_verts = off_groups + len(gblob)
+    off_verts += -off_verts % 16
+    off_path = off_verts + len(vblob)
+    hdr = b'NF5T' + struct.pack('<10I', 2, len(texrecs), len(groups), nvert, len(main), off_tex, off_groups,
+                                off_verts, off_path, sky_tex & 0xFFFFFFFF)
+    hdr += struct.pack('<3I', rgba(top), rgba(hor), rgba(hor))
+    hdr += bytes(64 - len(hdr))
+    blob = bytearray(off_path + len(pblob))
+    blob[:64] = hdr
+    blob[off_tex:off_tex + len(texblob)] = texblob
+    blob[off_groups:off_groups + len(gblob)] = gblob
+    blob[off_verts:off_verts + len(vblob)] = vblob
+    blob[off_path:] = pblob
+    with open(out_path, 'wb') as f:
+        f.write(blob)
+    st.update(textures=len(texrecs), path=len(main), mb=round(len(blob) / 1e6, 2))
+    return st
+
+
+# ------------------------------------------------------------ cars -----------
+WHEEL_PARTS = {'WheelFront': (1, 2), 'WheelRear': (3, 4), 'TreadFront': (1, 2), 'TreadRear': (3, 4)}
+
+
+def car_paints(root, car):
+    f = os.path.join(root, 'GameData', 'CarModel', car + '.clr')
+    out = []
+    if os.path.exists(f):
+        cp = configparser.ConfigParser(strict=False, interpolation=None)
+        with open(f, encoding='latin1') as fh:
+            cp.read_string(fh.read())
+        for s in cp.sections():
+            try:
+                out.append((int(cp[s]['color1.r']), int(cp[s]['color1.g']), int(cp[s]['color1.b']), 255))
+            except KeyError:
+                pass
+    return out[:8] or [(200, 30, 30, 255)]
+
+
+def build_car(root, car, out_path, style_idx=0):
+    d, tpg, st = cm.load_car(root, car, style_idx)
+    pages = cm.texture_pages(d, tpg, st, root)
+    mats = cm.materials(d)
+    arts = cm.select_articles(d, st)
+    # which pages are blended (windows, shadows) / paintable (exterior)
+    blended_pages, paint_pages = set(), set()
+    for k, (page, shader) in mats.items():
+        # CarWindow pages are drawn opaque (tinted): the interior is not rendered, so see-through glass would show
+        # an empty shell; it also saves blending work on the GE
+        if shader.startswith('CarExt'):
+            paint_pages.add(page)
+    for name, ents in arts:
+        if name.startswith('WheelShadow'):
+            for p in m.mesh(d, ents, m.lods(ents)[0] if m.lods(ents) else 1):
+                blended_pages.add(mats.get(p['mat'], (-1,))[0])
+    lod_pieces = {L: cm.car_mesh(d, arts, L) for L in CAR_LODS}
+    copy_of = cm.copy_pages(tpg)            # the second exterior page is an identical copy: reuse the source page
+    mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
+    blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
+    paint_pages = {copy_of.get(pg, pg) for pg in paint_pages}
+    used = {mats.get(p['mat'], (-1,))[0] for pcs in lod_pieces.values() for p in pcs}
+    page_ids = sorted(k for k in pages if k in used)
+    page_index = {k: i for i, k in enumerate(page_ids)}
+    # all paintable pages share one palette, so a single paint CLUT per car instance colours all of them
+    prepped = {}
+    for k in page_ids:
+        arr = pages[k]
+        pm = None
+        if k in paint_pages:
+            # light grey pixels take the paint colour; whether they are painted is decided per batch by the
+            # material's shader (CarExt*), so rims/interior on a shared page keep their colours
+            a = arr.astype(np.int32)
+            pm = ((a[..., :3].max(-1) - a[..., :3].min(-1)) < 24) & (a[..., :3].min(-1) > 60)
+        prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, pm, force_opaque=k not in blended_pages)
+    paint_ids = [k for k in page_ids if prepped[k][1].any()]
+    shared = _palette([prepped[k] for k in paint_ids], 64) if paint_ids else None
+    recs = []
+    for k in page_ids:
+        a, pm = prepped[k]
+        if k in paint_ids:
+            recs.append(_encode(a, pm, shared, 64, k in blended_pages))
+        else:
+            recs.append(_encode(a, pm, _palette([(a, pm)], 0), 0, k in blended_pages))
+    light = np.array([0.35, 0.85, -0.4])
+    light /= np.linalg.norm(light)
+    batches, verts = [], []
+    lod_first, lod_count = [], []
+    nvert = 0
+    radius = 0.0
+    tris = {}
+    for L in CAR_LODS:
+        lod_first.append(len(batches))
+        pcs = lod_pieces[L]
+        tris[L] = 0
+        for p in pcs:
+            pos = p['pos'].copy()
+            pos[:, 2] = -pos[:, 2]          # left-handed, front -z  ->  right-handed, front +z (x unchanged)
+            n = len(pos)
+            order = np.arange(n).reshape(-1, 3)[:, [0, 2, 1]].reshape(-1)
+            pos, uv = pos[order], p['uv'][order].copy()
+            page, shader = mats.get(p['mat'], (-1, ''))
+            tri = pos.reshape(-1, 3, 3)
+            nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+            nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-9)
+            shade = 0.55 + 0.45 * np.clip(np.abs(nrm @ light), 0, 1)
+            if p.get('n') is not None:
+                vn = p['n'][order].copy()
+                vn[:, 2] = -vn[:, 2]
+                shade = np.repeat(shade, 3) * 0 + 0.5 + 0.5 * np.clip(vn @ light, 0, 1)
+            else:
+                shade = np.repeat(shade, 3)
+            col = np.stack([shade * 255] * 3 + [np.full(n, 255.0)], 1).clip(0, 255).astype(np.uint8)
+            rec = np.zeros(n, VERT)
+            rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
+            rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
+            verts.append(rec.tobytes())
+            part = 0
+            for key, (left, right) in WHEEL_PARTS.items():
+                if p['part'].startswith(key):
+                    part = left if pos[:, 0].mean() > 0 else right
+            pivot = pos.mean(0) if part else np.zeros(3)
+            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0)
+            batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, part, *pivot, 0))
+            nvert += n
+            tris[L] += n // 3
+            radius = max(radius, float(np.linalg.norm(pos, axis=1).max()))
+        lod_count.append(len(batches) - lod_first[-1])
+    paints = car_paints(root, car)
+    texblob, bblob, vblob = b''.join(recs), b''.join(batches), b''.join(verts)
+    off_pages = 112
+    off_batches = off_pages + len(texblob)
+    off_verts = off_batches + len(bblob)
+    off_verts += -off_verts % 16
+    hdr = b'NF5C' + struct.pack('<7I', 2, len(recs), len(batches), nvert, off_pages, off_batches, off_verts)
+    hdr += struct.pack('<4I', *lod_first) + struct.pack('<4I', *lod_count)
+    hdr += struct.pack('<I', len(paints)) + struct.pack('<8I', *([rgba(c) for c in paints] + [0] * (8 - len(paints))))
+    hdr += struct.pack('<f', radius)
+    hdr += bytes(112 - len(hdr))
+    blob = bytearray(off_verts + len(vblob))
+    blob[:112] = hdr
+    blob[off_pages:off_pages + len(texblob)] = texblob
+    blob[off_batches:off_batches + len(bblob)] = bblob
+    blob[off_verts:] = vblob
+    with open(out_path, 'wb') as f:
+        f.write(blob)
+    return dict(style=st['name'], tris=tris, pages=len(recs), kb=len(blob) // 1024)
+
+
+# ------------------------------------------------------------ main -----------
+def main():
+    root, out = sys.argv[1], sys.argv[2]
+    args = sys.argv[3:]
+    tracks = cars = None
+    for i, a in enumerate(args):
+        if a == '--tracks':
+            tracks = [t for t in args[i + 1].split(',') if t and t != 'none']
+        if a == '--cars':
+            cars = [c for c in args[i + 1].split(',') if c and c != 'none']
+    tdir = os.path.join(root, 'GameData', 'Track')
+    cdir = os.path.join(root, 'GameData', 'CarModel')
+    if tracks is None:
+        tracks = sorted(f[:-4] for f in os.listdir(tdir) if f.lower().endswith('.crp'))
+    if cars is None:
+        cars = sorted(f[:-4] for f in os.listdir(cdir) if f.lower().endswith('.crp'))
+    os.makedirs(os.path.join(out, 'tracks'), exist_ok=True)
+    os.makedirs(os.path.join(out, 'cars'), exist_ok=True)
+    for t in tracks:
+        print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
+    for c in cars:
+        print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
+    alltr = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'tracks')) if f.endswith('.trk'))
+    allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
+    with open(os.path.join(out, 'index.txt'), 'w') as f:
+        f.write('tracks\n' + ''.join(t + '\n' for t in alltr) + 'cars\n' + ''.join(c + '\n' for c in allcar))
+
+
+if __name__ == '__main__':
+    main()

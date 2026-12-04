@@ -1,0 +1,692 @@
+{
+ "alps": {
+  "tris_total": 57138,
+  "road_tris": 8846,
+  "near_road_scenery_tris": 28280,
+  "road_edge_median_m": 7.232439041137695,
+  "road_edge_p95_m": 9.036277770996094,
+  "road_share_gt_8m": 0.1600723490843319,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 42464.0,
+    "near_tris": 577656.0,
+    "track_total": 640132.0
+   },
+   "6.0": {
+    "road_tris": 35228.0,
+    "near_tris": 282514.0,
+    "track_total": 337754.0
+   },
+   "8.0": {
+    "road_tris": 13094.0,
+    "near_tris": 174860.0,
+    "track_total": 207966.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 842.0,
+    "p95": 1460.1999999999998,
+    "tess6_median": 4794.5,
+    "tess6_p95": 12403.699999999995
+   },
+   "400": {
+    "median": 1763.5,
+    "p95": 3025.499999999999,
+    "tess6_median": 9607.5,
+    "tess6_p95": 24852.399999999998
+   },
+   "800": {
+    "median": 3990.5,
+    "p95": 6641.449999999999,
+    "tess6_median": 19799.5,
+    "tess6_p95": 51471.69999999999
+   }
+  },
+  "cameras": 518
+ },
+ "autobahn": {
+  "tris_total": 61583,
+  "road_tris": 14720,
+  "near_road_scenery_tris": 31886,
+  "road_edge_median_m": 8.485295295715332,
+  "road_edge_p95_m": 10.816269874572754,
+  "road_share_gt_8m": 0.9308423913043479,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 127572.0,
+    "near_tris": 507843.0,
+    "track_total": 650392.0
+   },
+   "6.0": {
+    "road_tris": 58652.0,
+    "near_tris": 261258.0,
+    "track_total": 334887.0
+   },
+   "8.0": {
+    "road_tris": 55868.0,
+    "near_tris": 150464.0,
+    "track_total": 221309.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 805.0,
+    "p95": 1565.9499999999998,
+    "tess6_median": 4317.5,
+    "tess6_p95": 9469.0
+   },
+   "400": {
+    "median": 1857.0,
+    "p95": 2950.7,
+    "tess6_median": 9196.5,
+    "tess6_p95": 20666.6
+   },
+   "800": {
+    "median": 4362.5,
+    "p95": 6779.349999999999,
+    "tess6_median": 21819.0,
+    "tess6_p95": 45147.049999999996
+   }
+  },
+  "cameras": 532
+ },
+ "canyon": {
+  "tris_total": 53743,
+  "road_tris": 8817,
+  "near_road_scenery_tris": 35607,
+  "road_edge_median_m": 8.485013008117676,
+  "road_edge_p95_m": 10.34919261932373,
+  "road_share_gt_8m": 0.8376998979244641,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 72198.0,
+    "near_tris": 3083243.0,
+    "track_total": 3164760.0
+   },
+   "6.0": {
+    "road_tris": 35013.0,
+    "near_tris": 1437367.0,
+    "track_total": 1481699.0
+   },
+   "8.0": {
+    "road_tris": 30975.0,
+    "near_tris": 839856.0,
+    "track_total": 880150.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1002.5,
+    "p95": 1621.1999999999996,
+    "tess6_median": 27752.0,
+    "tess6_p95": 53880.35
+   },
+   "400": {
+    "median": 2228.0,
+    "p95": 3959.499999999999,
+    "tess6_median": 53375.0,
+    "tess6_p95": 119926.24999999997
+   },
+   "800": {
+    "median": 4579.5,
+    "p95": 10055.899999999996,
+    "tess6_median": 111473.5,
+    "tess6_p95": 304356.7999999999
+   }
+  },
+  "cameras": 444
+ },
+ "castle": {
+  "tris_total": 107533,
+  "road_tris": 13124,
+  "near_road_scenery_tris": 80243,
+  "road_edge_median_m": 8.41615104675293,
+  "road_edge_p95_m": 10.88441276550293,
+  "road_share_gt_8m": 0.5917403230722341,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 91326.0,
+    "near_tris": 1967187.0,
+    "track_total": 2072679.0
+   },
+   "6.0": {
+    "road_tris": 52496.0,
+    "near_tris": 949529.0,
+    "track_total": 1016191.0
+   },
+   "8.0": {
+    "road_tris": 36422.0,
+    "near_tris": 590419.0,
+    "track_total": 641007.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1050.5,
+    "p95": 2039.0,
+    "tess6_median": 10452.0,
+    "tess6_p95": 21509.149999999983
+   },
+   "400": {
+    "median": 2282.0,
+    "p95": 4860.949999999999,
+    "tess6_median": 23586.0,
+    "tess6_p95": 42076.15
+   },
+   "800": {
+    "median": 5847.0,
+    "p95": 12924.199999999999,
+    "tess6_median": 59992.0,
+    "tess6_p95": 103460.65
+   }
+  },
+  "cameras": 824
+ },
+ "coastal": {
+  "tris_total": 45326,
+  "road_tris": 6777,
+  "near_road_scenery_tris": 26268,
+  "road_edge_median_m": 8.4852294921875,
+  "road_edge_p95_m": 8.701945304870605,
+  "road_share_gt_8m": 0.9715213221189317,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 60028.0,
+    "near_tris": 1358002.0,
+    "track_total": 1430311.0
+   },
+   "6.0": {
+    "road_tris": 27069.0,
+    "near_tris": 645679.0,
+    "track_total": 685029.0
+   },
+   "8.0": {
+    "road_tris": 26529.0,
+    "near_tris": 376531.0,
+    "track_total": 415341.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 947.0,
+    "p95": 1223.25,
+    "tess6_median": 12391.0,
+    "tess6_p95": 32937.100000000006
+   },
+   "400": {
+    "median": 1978.0,
+    "p95": 2714.9500000000003,
+    "tess6_median": 24656.5,
+    "tess6_p95": 57570.350000000006
+   },
+   "800": {
+    "median": 4123.5,
+    "p95": 5738.7,
+    "tess6_median": 46687.0,
+    "tess6_p95": 119537.35
+   }
+  },
+  "cameras": 360
+ },
+ "farmland": {
+  "tris_total": 60998,
+  "road_tris": 9226,
+  "near_road_scenery_tris": 39505,
+  "road_edge_median_m": 8.485271453857422,
+  "road_edge_p95_m": 8.678539276123047,
+  "road_share_gt_8m": 0.9720355517017125,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 81744.0,
+    "near_tris": 1406260.0,
+    "track_total": 1500271.0
+   },
+   "6.0": {
+    "road_tris": 36877.0,
+    "near_tris": 668922.0,
+    "track_total": 718066.0
+   },
+   "8.0": {
+    "road_tris": 36130.0,
+    "near_tris": 392907.0,
+    "track_total": 441304.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 912.5,
+    "p95": 1992.6499999999996,
+    "tess6_median": 7256.5,
+    "tess6_p95": 42254.1
+   },
+   "400": {
+    "median": 1876.5,
+    "p95": 4046.199999999999,
+    "tess6_median": 14682.0,
+    "tess6_p95": 79560.74999999999
+   },
+   "800": {
+    "median": 3971.5,
+    "p95": 8626.649999999998,
+    "tess6_median": 31976.0,
+    "tess6_p95": 140689.79999999996
+   }
+  },
+  "cameras": 478
+ },
+ "foothills": {
+  "tris_total": 55818,
+  "road_tris": 7557,
+  "near_road_scenery_tris": 30882,
+  "road_edge_median_m": 8.452141761779785,
+  "road_edge_p95_m": 8.683743476867676,
+  "road_share_gt_8m": 0.7847029244409157,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 59878.0,
+    "near_tris": 856016.0,
+    "track_total": 933273.0
+   },
+   "6.0": {
+    "road_tris": 30138.0,
+    "near_tris": 411411.0,
+    "track_total": 458928.0
+   },
+   "8.0": {
+    "road_tris": 25347.0,
+    "near_tris": 248247.0,
+    "track_total": 290973.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1006.5,
+    "p95": 1861.35,
+    "tess6_median": 8317.0,
+    "tess6_p95": 21870.75
+   },
+   "400": {
+    "median": 2126.0,
+    "p95": 4489.599999999996,
+    "tess6_median": 15855.0,
+    "tess6_p95": 46201.049999999996
+   },
+   "800": {
+    "median": 4364.5,
+    "p95": 8941.449999999992,
+    "tess6_median": 30877.0,
+    "tess6_p95": 91624.7
+   }
+  },
+  "cameras": 394
+ },
+ "forest": {
+  "tris_total": 61739,
+  "road_tris": 7850,
+  "near_road_scenery_tris": 38016,
+  "road_edge_median_m": 8.457489967346191,
+  "road_edge_p95_m": 10.000019073486328,
+  "road_share_gt_8m": 0.7915923566878981,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 62470.0,
+    "near_tris": 3832988.0,
+    "track_total": 3911331.0
+   },
+   "6.0": {
+    "road_tris": 31361.0,
+    "near_tris": 1780273.0,
+    "track_total": 1827507.0
+   },
+   "8.0": {
+    "road_tris": 26492.0,
+    "near_tris": 1047194.0,
+    "track_total": 1089559.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1059.5,
+    "p95": 1767.6,
+    "tess6_median": 36712.0,
+    "tess6_p95": 71769.04999999999
+   },
+   "400": {
+    "median": 2176.0,
+    "p95": 4754.349999999999,
+    "tess6_median": 59981.0,
+    "tess6_p95": 201602.44999999998
+   },
+   "800": {
+    "median": 4760.5,
+    "p95": 13052.199999999997,
+    "tess6_median": 130608.5,
+    "tess6_p95": 508870.6499999999
+   }
+  },
+  "cameras": 478
+ },
+ "industrial": {
+  "tris_total": 82690,
+  "road_tris": 10632,
+  "near_road_scenery_tris": 60054,
+  "road_edge_median_m": 8.485352516174316,
+  "road_edge_p95_m": 10.844552040100098,
+  "road_share_gt_8m": 0.8912716328066215,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 89908.0,
+    "near_tris": 2836590.0,
+    "track_total": 2938502.0
+   },
+   "6.0": {
+    "road_tris": 42468.0,
+    "near_tris": 1353914.0,
+    "track_total": 1408386.0
+   },
+   "8.0": {
+    "road_tris": 39060.0,
+    "near_tris": 800437.0,
+    "track_total": 851501.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1242.5,
+    "p95": 1602.25,
+    "tess6_median": 19284.5,
+    "tess6_p95": 43777.75
+   },
+   "400": {
+    "median": 2513.0,
+    "p95": 3745.55,
+    "tess6_median": 41027.5,
+    "tess6_p95": 80602.85
+   },
+   "800": {
+    "median": 5456.5,
+    "p95": 8885.500000000002,
+    "tess6_median": 89525.5,
+    "tess6_p95": 170382.40000000002
+   }
+  },
+  "cameras": 564
+ },
+ "monaco1": {
+  "tris_total": 30478,
+  "road_tris": 3658,
+  "near_road_scenery_tris": 19831,
+  "road_edge_median_m": 8.498915672302246,
+  "road_edge_p95_m": 11.661262512207031,
+  "road_share_gt_8m": 0.824220885729907,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 30706.0,
+    "near_tris": 597977.0,
+    "track_total": 635672.0
+   },
+   "6.0": {
+    "road_tris": 14391.0,
+    "near_tris": 290245.0,
+    "track_total": 311625.0
+   },
+   "8.0": {
+    "road_tris": 12827.0,
+    "near_tris": 170945.0,
+    "track_total": 190761.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1403.5,
+    "p95": 2235.5499999999997,
+    "tess6_median": 10558.5,
+    "tess6_p95": 32989.5
+   },
+   "400": {
+    "median": 2716.5,
+    "p95": 5277.3,
+    "tess6_median": 23995.0,
+    "tess6_p95": 71666.34999999999
+   },
+   "800": {
+    "median": 5332.0,
+    "p95": 11818.55,
+    "tess6_median": 46931.5,
+    "tess6_p95": 137844.25
+   }
+  },
+  "cameras": 172
+ },
+ "monaco2": {
+  "tris_total": 32595,
+  "road_tris": 3661,
+  "near_road_scenery_tris": 22331,
+  "road_edge_median_m": 8.492170333862305,
+  "road_edge_p95_m": 10.913976669311523,
+  "road_share_gt_8m": 0.8497678229991805,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 30172.0,
+    "near_tris": 806954.0,
+    "track_total": 843729.0
+   },
+   "6.0": {
+    "road_tris": 14017.0,
+    "near_tris": 388481.0,
+    "track_total": 409101.0
+   },
+   "8.0": {
+    "road_tris": 12994.0,
+    "near_tris": 229646.0,
+    "track_total": 249243.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1522.5,
+    "p95": 2421.1999999999994,
+    "tess6_median": 18638.0,
+    "tess6_p95": 43981.299999999996
+   },
+   "400": {
+    "median": 3265.0,
+    "p95": 6045.249999999999,
+    "tess6_median": 42125.5,
+    "tess6_p95": 94321.99999999999
+   },
+   "800": {
+    "median": 5798.5,
+    "p95": 13599.75,
+    "tess6_median": 75006.0,
+    "tess6_p95": 194229.39999999997
+   }
+  },
+  "cameras": 170
+ },
+ "monaco3": {
+  "tris_total": 37706,
+  "road_tris": 4417,
+  "near_road_scenery_tris": 26649,
+  "road_edge_median_m": 8.491731643676758,
+  "road_edge_p95_m": 11.517691612243652,
+  "road_share_gt_8m": 0.8105048675571654,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 35916.0,
+    "near_tris": 1237307.0,
+    "track_total": 1279863.0
+   },
+   "6.0": {
+    "road_tris": 16831.0,
+    "near_tris": 587208.0,
+    "track_total": 610679.0
+   },
+   "8.0": {
+    "road_tris": 15157.0,
+    "near_tris": 349558.0,
+    "track_total": 371355.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1633.5,
+    "p95": 2449.0,
+    "tess6_median": 27815.5,
+    "tess6_p95": 51652.15
+   },
+   "400": {
+    "median": 3630.0,
+    "p95": 6331.549999999999,
+    "tess6_median": 59323.5,
+    "tess6_p95": 111037.45
+   },
+   "800": {
+    "median": 6930.0,
+    "p95": 14745.849999999999,
+    "tess6_median": 128959.0,
+    "tess6_p95": 258166.69999999998
+   }
+  },
+  "cameras": 184
+ },
+ "monaco4": {
+  "tris_total": 45452,
+  "road_tris": 5084,
+  "near_road_scenery_tris": 32883,
+  "road_edge_median_m": 8.485452651977539,
+  "road_edge_p95_m": 10.879195213317871,
+  "road_share_gt_8m": 0.8330055074744296,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 41475.0,
+    "near_tris": 1331792.0,
+    "track_total": 1380752.0
+   },
+   "6.0": {
+    "road_tris": 19229.0,
+    "near_tris": 637089.0,
+    "track_total": 663803.0
+   },
+   "8.0": {
+    "road_tris": 17789.0,
+    "near_tris": 377256.0,
+    "track_total": 402530.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1580.5,
+    "p95": 2558.5999999999995,
+    "tess6_median": 23329.0,
+    "tess6_p95": 51016.35
+   },
+   "400": {
+    "median": 3830.0,
+    "p95": 6593.95,
+    "tess6_median": 54390.5,
+    "tess6_p95": 115060.04999999993
+   },
+   "800": {
+    "median": 7870.0,
+    "p95": 16495.55,
+    "tess6_median": 115705.5,
+    "tess6_p95": 257952.79999999987
+   }
+  },
+  "cameras": 228
+ },
+ "monaco5": {
+  "tris_total": 32240,
+  "road_tris": 3594,
+  "near_road_scenery_tris": 22594,
+  "road_edge_median_m": 8.499430656433105,
+  "road_edge_p95_m": 10.920199394226074,
+  "road_share_gt_8m": 0.8742348358375069,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 30083.0,
+    "near_tris": 896392.0,
+    "track_total": 932527.0
+   },
+   "6.0": {
+    "road_tris": 13965.0,
+    "near_tris": 430568.0,
+    "track_total": 450585.0
+   },
+   "8.0": {
+    "road_tris": 13020.0,
+    "near_tris": 253556.0,
+    "track_total": 272628.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1493.0,
+    "p95": 2234.2,
+    "tess6_median": 18434.0,
+    "tess6_p95": 52586.04999999997
+   },
+   "400": {
+    "median": 3038.5,
+    "p95": 5094.549999999999,
+    "tess6_median": 33325.0,
+    "tess6_p95": 100508.09999999999
+   },
+   "800": {
+    "median": 5067.5,
+    "p95": 11228.249999999996,
+    "tess6_median": 59413.0,
+    "tess6_p95": 199639.44999999998
+   }
+  },
+  "cameras": 170
+ },
+ "skidpad": {
+  "tris_total": 9665,
+  "road_tris": 1124,
+  "near_road_scenery_tris": 4585,
+  "road_edge_median_m": 9.689517974853516,
+  "road_edge_p95_m": 9.847460746765137,
+  "road_share_gt_8m": 1.0,
+  "tessellated": {
+   "4.0": {
+    "road_tris": 10116.0,
+    "near_tris": 29803.0,
+    "track_total": 43875.0
+   },
+   "6.0": {
+    "road_tris": 4496.0,
+    "near_tris": 16442.0,
+    "track_total": 24894.0
+   },
+   "8.0": {
+    "road_tris": 4496.0,
+    "near_tris": 11039.0,
+    "track_total": 19491.0
+   }
+  },
+  "per_frame": {
+   "200": {
+    "median": 1031.5,
+    "p95": 1432.25,
+    "tess6_median": 3272.5,
+    "tess6_p95": 3787.95
+   },
+   "400": {
+    "median": 1607.0,
+    "p95": 2470.45,
+    "tess6_median": 5457.5,
+    "tess6_p95": 6325.2
+   },
+   "800": {
+    "median": 1621.0,
+    "p95": 2481.0,
+    "tess6_median": 5471.0,
+    "tess6_p95": 6339.4
+   }
+  },
+  "cameras": 72
+ }
+}

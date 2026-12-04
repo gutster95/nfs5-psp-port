@@ -1,0 +1,141 @@
+"""NFS5 CRP geometry reader shared by the converters.
+
+CRP (after RefPack): header 'Car '/'Trak' | u32 | u32 nmisc | u32, then one 16-byte 'Arti'
+entry per article (part): +8 number of part-table entries, +12 offset of the part table in
+16-byte units relative to the article entry. Part tables of different articles overlap.
+
+Part-table entry: u16 level, char[2] id (stored reversed), u32 len<<8|flags, u32 count,
+u32 offset relative to the entry.
+  level of vt/uv/df/nm/$n/tr = LOD (cars 1..7, tracks 0..2); higher bits = animation frame
+  (tracks, 0x10 steps), 0x80xx = damaged car vertices.
+  level of pr = LOD<<12 | piece.
+
+'pr' block: +0 flags, +4 u16 material, +8 bounding sphere, +0x28 n info rows,
++0x2C n index rows; info rows (16 bytes) at +0x30: u32 id, u32 byte offset into the data
+entry, u32 (type<<16 | byte length), u32 ?; type 0 = vertices (16 B), 1 = normals (16 B),
+2 = uv (8 B), 3 = colours (4 B, BGRA, one per index), other = culling. The block ends with
+count u8 vertex indices followed by count u8 uv indices, relative to the row offsets.
+"""
+import struct
+
+import numpy as np
+
+ROW_SIZE = {0: 16, 1: 16, 2: 8, 3: 4}
+
+
+def articles(d):
+    """Yield (name, entries); entries = list of (level, id, lenflags, count, target)."""
+    a = 0
+    while d[16 + a * 16:20 + a * 16] == b'itrA':
+        ap = 16 + a * 16
+        n, off = struct.unpack_from('<II', d, ap + 8)
+        ents, name = [], ''
+        for k in range(n):
+            e = ap + off * 16 + k * 16
+            raw = d[e:e + 4]
+            lv = struct.unpack_from('<H', d, e)[0]
+            lf, cnt, rel = struct.unpack_from('<III', d, e + 4)
+            t = e + rel
+            if raw == b'emaN':
+                cid = b'Na'
+                name = d[t:t + (lf >> 8)].split(b'\0')[0].decode('latin1').strip()
+            elif raw == b'esaB':
+                cid = b'Ba'
+            else:
+                cid = raw[2:4][::-1]
+            ents.append((lv, cid, lf, cnt, t))
+        yield name, ents
+        a += 1
+
+
+def misc(d):
+    """Yield (raw id, length, count, target) of the misc table after the articles."""
+    p = 16
+    while d[p:p + 4] == b'itrA':
+        p += 16
+    for i in range(struct.unpack_from('<I', d, 8)[0]):
+        e = p + i * 16
+        lf, cnt, rel = struct.unpack_from('<III', d, e + 4)
+        yield d[e:e + 4], lf >> 8, cnt, e + rel
+
+
+def _entry(ents, cid, lod):
+    for lv, c, lf, cnt, t in ents:
+        if c == cid and lv == lod:
+            return cnt, t
+    return None
+
+
+def lods(ents):
+    return sorted({lv >> 12 for lv, c, *_ in ents if c == b'pr'})
+
+
+def mesh(d, ents, lod):
+    """Triangle pieces of one article at one LOD: list of dicts with
+    mat, pos[N,3] (original left-handed space), uv[N,2], col[N,4] RGBA or None, n[N,3] or None.
+    N is a multiple of 3 (triangle list)."""
+    out = []
+    data = {c: _entry(ents, c, lod) for c in (b'vt', b'nm', b'uv', b'df')}
+    if data[b'vt'] is None:
+        return out
+    for lv, cid, lf, cnt, t in ents:
+        if cid != b'pr' or lv >> 12 != lod:
+            continue
+        blen = lf >> 8
+        mat = struct.unpack_from('<H', d, t + 4)[0]
+        nif = struct.unpack_from('<I', d, t + 0x28)[0]
+        base = {}
+        for r in range(nif):
+            off, tl = struct.unpack_from('<II', d, t + 0x34 + 16 * r)
+            typ = tl >> 16
+            if typ in ROW_SIZE:
+                base[typ] = off // ROW_SIZE[typ]
+        n3 = (cnt // 3) * 3
+        vi = np.frombuffer(d, np.uint8, n3, t + blen - 2 * cnt).astype(np.int32) + base.get(0, 0)
+        ui = np.frombuffer(d, np.uint8, n3, t + blen - cnt).astype(np.int32) + base.get(2, 0)
+        vcnt, vt = data[b'vt']
+        vtx = np.frombuffer(d, '<f4', vcnt * 4, vt).reshape(vcnt, 4)[:, :3]
+        ok = (vi < vcnt).reshape(-1, 3).all(axis=1)
+        uv = None
+        if data[b'uv']:
+            ucnt, ut = data[b'uv']
+            uvs = np.frombuffer(d, '<f4', ucnt * 2, ut).reshape(ucnt, 2)
+            ok &= (ui < ucnt).reshape(-1, 3).all(axis=1)
+        nrm = None
+        if data[b'nm'] and data[b'nm'][0] == vcnt:
+            ncnt, nt = data[b'nm']
+            nrm_all = np.frombuffer(d, '<f4', ncnt * 4, nt).reshape(ncnt, 4)[:, :3]
+        sel = np.repeat(ok, 3)
+        if not sel.any():
+            continue
+        vi, ui = vi[sel], ui[sel]
+        pos = vtx[vi]
+        if data[b'uv']:
+            uv = uvs[ui]
+        if data[b'nm'] and data[b'nm'][0] == vcnt:
+            nrm = nrm_all[vi]
+        col = None
+        if data[b'df'] and 3 in base:
+            dcnt, dt = data[b'df']
+            c0 = base[3]
+            if c0 + n3 <= dcnt:
+                col = np.frombuffer(d, np.uint8, n3 * 4, dt + c0 * 4).reshape(n3, 4)[sel][:, [2, 1, 0, 3]]
+        out.append(dict(mat=mat, pos=pos, uv=uv if uv is not None else np.zeros((len(pos), 2), np.float32),
+                        col=col, n=nrm, dropped=int((~ok).sum())))
+    return out
+
+
+def transform(d, ents, lod):
+    """4x4 row-vector matrix of the article at this LOD (translation in row 3), or None."""
+    e = _entry(ents, b'tr', lod)
+    if e is None:
+        return None
+    return np.array(struct.unpack_from('<16f', d, e[1]), np.float32).reshape(4, 4)
+
+
+def base_info(d, ents):
+    """(geometry index, type index, level-index flags) from the Base entry."""
+    for lv, c, lf, cnt, t in ents:
+        if c == b'Ba':
+            return d[t + 0x44], d[t + 0x45], d[t + 0x4E]
+    return None
