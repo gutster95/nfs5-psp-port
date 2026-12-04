@@ -82,10 +82,14 @@ void vehicle_matrices(const Vehicle *v, float *body, float wheel[4][16]);
 typedef struct {
     float zone[4];         /* 0 .. 1 */
     Vert *buf;             /* deformed LOD 0/1 vertices, allocated on the first hit */
-    int dirty;
+    int dirty;             /* 2 = new hit (restart the pass), 1 = pass in progress */
+    uint32_t cursor;       /* next vertex of the current pass */
+    int ready;             /* buf holds a complete pass */
 } CarDamage;
 void damage_hit(CarDamage *d, float hit[4]);                 /* consumes Vehicle.hit */
-int damage_update(CarDamage *d, const CarModel *m);          /* rebuilds the vertices if needed; 1 = rebuilt */
+/* rebuilds up to `budget` vertices; returns vertices done, *done = 1 when a pass completed */
+int damage_update(CarDamage *d, const CarModel *m, int budget, int *done);
+#define damage_verts(d) ((d)->ready ? (const Vert *)(d)->buf : (const Vert *)0)
 void damage_free(CarDamage *d);
 
 /* ---- AI (ai.c) ---- */

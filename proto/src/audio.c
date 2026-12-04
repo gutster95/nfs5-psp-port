@@ -226,7 +226,8 @@ static void mix_stream(const Bank *b, int si, uint32_t *ppos, float ratio, int g
     *ppos = pos;
 }
 
-static void mix_voice(Voice *vo) {
+/* maxslot: samples per set allowed for this voice (the strongest ones); 0 = silent (fades out) */
+static void mix_voice(Voice *vo, int maxslot) {
     int bi = vo->bank;
     memset(s_mono, 0, sizeof(s_mono));
     int any = 0;
@@ -243,19 +244,36 @@ static void mix_voice(Voice *vo) {
         int mode = vo->mode;                 /* 0 player exterior, 1 opponent, 2 cockpit */
         int t0 = mode == 2 ? 2 : 0, nslot = mode == 0 ? 8 : 4;
         float scale = mode == 0 ? 0.40f : 0.55f;
+        float audible = vo->vol > vo->cur_vol ? vo->vol : vo->cur_vol;
         for (int set = 0; set < 2; set++) {
             int t = t0 + set;
             const SndTable *tab = &b->tab[t];
             float w = set == 0 ? load : 1.0f - load;
+            int gs[8];
             for (int k = 0; k < 8; k++) {
-                int si = tab->idx[k], g1 = 0;
+                int si = tab->idx[k];
+                gs[k] = 0;
                 if (k < nslot && si >= 0 && si < b->nsamp) {
                     float v = (tab->vol[k][i0] + (tab->vol[k][i1] - tab->vol[k][i0]) * fr) * (1.0f / 127.0f);
-                    g1 = (int)(v * w * scale * 32767.0f);
+                    gs[k] = (int)(v * w * scale * 32767.0f);
                 }
+            }
+            if (maxslot < nslot) {
+                /* keep only the maxslot strongest samples of this set */
+                int drop[8];
+                for (int k = 0; k < 8; k++) {
+                    int stronger = 0;
+                    for (int j = 0; j < 8; j++) stronger += gs[j] > gs[k] || (gs[j] == gs[k] && j < k);
+                    drop[k] = stronger >= maxslot;
+                }
+                for (int k = 0; k < 8; k++) if (drop[k]) gs[k] = 0;
+            }
+            for (int k = 0; k < 8; k++) {
+                int si = tab->idx[k], g1 = gs[k];
                 int g0 = vo->gain[t][k];
                 vo->gain[t][k] = g1;
-                if (g0 < 64 && g1 < 64) { vo->pos[t][k] = 0xFFFFFFFFu; continue; }
+                /* inaudible at this distance (gain x voice volume below -54 dB): skip */
+                if (g0 * audible < 64 && g1 * audible < 64) { vo->pos[t][k] = 0xFFFFFFFFu; continue; }
                 float ratio = rpm / b->rec[si < 0 ? 0 : si].rpm;
                 if (ratio < 0.25f) ratio = 0.25f;
                 if (ratio > 3.0f) ratio = 3.0f;
@@ -289,12 +307,25 @@ static void mix_voice(Voice *vo) {
 }
 
 static volatile float s_streams_avg;
+#define FULL_VOICES 3
+#define QUIET 0.04f
 
 static void mix_block(int16_t *out) {
     memset(s_acc, 0, sizeof(s_acc));
     int nv = s_nvoices;
     s_streams = 0;
-    for (int v = 0; v < nv; v++) mix_voice(&s_v[v]);
+    /* stream budget: the player gets all samples, the FULL_VOICES loudest others 4, the rest 2 per set,
+       voices quieter than QUIET none (they fade out over one block) */
+    for (int v = 0; v < nv; v++) {
+        int maxslot = 8;
+        if (v > 0) {
+            float a = s_v[v].vol;
+            int louder = 0;
+            for (int j = 1; j < nv; j++) louder += s_v[j].vol > a || (s_v[j].vol == a && j < v);
+            maxslot = a < QUIET ? 0 : louder < FULL_VOICES ? 4 : 2;
+        }
+        mix_voice(&s_v[v], maxslot);
+    }
     if (s_fx_blob) mix_shots();
     music_mix(s_acc, BLOCK, RATE);
     s_streams_avg = s_streams_avg * 0.95f + s_streams * 0.05f;

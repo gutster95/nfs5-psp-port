@@ -219,6 +219,7 @@ static int load_car_sound(const char *car) {
 static Vehicle g_veh[MAX_CARS];
 static AiDriver g_ai[MAX_CARS];
 static CarDamage g_dmg[MAX_CARS];
+#define DMG_VERTS_PER_FRAME 2500   /* deformed vertices rebuilt per frame (a car has ~9k in LOD 0/1) */
 static RoadGrid g_road;
 static int g_nrc;          /* racers: vehicles 0 .. g_nrc-1 */
 static int g_ntr;          /* traffic: vehicles g_nrc .. g_nrc+g_ntr-1 */
@@ -535,10 +536,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             if (steps == 12) phys_acc = 0;
             /* damage: impacts of this frame -> zones; deformed vertices rebuilt only for cars that were hit */
             uint64_t t_d0 = now_us();
+            int budget = DMG_VERTS_PER_FRAME;   /* player first, then the others in order */
             for (int i = 0; i < nsim; i++) {
                 for (int z = 0; z < 4; z++) if (g_veh[i].hit[z] > impact[i]) impact[i] = g_veh[i].hit[z];
                 damage_hit(&g_dmg[i], g_veh[i].hit);
-                dmg_frame += damage_update(&g_dmg[i], &g_models[i]);
+                budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
             }
             dmg_ms = (now_us() - t_d0) * 1e-3f;
             race_time += dt;
@@ -566,7 +568,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             in.cars[i].model = &g_models[i];
             in.cars[i].clut = g_cluts[i];
             vehicle_matrices(&g_veh[i], in.cars[i].m, in.cars[i].wm);
-            in.cars[i].dverts = g_dmg[i].buf;
+            in.cars[i].dverts = damage_verts(&g_dmg[i]);
         }
 
         /* ---- engine sounds ---- */
@@ -656,7 +658,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         bench.sum_sim += sim_ms; if (sim_ms > bench.max_sim) bench.max_sim = sim_ms;
                         bench.sum_audio += audio_cpu_ms();
                         bench.dmg_updates += dmg_frame;
-                        if (dmg_frame && dmg_ms > bench.max_dmg) bench.max_dmg = dmg_ms;
+                        if (dmg_ms > bench.max_dmg) bench.max_dmg = dmg_ms;
                         if (use_me) { float w = me_wait_ms(); bench.sum_wait += w; if (w > bench.max_wait) bench.max_wait = w; }
                         bench.sum_ge += ge_ms; if (ge_ms > bench.max_ge) bench.max_ge = ge_ms;
                         bench.sum_tris += ps->tris; if (ps->tris > bench.max_tris) bench.max_tris = ps->tris;
