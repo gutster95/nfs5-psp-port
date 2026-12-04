@@ -2,7 +2,7 @@
 # Runs the prototype on a real PSP through PSPLink (Git Bash on Windows).
 # Needs: PSP on USB with PSPLink running ("PSP Type B", libusb-win32 driver).
 # host0:/ = proto/psplink_host (nfs5proto.prx + data/; results.txt and shot_*.bmp are written there).
-#   proto/psp-run.sh [bench|shots|free] [seconds] [tracks]
+#   proto/psp-run.sh [bench|shots|free] [seconds] [tracks] [traffic cars]
 #   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
 #   shots: screenshots of [tracks] (default all) with clip on/off
 #   free: no autotest; menu, runs until START is pressed in the menu
@@ -13,20 +13,22 @@ HOST="$PROJ/proto/psplink_host"
 MODE="${1:-bench}"
 SECS="${2:-240}"
 TRACKS="${3:-}"
+TRAFFIC="${4:-0}"
 
 cp "$PROJ/proto/src/nfs5proto.prx" "$HOST/"
 mkdir -p "$HOST/data/tracks" "$HOST/data/cars"
 cp -u "$PROJ/proto/data/index.txt" "$HOST/data/"
 cp -u "$PROJ"/proto/data/tracks/*.trk "$HOST/data/tracks/"
 cp -u "$PROJ"/proto/data/cars/*.car "$PROJ"/proto/data/cars/*.sim "$HOST/data/cars/"
-mkdir -p "$HOST/data/sound" && cp -u "$PROJ"/proto/data/sound/* "$HOST/data/sound/"
+mkdir -p "$HOST/data/sound" "$HOST/data/music" && cp -u "$PROJ"/proto/data/sound/* "$HOST/data/sound/" && cp -u "$PROJ"/proto/data/music/* "$HOST/data/music/"
 rm -f "$HOST/results.txt" "$HOST"/shot_*.bmp "$HOST/track.bin" "$HOST/car.bin"
 case "$MODE" in
   bench) printf 'mode bench
+traffic %s
 tracks %s
 car 993
 seconds 20
-' "${TRACKS:-alps}" > "$HOST/autotest.txt" ;;
+' "$TRAFFIC" "${TRACKS:-alps}" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993

@@ -18,11 +18,16 @@ track.trk (version 2)
   verts (24 bytes): f32 u,v; u32 colour RGBA; f32 x,y,z   (right-handed: x mirrored)
   path: f32 x,y,z, fx,fy,fz per centre-line slice (6 m)
 sound/<bank>.snd: engine sound bank (see build_sound); sound/cars.txt: "<car> <bank>" per line
+sound/sfx.snd: effect sounds (see build_sfx), slot choice in sound/sfx.txt
+music/<id>.sch: the game's music streams, copied unchanged from GameData/Music/zzzymus.viv (EA SCHl: 'SCHl' PT
+  header, 'SCCl' block count, 'SCDl' blocks, 'SCEl' end; 32 kHz stereo EA-XA, see proto/src/music.c);
+  music/list.txt: "<id> <title>" per line, id = game01.., menu01.., win01.., lose01.., vic01
 
-car.car (version 2)
+car.car (version 3)
   header: 'NF5C', u32 version, u32 npages, u32 nbatches, u32 nverts, u32 off_pages, u32 off_batches,
           u32 off_verts, u32 lod_first[4], u32 lod_count[4], u32 npaints, u32 paints[8] RGBA, f32 radius,
-          u32 pad (to 112 bytes)
+          u32 off_damage (v3), pad (to 112 bytes)
+  damage (v3): per vertex i8 dx, dy, dz, pad: displacement of the fully dented car in 1/256 m (game data)
   batches (32 bytes): u32 first_vert, u32 nverts, i16 page, u16 flags, u8 part, u8 pad[3], f32 pivot x,y,z, u32 pad
           flags: 2 = blended; part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
   verts (24 bytes): f32 u,v; u32 colour (baked light); f32 x,y,z  (right-handed, front = +z, ground y = 0)
@@ -312,7 +317,7 @@ def build_car(root, car, out_path, style_idx=0):
             recs.append(_encode(a, pm, _palette([(a, pm)], 0), 0, k in blended_pages))
     light = np.array([0.35, 0.85, -0.4])
     light /= np.linalg.norm(light)
-    batches, verts = [], []
+    batches, verts, dmgs = [], [], []
     lod_first, lod_count = [], []
     nvert = 0
     radius = 0.0
@@ -343,6 +348,11 @@ def build_car(root, car, out_path, style_idx=0):
             rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
             rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
             verts.append(rec.tobytes())
+            dm = np.zeros((n, 4), np.float32)
+            if p.get('dmg') is not None:
+                dm[:, :3] = p['dmg'][order]
+                dm[:, 2] = -dm[:, 2]
+            dmgs.append(np.clip(np.round(dm * 256), -127, 127).astype(np.int8).tobytes())
             part = 0
             for key, (left, right) in WHEEL_PARTS.items():
                 if p['part'].startswith(key):
@@ -355,21 +365,23 @@ def build_car(root, car, out_path, style_idx=0):
             radius = max(radius, float(np.linalg.norm(pos, axis=1).max()))
         lod_count.append(len(batches) - lod_first[-1])
     paints = car_paints(root, car)
-    texblob, bblob, vblob = b''.join(recs), b''.join(batches), b''.join(verts)
+    texblob, bblob, vblob, dblob = b''.join(recs), b''.join(batches), b''.join(verts), b''.join(dmgs)
     off_pages = 112
     off_batches = off_pages + len(texblob)
     off_verts = off_batches + len(bblob)
     off_verts += -off_verts % 16
-    hdr = b'NF5C' + struct.pack('<7I', 2, len(recs), len(batches), nvert, off_pages, off_batches, off_verts)
+    off_dmg = off_verts + len(vblob)
+    hdr = b'NF5C' + struct.pack('<7I', 3, len(recs), len(batches), nvert, off_pages, off_batches, off_verts)
     hdr += struct.pack('<4I', *lod_first) + struct.pack('<4I', *lod_count)
     hdr += struct.pack('<I', len(paints)) + struct.pack('<8I', *([rgba(c) for c in paints] + [0] * (8 - len(paints))))
-    hdr += struct.pack('<f', radius)
+    hdr += struct.pack('<f', radius) + struct.pack('<I', off_dmg)
     hdr += bytes(112 - len(hdr))
-    blob = bytearray(off_verts + len(vblob))
+    blob = bytearray(off_dmg + len(dblob))
     blob[:112] = hdr
     blob[off_pages:off_pages + len(texblob)] = texblob
     blob[off_batches:off_batches + len(bblob)] = bblob
-    blob[off_verts:] = vblob
+    blob[off_verts:off_dmg] = vblob
+    blob[off_dmg:] = dblob
     with open(out_path, 'wb') as f:
         f.write(blob)
     return dict(style=st['name'], tris=tris, pages=len(recs), kb=len(blob) // 1024)
@@ -493,6 +505,53 @@ def build_sound(root, bank, redline, out_path):
     return dict(samples=len(used), kb=(base + pos) // 1024)
 
 
+SFX_EVENTS = ('skid', 'scrape', 'impact')
+SFX_DEFAULT = (
+    '# effect  slot[,slot...] of GameData/Sounds/SND_coll.bnk. The slots have no names in the game files; these',
+    '# were guessed from the spectra (skid: tonal loop, scrape: noise loop, impact: one-shots). Edit and run',
+    '# convert.py again (--tracks none --cars none is enough).',
+    'skid 8',
+    'scrape 41',
+    'impact 48,49,53,57,61',
+)
+
+
+def build_sfx(root, out_dir):
+    """Effect sounds -> sound/sfx.snd: 'NF5X', u32 version 1, u32 nevents, u32 nsamples; per event u32 first
+    sample, u32 count (order: skid, scrape, impact); per sample <5I> data offset, length, loop start, loop end
+    (le <= ls: one-shot), rate; then int16 PCM. The slot choice comes from sound/sfx.txt (written once)."""
+    cfg = os.path.join(out_dir, 'sfx.txt')
+    if not os.path.exists(cfg):
+        with open(cfg, 'w') as fh:
+            fh.write(chr(10).join(SFX_DEFAULT) + chr(10))
+    want = {}
+    for line in open(cfg):
+        line = line.split('#')[0].split()
+        if len(line) == 2 and line[0] in SFX_EVENTS:
+            want[line[0]] = [int(x) for x in line[1].split(',') if x.strip()]
+    d = load_raw(os.path.join(root, 'GameData', 'Sounds', 'SND_coll.bnk'))
+    ents = ea.bank_entries(d)
+    events, recs, blobs, pos = [], [], [], 0
+    for ev in SFX_EVENTS:
+        slots = [k for k in want.get(ev, []) if k in ents]
+        events.append(struct.pack('<2I', len(recs), len(slots)))
+        for k in slots:
+            t = ents[k]
+            pcm = ea.decode(d, t)
+            ls, le = t.get(0x86, 0), t.get(0x87, 0)
+            if ev == 'impact' or le <= ls + 64 or le >= len(pcm):
+                ls, le = (0, 0) if ev == 'impact' else (0, len(pcm) - 1)
+            recs.append([pos, len(pcm), ls, le, ea.rate(t)])
+            blobs.append(pcm.astype('<i2').tobytes())
+            pos += len(pcm) * 2
+    base = 16 + 8 * len(events) + 20 * len(recs)
+    out = b'NF5X' + struct.pack('<3I', 1, len(events), len(recs)) + b''.join(events)
+    out += b''.join(struct.pack('<5I', r[0] + base, *r[1:]) for r in recs) + b''.join(blobs)
+    with open(os.path.join(out_dir, 'sfx.snd'), 'wb') as fh:
+        fh.write(out)
+    return dict(samples=len(recs), kb=len(out) // 1024)
+
+
 # ------------------------------------------------------------ main -----------
 def main():
     root, out = sys.argv[1], sys.argv[2]
@@ -533,6 +592,20 @@ def main():
             redline = struct.unpack_from('<f', sim, 148)[0] or 6500.0
             print('sound', b, 'for', c, build_sound(root, b, redline, os.path.join(out, 'sound', b + '.snd')),
                   flush=True)
+    print('sfx', build_sfx(root, os.path.join(out, 'sound')), flush=True)
+    # music: the streams stay in the game's format (decoded on the PSP)
+    mdir = os.path.join(out, 'music')
+    os.makedirs(mdir, exist_ok=True)
+    mus = ea.viv_files(load_raw(os.path.join(root, 'GameData', 'Music', 'zzzymus.viv')))
+    with open(os.path.join(mdir, 'list.txt'), 'w') as fh:
+        for name in sorted(mus):
+            mid = name.split('-')[0].lower()
+            dst = os.path.join(mdir, mid + '.sch')
+            if not os.path.exists(dst) or os.path.getsize(dst) != len(mus[name]):
+                with open(dst, 'wb') as f:
+                    f.write(mus[name])
+            fh.write(mid + ' ' + name.split('-', 1)[1].replace('-', ' / ') + chr(10))
+    print('music', len(mus), 'streams', flush=True)
     alltr = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'tracks')) if f.endswith('.trk'))
     allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
     with open(os.path.join(out, 'index.txt'), 'w') as f:

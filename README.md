@@ -14,10 +14,10 @@ Target hardware: PSP-3000 with custom firmware (333 MHz, extended memory).
 - Engine: software clipping against the near/side planes, sorting by texture, CPU/GE overlap,
   scene building on the Media Engine, VSync pacing (60/30 fps auto).
 - Driving: 4-wheel physics on the road mesh with the original car data (mass, gears, torque curve,
-  top speed), AI opponents, car-to-car collisions, engine sounds from the game's own sample banks, race HUD.
+  top speed), AI opponents, car-to-car collisions, engine sounds from the game's own sample banks, the game's music (streamed EA-XA), traffic in both directions, damage (the game's dent shapes), crash/skid/scrape sounds, race HUD.
 - Measured on a real PSP-3000 with 8 cars racing: 55–60 fps on 13 of 15 tracks, 40 fps on the two
   heaviest ones, never below 30 fps. Game logic and audio use about 3 ms of the main CPU per frame.
-- Not yet: music and other sound effects, menus and game modes, damage.
+- Not yet: menus and game modes, gear shift/horn sounds, damage effects on handling.
 
 ## Layout
 

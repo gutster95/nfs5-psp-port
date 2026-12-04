@@ -7,7 +7,8 @@ entry per article (part): +8 number of part-table entries, +12 offset of the par
 Part-table entry: u16 level, char[2] id (stored reversed), u32 len<<8|flags, u32 count,
 u32 offset relative to the entry.
   level of vt/uv/df/nm/$n/tr = LOD (cars 1..7, tracks 0..2); higher bits = animation frame
-  (tracks, 0x10 steps), 0x80xx = damaged car vertices.
+  (tracks, 0x10 steps), 0x8000|LOD = damage of car vertices: per-vertex displacement (x, y, z, 0) of the fully
+  dented part, same count and order as the vertices of that LOD.
   level of pr = LOD<<12 | piece.
 
 'pr' block: +0 flags, +4 u16 material, +8 bounding sphere, +0x28 n info rows,
@@ -72,7 +73,8 @@ def lods(ents):
 
 def mesh(d, ents, lod):
     """Triangle pieces of one article at one LOD: list of dicts with
-    mat, pos[N,3] (original left-handed space), uv[N,2], col[N,4] RGBA or None, n[N,3] or None.
+    mat, pos[N,3] (original left-handed space), uv[N,2], col[N,4] RGBA or None, n[N,3] or None,
+    dmg[N,3] damage displacement or None.
     N is a multiple of 3 (triangle list)."""
     out = []
     data = {c: _entry(ents, c, lod) for c in (b'vt', b'nm', b'uv', b'df')}
@@ -95,6 +97,10 @@ def mesh(d, ents, lod):
         ui = np.frombuffer(d, np.uint8, n3, t + blen - cnt).astype(np.int32) + base.get(2, 0)
         vcnt, vt = data[b'vt']
         vtx = np.frombuffer(d, '<f4', vcnt * 4, vt).reshape(vcnt, 4)[:, :3]
+        dmg_all = None
+        de = _entry(ents, b'vt', 0x8000 | lod)
+        if de is not None and de[0] == vcnt:
+            dmg_all = np.frombuffer(d, '<f4', vcnt * 4, de[1]).reshape(vcnt, 4)[:, :3]
         ok = (vi < vcnt).reshape(-1, 3).all(axis=1)
         uv = None
         if data[b'uv']:
@@ -121,7 +127,8 @@ def mesh(d, ents, lod):
             if c0 + n3 <= dcnt:
                 col = np.frombuffer(d, np.uint8, n3 * 4, dt + c0 * 4).reshape(n3, 4)[sel][:, [2, 1, 0, 3]]
         out.append(dict(mat=mat, pos=pos, uv=uv if uv is not None else np.zeros((len(pos), 2), np.float32),
-                        col=col, n=nrm, dropped=int((~ok).sum())))
+                        col=col, n=nrm, dmg=dmg_all[vi] if dmg_all is not None else None,
+                        dropped=int((~ok).sum())))
     return out
 
 

@@ -194,7 +194,7 @@ static int g_nmodels;
 static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
 
 typedef struct {
-    int track, car, opponents, view, me;
+    int track, car, opponents, view, me, traffic;
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -218,8 +218,26 @@ static int load_car_sound(const char *car) {
 }
 static Vehicle g_veh[MAX_CARS];
 static AiDriver g_ai[MAX_CARS];
+static CarDamage g_dmg[MAX_CARS];
 static RoadGrid g_road;
-static int g_nrc;
+static int g_nrc;          /* racers: vehicles 0 .. g_nrc-1 */
+static int g_ntr;          /* traffic: vehicles g_nrc .. g_nrc+g_ntr-1 */
+
+/* traffic spread over the track, alternating direction (oncoming on the other side of the centre line) */
+static void place_traffic(void) {
+    int np = g_track.npath;
+    for (int k = 0; k < g_ntr; k++) {
+        Vehicle *v = &g_veh[g_nrc + k];
+        int dir = (k & 1) ? -1 : 1;
+        int slice = 45 + (int)((float)(k + 1) / (g_ntr + 1) * (np - 70));
+        v->dir = dir;
+        v->laps = 0;
+        vehicle_place(v, &g_track, &g_road, slice, dir > 0 ? -2.6f : 2.6f);
+        AiDriver *a = &g_ai[g_nrc + k];
+        a->cruise = 16.0f + 2.5f * (k % 4);   /* 58 .. 85 km/h */
+        a->lane_now = dir > 0 ? -2.6f : 2.6f;
+    }
+}
 static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1, g_cam_mode = 0;
 static float g_cam[3];
 static int g_cam_valid;
@@ -261,6 +279,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     audio_banks_free();
     road_free(&g_road);
     track_free(&g_track);
+    for (int i = 0; i < MAX_CARS; i++) damage_free(&g_dmg[i]);
     for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
     g_nmodels = 0;
     snprintf(p, sizeof(p), "%sdata/tracks/%s.trk", g_base, g_tracks[su->track]);
@@ -268,6 +287,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     if (e) { snprintf(err, errn, "Track %s: error %d", g_tracks[su->track], e); return -1; }
     /* player car + opponents (different Porsches, cycling through the list) */
     int names[MAX_CARS];
+    memset(g_veh, 0, sizeof(g_veh));
     names[0] = su->car;
     int k = su->car;
     for (int i = 1; i <= su->opponents; i++) {
@@ -275,7 +295,20 @@ static int load_race(const Setup *su, char *err, int errn) {
         names[i] = k;
     }
     g_nrc = su->opponents + 1;
-    for (int i = 0; i < g_nrc; i++) {
+    g_ntr = su->traffic;
+    if (g_nrc + g_ntr > MAX_CARS) g_ntr = MAX_CARS - g_nrc;
+    {   /* traffic models: eas*, eden* in turn */
+        int tk = 0;
+        for (int i = 0; i < g_ntr; i++) {
+            for (int tries = 0; tries < g_ncars; tries++) {
+                tk = (tk + 1) % g_ncars;
+                if (!strncmp(g_cars[tk], "eas", 3) || !strncmp(g_cars[tk], "eden", 4)) break;
+            }
+            names[g_nrc + i] = tk;
+            tk = (tk + 2) % g_ncars;
+        }
+    }
+    for (int i = 0; i < g_nrc + g_ntr; i++) {
         snprintf(p, sizeof(p), "%sdata/cars/%s.car", g_base, g_cars[names[i]]);
         e = car_load(&g_models[g_nmodels], p);
         if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
@@ -292,17 +325,20 @@ static int load_race(const Setup *su, char *err, int errn) {
     e = road_build(&g_road, &g_track);
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
     place_grid(24, g_nrc);
+    place_traffic();
     g_view = su->view;
     return 0;
 }
 
 typedef struct {
     double sum_ms, max_ms, sum_cpu, max_cpu, sum_ge, max_ge, sum_tris, max_tris, sum_main, sum_wait, max_wait;
-    double sum_sim, max_sim, sum_audio;
+    double sum_sim, max_sim, sum_audio, max_dmg;
+    int dmg_updates;
     int frames, over16, over33, missed0;
 } Bench;
 
 static void bench_reset(Bench *b) { memset(b, 0, sizeof(*b)); b->missed0 = g_missed; }
+static int bench_impacts;   /* crash sounds started (whole session) */
 
 /* GE completion time (finish callback, runs in interrupt context) */
 static volatile uint64_t g_ge_done_us;
@@ -316,6 +352,8 @@ typedef struct {
     int ntr;
     char car[32];
     int seconds;
+    int traffic;        /* traffic cars (default 0) */
+    int music;          /* play music during the race (default 1) */
 } AutoCfg;
 
 static void read_autotest(AutoCfg *a) {
@@ -327,6 +365,7 @@ static void read_autotest(AutoCfg *a) {
     a->mode = 2;
     a->me = 1;
     a->seconds = 20;
+    a->music = 1;
     strcpy(a->car, "993");
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -334,6 +373,8 @@ static void read_autotest(AutoCfg *a) {
         if (!strncmp(line, "mode ", 5)) a->mode = !strcmp(line + 5, "shots") ? 1 : 2;
         else if (!strncmp(line, "car ", 4)) strncpy(a->car, line + 4, 31);
         else if (!strncmp(line, "me ", 3)) a->me = atoi(line + 3);
+        else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
+        else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
             if (!strcmp(line + 7, "all")) a->all_tracks = 1;
@@ -418,6 +459,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     float ge_ms = 0;
     int frozen = 0;   /* screenshots: no simulation, cars stay where they were placed */
     if (!script) g_autopilot = 0;
+    if (!at->mode || at->music) music_play("game");
+    else music_play("");
+    MusicStats ms_dummy;
+    music_stats(&ms_dummy, 1);
 
     for (;;) {
         SceCtrlData pad;
@@ -466,13 +511,18 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         } else {
             ncars_active = g_nrc;
         }
+        if (g_ntr) ncars_active = g_nrc + g_ntr;   /* with traffic everything runs (segments vary the view only) */
         int nsim = ncars_active > 0 ? ncars_active : 1;
 
         /* ---- game: AI / player input, fixed-step physics ---- */
+        int dmg_frame = 0;
+        float dmg_ms = 0;
+        float impact[MAX_CARS] = {0};   /* strongest hit of this frame per car (m/s) -> crash sound */
         uint64_t t_sim0 = now_us();
         if (!frozen) {
             for (int i = 0; i < nsim; i++) {
                 if (i == 0 && !g_autopilot) player_input(&pad, &g_veh[0]);
+                else if (i >= g_nrc) traffic_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
                 else ai_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
             }
             phys_acc += dt;
@@ -483,6 +533,14 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 steps++;
             }
             if (steps == 12) phys_acc = 0;
+            /* damage: impacts of this frame -> zones; deformed vertices rebuilt only for cars that were hit */
+            uint64_t t_d0 = now_us();
+            for (int i = 0; i < nsim; i++) {
+                for (int z = 0; z < 4; z++) if (g_veh[i].hit[z] > impact[i]) impact[i] = g_veh[i].hit[z];
+                damage_hit(&g_dmg[i], g_veh[i].hit);
+                dmg_frame += damage_update(&g_dmg[i], &g_models[i]);
+            }
+            dmg_ms = (now_us() - t_d0) * 1e-3f;
             race_time += dt;
         }
 
@@ -508,6 +566,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             in.cars[i].model = &g_models[i];
             in.cars[i].clut = g_cluts[i];
             vehicle_matrices(&g_veh[i], in.cars[i].m, in.cars[i].wm);
+            in.cars[i].dverts = g_dmg[i].buf;
         }
 
         /* ---- engine sounds ---- */
@@ -516,11 +575,17 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             const Vehicle *v = &g_veh[i];
             float dx = v->px - eye[0], dy = v->py - eye[1], dz = v->pz - eye[2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
-            float vol = i == 0 ? 0.8f : 1.0f / (1.0f + d / 12.0f);
+            float vol = i == 0 ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
             float pan = i == 0 ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             int mode = i ? 1 : g_cam_mode == 2 ? 2 : 0;
             audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen ? 0 : vol, pan,
                             v->slip * 2.0f);
+            float sc = v->wall_time > 0 ? fabsf(v->speed) / 20.0f : 0;
+            audio_set_scrape(i, frozen ? 0 : sc);
+            if (impact[i] > 2.5f && !frozen) {
+                audio_sfx_impact((impact[i] - 2.5f) / 15.0f, i == 0 ? 0.9f : 1.2f / (1.0f + d / 10.0f), pan);
+                bench_impacts++;
+            }
         }
         float sim_ms = (now_us() - t_sim0) * 1e-3f;
 
@@ -540,7 +605,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
 
         /* ---- wait for frame k-1 on the GE (the ME builds frame k meanwhile) ---- */
         sceGuSync(0, 0);
-        if (prev_fb >= 0) ge_ms = (g_ge_done_us - t_submit) * 1e-3f;
+        if (prev_fb >= 0) ge_ms = g_ge_done_us > t_submit ? (g_ge_done_us - t_submit) * 1e-3f : 0;   /* no callback yet: 0 */
         if (use_me) {
             me_wait(&st[b]);
             cpu_ms = me_wait_ms();   /* ME has no usable timer: time the main CPU waits for it after the GE */
@@ -571,8 +636,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                             g_autopilot = 1;
                             frozen = 0;
                             bench_reset(&bench);
+                            music_stats(&ms_dummy, 1);
                             seg_t0 = now_us();
                             place_grid(24, g_nrc);
+                            place_traffic();
                             race_time = 0;
                         }
                     }
@@ -588,26 +655,37 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         bench.sum_main += main_ms;
                         bench.sum_sim += sim_ms; if (sim_ms > bench.max_sim) bench.max_sim = sim_ms;
                         bench.sum_audio += audio_cpu_ms();
+                        bench.dmg_updates += dmg_frame;
+                        if (dmg_frame && dmg_ms > bench.max_dmg) bench.max_dmg = dmg_ms;
                         if (use_me) { float w = me_wait_ms(); bench.sum_wait += w; if (w > bench.max_wait) bench.max_wait = w; }
                         bench.sum_ge += ge_ms; if (ge_ms > bench.max_ge) bench.max_ge = ge_ms;
                         bench.sum_tris += ps->tris; if (ps->tris > bench.max_tris) bench.max_tris = ps->tris;
                     }
                     int secs = at->seconds;
                     if (el > secs && bench.frames) {
+                        MusicStats mst;
+                        music_stats(&mst, 1);
+                        int dmg_cars = 0, dmg_kb = 0;
+                        for (int i = 0; i < MAX_CARS; i++)
+                            if (g_dmg[i].buf) { dmg_cars++; dmg_kb += g_models[i].ndeform * sizeof(Vert) / 1024; }
                         if (res) {
                             float kmh = 0;
                             for (int i = 0; i < nsim; i++) kmh += fabsf(g_veh[i].speed) * 3.6f;
-                            fprintf(res, "bench track=%s me=%d cars=%d view=%.0fm vsync=%s frames=%d avg_ms=%.2f (%.1f fps) max_ms=%.2f "
+                            fprintf(res, "bench track=%s me=%d cars=%d traffic=%d view=%.0fm vsync=%s frames=%d avg_ms=%.2f (%.1f fps) max_ms=%.2f "
                                          "over16=%d over33=%d missed_vblank=%d tris_avg=%.0f tris_max=%.0f build_avg=%.2f "
                                          "build_max=%.2f main_cpu_avg=%.2f me_wait_avg=%.2f me_wait_max=%.2f ge_avg=%.2f ge_max=%.2f "
-                                         "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f audio_streams=%.1f player_slice=%d laps=%d avg_kmh=%.0f\n",
-                                    g_track.name, use_me, ncars_active, g_vd_list[g_view], g_vsync_names[g_vsync_mode], bench.frames,
+                                         "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f audio_streams=%.1f player_slice=%d laps=%d avg_kmh=%.0f "
+                                         "music=%s music_dec_ms_per_11.6ms=%.3f music_io_ms_per_11.6ms=%.3f music_reads=%d music_underruns=%d "
+                                         "dmg_updates=%d dmg_ms_max=%.2f dmg_cars=%d dmg_kb=%d impacts=%d\n",
+                                    g_track.name, use_me, ncars_active - g_ntr, g_ntr, g_vd_list[g_view], g_vsync_names[g_vsync_mode], bench.frames,
                                     bench.sum_ms / bench.frames, 1000.0 * bench.frames / bench.sum_ms, bench.max_ms,
                                     bench.over16, bench.over33, g_missed - bench.missed0, bench.sum_tris / bench.frames,
                                     bench.max_tris, bench.sum_cpu / bench.frames, bench.max_cpu, bench.sum_main / bench.frames,
                                     bench.sum_wait / bench.frames, bench.max_wait, bench.sum_ge / bench.frames,
                                     bench.max_ge, bench.sum_sim / bench.frames, bench.max_sim, bench.sum_audio / bench.frames, audio_streams(),
-                                    g_veh[0].path_idx, g_veh[0].laps, kmh / nsim);
+                                    g_veh[0].path_idx, g_veh[0].laps, kmh / nsim,
+                                    music_track(), mst.dec_ms, mst.io_ms, mst.reads, mst.underruns,
+                                    bench.dmg_updates, bench.max_dmg, dmg_cars, dmg_kb, bench_impacts);
                             fflush(res);
                         }
                         {
@@ -629,10 +707,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                      g_track.name, g_models[0].name, fps_show, ms_show, use_me ? "ME[R]" : "CPU[R]",
                                      cpu_show, ge_show, sim_show, audio_cpu_ms(),
                                      g_vsync_names[g_vsync_mode], g_interval, g_missed);
-                pspDebugScreenPrintf("Tris %5d Cars %4d Grp %4d Clip[<] %s %d/%d Tex %d View %.0f Slice %d/%d %s\n",
+                pspDebugScreenPrintf("Tris %5d Cars %4d Grp %4d Clip[<] %s %d/%d Tex %d View %.0f Slice %d/%d %s Music %s\n",
                                      ps->tris, ps->car_tris, ps->groups, g_clip ? "on" : "off", ps->clipped_groups,
                                      ps->clipped_tris, ps->tex_binds, g_vd_list[g_view], g_veh[0].path_idx, g_track.npath,
-                                     g_autopilot ? "AUTO[O]" : "");
+                                     g_autopilot ? "AUTO[O]" : "", music_track());
             }
         }
 
@@ -657,8 +735,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.redline_rpm = pv->p->redline;
             hi.rpm01 = pv->rpm / pv->p->redline;
             hi.gear = pv->gear;
-            hi.position = race_position(0, nsim);
-            hi.ncars = nsim;
+            int nrace = nsim < g_nrc ? nsim : g_nrc;
+            hi.position = race_position(0, nrace);
+            hi.ncars = nrace;
             hi.lap = pv->laps + 1;
             hi.race_time = race_time;
             hud_draw(&hi);
@@ -697,6 +776,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     }
     sceGuSync(0, 0);
     audio_set_voices(0);
+    music_play("menu");
     return script ? 1 : 0;
 }
 
@@ -711,14 +791,15 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
     pspDebugScreenSetXY(0, 1);
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     pspDebugScreenPrintf("  NFS Porsche Unleashed  -  PSP engine skeleton\n\n");
-    const char *labels[] = {"Track", "Car", "Opponents", "View dist.", "Media Engine"};
-    char val[5][48];
+    const char *labels[] = {"Track", "Car", "Opponents", "View dist.", "Media Engine", "Traffic"};
+    char val[6][48];
     snprintf(val[0], 48, "%s", g_tracks[su->track]);
     snprintf(val[1], 48, "%s", g_cars[su->car]);
     snprintf(val[2], 48, "%d", su->opponents);
     snprintf(val[3], 48, "%.0f m", g_vd_list[su->view]);
     snprintf(val[4], 48, "%s", !su->me ? "off" : me_active() ? "on (running)" : "on (starts with the race)");
-    for (int i = 0; i < 5; i++) {
+    snprintf(val[5], 48, "%d cars", su->traffic);
+    for (int i = 0; i < 6; i++) {
         pspDebugScreenSetTextColor(i == field ? 0xFF40E0FF : 0xFFC0C0C0);
         pspDebugScreenPrintf("  %s %-12s  < %s >\n", i == field ? ">" : " ", labels[i], val[i]);
     }
@@ -755,13 +836,20 @@ int main(int argc, char **argv) {
     scene_init();
     video_init();
     audio_start();
+    int nmusic = music_init(g_base);
+    {
+        char p[320];
+        make_path(p, sizeof(p), "data/sound/sfx.snd");
+        audio_sfx_load(p);
+    }
+    music_set_volume(0.55f);
     sceGuSetCallback(GU_CALLBACK_FINISH, ge_finish_cb);
     pspDebugScreenInitEx(vram_abs(0), PSP_DISPLAY_PIXEL_FORMAT_565, 0);
     pspDebugScreenEnableBackColor(0);
 
     char msg[128] = "";
     if (read_index() || !g_ntracks || !g_ncars) {
-        snprintf(msg, sizeof(msg), "data/index.txt fehlt (%s) - erst tools/convert.py ausfuehren", g_base);
+        snprintf(msg, sizeof(msg), "data/index.txt missing (%s) - run tools/convert.py first", g_base);
         Setup su0 = {0, 0, 0, 1, 0};
         menu_draw(&su0, -1, msg);
         sceKernelDelayThread(8000000);
@@ -769,7 +857,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1};
+    Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4};
     AutoCfg at;
     read_autotest(&at);
     if (at.mode) {
@@ -781,13 +869,14 @@ int main(int argc, char **argv) {
         if (at.me) {
             int r = me_start();
             su.me = r > 0;
-            if (res) { fprintf(res, "me_start %d\n", r); fflush(res); }
+            if (res) { fprintf(res, "me_start %d music_tracks %d\n", r, nmusic); fflush(res); }
         }
         int n = at.all_tracks ? g_ntracks : (at.ntr ? at.ntr : 1);
         for (int i = 0; i < n; i++) {
             su.track = at.all_tracks ? i : (at.ntr ? find_name(g_tracks, g_ntracks, at.tracks[i]) : su.track);
             su.opponents = 7;
             su.view = 1;
+            su.traffic = at.traffic;
             uint64_t t0 = now_us();
             if (load_race(&su, msg, sizeof(msg))) {
                 if (res) fprintf(res, "error %s\n", msg);
@@ -808,6 +897,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    music_play("menu");
     int field = 0;
     unsigned int old = PSP_CTRL_CROSS;
     for (;;) {
@@ -817,13 +907,14 @@ int main(int argc, char **argv) {
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
         if (pressed & PSP_CTRL_START) break;
-        if (pressed & PSP_CTRL_UP) field = (field + 4) % 5;
-        if (pressed & PSP_CTRL_DOWN) field = (field + 1) % 5;
+        if (pressed & PSP_CTRL_UP) field = (field + 5) % 6;
+        if (pressed & PSP_CTRL_DOWN) field = (field + 1) % 6;
         int d = (pressed & PSP_CTRL_RIGHT) ? 1 : (pressed & PSP_CTRL_LEFT) ? -1 : 0;
         if (d) {
             if (field == 0) su.track = (su.track + d + g_ntracks) % g_ntracks;
             if (field == 1) su.car = (su.car + d + g_ncars) % g_ncars;
-            if (field == 2) su.opponents = (su.opponents + d + MAX_CARS) % MAX_CARS;
+            if (field == 2) su.opponents = (su.opponents + d + 8) % 8;
+            if (field == 5) su.traffic = (su.traffic + d + 9) % 9;
             if (field == 3) su.view = (su.view + d + 4) % 4;
             if (field == 4) su.me ^= 1;
         }

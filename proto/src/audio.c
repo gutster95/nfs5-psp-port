@@ -4,7 +4,9 @@
  * recorded at known rpm, crossfaded over the rpm axis with the game's volume curves (ELT/ECT = exterior on/off
  * throttle, CLT/CCT = cockpit on/off throttle) and pitched by rpm / recording rpm. The on/off throttle sets are
  * blended by the throttle. The player's car uses all eight exterior slots (two recording sets) or the cockpit
- * tables in the bumper view; opponents use the first four exterior slots. Tyre squeal is still synthesised noise.
+ * tables in the bumper view; opponents use the first four exterior slots.
+ * Effects (data/sound/sfx.snd, from SND_coll.bnk): per car a tyre skid loop and a wall scrape loop, plus a pool
+ * of one-shot impact sounds. Without the file the skid falls back to filtered noise.
  */
 #include <pspkernel.h>
 #include <pspaudio.h>
@@ -18,7 +20,7 @@
 #define RATE 44100
 #define BLOCK 512
 #define NV MAX_CARS
-#define MAX_BANKS MAX_CARS
+#define MAX_BANKS 10
 #define FRAC 12
 #define AXIS_PER_REDLINE 447.0f   /* volume curve index at the redline (calibrated on the 993) */
 
@@ -36,14 +38,28 @@ typedef struct {
     char name[16];
 } Bank;
 
+typedef struct { uint32_t off, len, ls, le, rate; } FxRec;
+enum { FX_SKID, FX_SCRAPE, FX_IMPACT, FX_N };
+static uint8_t *s_fx_blob;
+static const FxRec *s_fx_rec;
+static uint32_t s_fx_first[FX_N], s_fx_count[FX_N];
+
+#define NSHOT 8
+typedef struct { volatile int rec; uint32_t pos, step; int gl, gr; } Shot;   /* rec < 0: free */
+static Shot s_shot[NSHOT];
+static uint32_t s_shot_rng = 1;
+
 typedef struct {
     volatile int bank, mode;
-    volatile float rpm, redline, load, vol, pan, squeal;
+    volatile float rpm, redline, load, vol, pan, squeal, scrape;
+    uint32_t fx_pos[2];
+    int32_t fx_gain[2];
     uint32_t pos[4][8];
     int32_t gain[4][8];   /* Q15 of the previous block (ramped to the new value) */
     float cur_vol, cur_pan;
 } Voice;
 
+static int s_streams;
 static Bank s_banks[MAX_BANKS];
 static int s_nbanks;
 static Voice s_v[NV];
@@ -100,6 +116,95 @@ void audio_banks_free(void) {
     s_nbanks = 0;
 }
 
+/* ---- effects ---- */
+int audio_sfx_load(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    int n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *p = memalign(64, n);
+    if (!p || (int)fread(p, 1, n, f) != n) { fclose(f); free(p); return -2; }
+    fclose(f);
+    uint32_t *h = (uint32_t *)p;
+    if (memcmp(p, "NF5X", 4) || h[2] != FX_N) { free(p); return -3; }
+    for (int e = 0; e < FX_N; e++) { s_fx_first[e] = h[4 + 2 * e]; s_fx_count[e] = h[5 + 2 * e]; }
+    s_fx_rec = (const FxRec *)(p + 16 + 8 * FX_N);
+    s_fx_blob = p;
+    for (int i = 0; i < NSHOT; i++) s_shot[i].rec = -1;
+    return (int)h[3];
+}
+
+/* one-shot impact: strength 0..1 picks a harder sample and the pitch, vol/pan from the listener */
+void audio_sfx_impact(float strength, float vol, float pan) {
+    if (!s_fx_blob || !s_fx_count[FX_IMPACT] || vol < 0.02f) return;
+    int slot = -1;
+    for (int i = 0; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
+    if (slot < 0) return;
+    s_shot_rng = s_shot_rng * 1103515245u + 12345u;
+    uint32_t c = s_fx_count[FX_IMPACT];
+    int k = (int)((s_shot_rng >> 16) % c);
+    const FxRec *r = &s_fx_rec[s_fx_first[FX_IMPACT] + k];
+    float pitch = 0.9f + 0.2f * ((s_shot_rng >> 8) & 255) / 255.0f;
+    if (vol > 1) vol = 1;
+    if (pan < -1) pan = -1;
+    if (pan > 1) pan = 1;
+    float g = vol * (0.35f + 0.65f * (strength > 1 ? 1 : strength));
+    Shot *s = &s_shot[slot];
+    s->pos = 0;
+    s->step = (uint32_t)((float)r->rate / RATE * pitch * (1 << FRAC));
+    s->gl = (int)(g * (1.0f - pan * 0.6f) * 256);
+    s->gr = (int)(g * (1.0f + pan * 0.6f) * 256);
+    s->rec = s_fx_first[FX_IMPACT] + k;
+}
+
+static void mix_shots(void) {
+    for (int i = 0; i < NSHOT; i++) {
+        Shot *s = &s_shot[i];
+        int ri = s->rec;
+        if (ri < 0) continue;
+        const FxRec *r = &s_fx_rec[ri];
+        const int16_t *pcm = (const int16_t *)(s_fx_blob + r->off);
+        uint32_t end = (r->len - 1) << FRAC, pos = s->pos;
+        for (int j = 0; j < BLOCK; j++) {
+            if (pos >= end) { s->rec = -1; break; }
+            uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
+            int v = pcm[ip] + (((pcm[ip + 1] - pcm[ip]) * (int)fr) >> FRAC);
+            s_acc[2 * j] += (v * s->gl) >> 8;
+            s_acc[2 * j + 1] += (v * s->gr) >> 8;
+            pos += s->step;
+        }
+        s->pos = pos;
+        s_streams++;
+    }
+}
+
+/* looped effect (skid/scrape) of a voice into s_mono; returns 1 if it played */
+static int mix_fx_loop(Voice *vo, int k, int ev, float amount, float pitch) {
+    int g1 = 0;
+    if (s_fx_blob && s_fx_count[ev]) g1 = (int)((amount > 1 ? 1 : amount) * 0.5f * 32767.0f);
+    int g0 = vo->fx_gain[k];
+    vo->fx_gain[k] = g1;
+    if (g0 < 64 && g1 < 64) { vo->fx_pos[k] = 0; return 0; }
+    const FxRec *r = &s_fx_rec[s_fx_first[ev]];
+    const int16_t *pcm = (const int16_t *)(s_fx_blob + r->off);
+    uint32_t step = (uint32_t)((float)r->rate / RATE * pitch * (1 << FRAC));
+    uint32_t le = r->le << FRAC, span = (r->le - r->ls) << FRAC, pos = vo->fx_pos[k];
+    if (pos >= le) pos = r->ls << FRAC;
+    int dg = (g1 - g0) / BLOCK, g = g0;
+    for (int i = 0; i < BLOCK; i++) {
+        uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
+        int v = pcm[ip] + (((pcm[ip + 1] - pcm[ip]) * (int)fr) >> FRAC);
+        s_mono[i] += (v * g) >> 15;
+        g += dg;
+        pos += step;
+        if (pos >= le) pos -= span;
+    }
+    vo->fx_pos[k] = pos;
+    s_streams++;
+    return 1;
+}
+
 /* ---- mixer ---- */
 static void mix_stream(const Bank *b, int si, uint32_t *ppos, float ratio, int g0, int g1) {
     const SndRec *r = &b->rec[si];
@@ -120,8 +225,6 @@ static void mix_stream(const Bank *b, int si, uint32_t *ppos, float ratio, int g
     }
     *ppos = pos;
 }
-
-static int s_streams;
 
 static void mix_voice(Voice *vo) {
     int bi = vo->bank;
@@ -162,7 +265,11 @@ static void mix_voice(Voice *vo) {
             }
         }
     }
-    int sq = (int)(vo->squeal * 2500.0f);
+    if (s_fx_blob) {
+        any |= mix_fx_loop(vo, 0, FX_SKID, vo->squeal, 1.0f);
+        any |= mix_fx_loop(vo, 1, FX_SCRAPE, vo->scrape, 0.8f + 0.2f * vo->scrape);
+    }
+    int sq = s_fx_blob ? 0 : (int)(vo->squeal * 2500.0f);
     if (sq > 0) {
         int32_t lp = 0;
         for (int i = 0; i < BLOCK; i++) { lp += ((noise() >> 2) - lp) >> 2; s_mono[i] += (lp * sq) >> 12; }
@@ -188,6 +295,8 @@ static void mix_block(int16_t *out) {
     int nv = s_nvoices;
     s_streams = 0;
     for (int v = 0; v < nv; v++) mix_voice(&s_v[v]);
+    if (s_fx_blob) mix_shots();
+    music_mix(s_acc, BLOCK, RATE);
     s_streams_avg = s_streams_avg * 0.95f + s_streams * 0.05f;
     for (int i = 0; i < BLOCK * 2; i++) {
         int s = s_acc[i];
@@ -250,6 +359,11 @@ void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float 
     v->vol = vol;
     v->pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
     v->squeal = squeal > 1 ? 1 : squeal;
+}
+
+void audio_set_scrape(int i, float scrape) {
+    if (i < 0 || i >= NV) return;
+    s_v[i].scrape = scrape < 0 ? 0 : scrape > 1 ? 1 : scrape;
 }
 
 float audio_cpu_ms(void) { return s_cpu_ms; }

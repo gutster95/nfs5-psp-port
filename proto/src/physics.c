@@ -120,8 +120,9 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     const CarParams *p = v->p;
     WheelGeo wg[4];
     memcpy(wg, v->wg, sizeof(wg));
-    int laps = v->laps;
+    int laps = v->laps, dir = v->dir;
     memset(v, 0, sizeof(*v));
+    v->dir = dir;
     v->p = p;
     memcpy(v->wg, wg, sizeof(wg));
     v->laps = laps;
@@ -133,7 +134,7 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     fx /= l; fz /= l;
     v->px = a->x + fz * lat;
     v->pz = a->z - fx * lat;
-    v->yaw = atan2f(fx, fz);
+    v->yaw = atan2f(fx, fz) + (dir < 0 ? 3.14159265f : 0);
     float h, n[3];
     v->py = road_ground(g, v->px, a->y + 2.0f, v->pz, &h, n) ? h : a->y;
     for (int i = 0; i < 4; i++) { v->ground_h[i] = v->py; v->on_road[i] = 1; }
@@ -324,6 +325,7 @@ static void step_one(Vehicle *v, const RoadGrid *g, float h) {
     if (v->roll < -0.4f) { v->roll = -0.4f; v->roll_rate = 0; }
 }
 
+static void add_hit(Vehicle *v, float dx, float dz, float dv);
 /* road edge: a wheel without road below while the car is away from the centre line acts like a wall */
 static void walls(Vehicle *v, const Track *t, float h) {
     int off = 0;
@@ -338,6 +340,7 @@ static void walls(Vehicle *v, const Track *t, float h) {
     if (v->lat < 0) { ox = -ox; oz = -oz; }   /* outward */
     float vo = v->vx * ox + v->vz * oz;
     if (vo > 0) {
+        add_hit(v, ox, oz, vo * 1.3f);
         v->vx -= ox * vo * 1.3f;
         v->vz -= oz * vo * 1.3f;
         v->yaw_rate *= 0.8f;
@@ -347,6 +350,14 @@ static void walls(Vehicle *v, const Track *t, float h) {
     v->vx *= 1.0f - 0.6f * h;
     v->vz *= 1.0f - 0.6f * h;
     v->wall_time += h;
+}
+
+/* impact of dv (m/s) from world direction (dx, dz) -> zone of the body (front, rear, left, right) */
+static void add_hit(Vehicle *v, float dx, float dz, float dv) {
+    float sy = sinf(v->yaw), cy = cosf(v->yaw);
+    float f = dx * sy + dz * cy, l = dx * cy - dz * sy;
+    int z = fabsf(f) > fabsf(l) * 1.4f ? (f > 0 ? 0 : 1) : (l > 0 ? 2 : 3);
+    v->hit[z] += dv;
 }
 
 /* cars as two circles each (front and rear half) */
@@ -370,6 +381,8 @@ static void collide_pair(Vehicle *a, Vehicle *b) {
             float jimp = -(1.0f + 0.3f) * vr / (1.0f / ma + 1.0f / mb);
             a->vx -= nx * jimp / ma; a->vz -= nz * jimp / ma;
             b->vx += nx * jimp / mb; b->vz += nz * jimp / mb;
+            add_hit(a, nx, nz, jimp / ma);
+            add_hit(b, -nx, -nz, jimp / mb);
             /* yaw from the off-centre contact: r x F (y component = z*Fx - x*Fz) */
             float rax = sa * oa, raz = ca * oa, rbx = sb * ob, rbz = cb * ob;
             a->yaw_rate += (raz * (-nx * jimp) - rax * (-nz * jimp)) / a->p->iz * 0.5f;
@@ -388,7 +401,10 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         walls(c, t, h);
         /* laps: loop tracks wrap at the end of the centre line, point-to-point tracks restart at the start */
         int np = t->npath;
-        if (g->loop && prev >= np - 3 && c->path_idx >= np - 2 && c->path_frac >= 1.0f) {
+        if (c->dir < 0) {
+            /* oncoming traffic: from the start of the centre line back to its end */
+            if (c->path_idx <= 3) vehicle_place(c, t, g, np - 8, c->lat > 0 ? c->lat : 2.5f);
+        } else if (g->loop && prev >= np - 3 && c->path_idx >= np - 2 && c->path_frac >= 1.0f) {
             c->path_idx = 0;
             c->laps++;
         } else if (!g->loop && c->path_idx >= np - 4) {

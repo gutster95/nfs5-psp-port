@@ -75,6 +75,9 @@ int car_load(CarModel *c, const char *path) {
     c->batches = (Batch *)(c->blob + h[6]);
     c->verts = (Vert *)(c->blob + h[7]);
     for (int i = 0; i < 4; i++) { c->lod_first[i] = h[8 + i]; c->lod_count[i] = h[12 + i]; }
+    c->nverts = h[4];
+    c->dmg = (h[1] >= 3 && h[26]) ? (const int8_t *)(c->blob + h[26]) : NULL;
+    c->ndeform = c->lod_count[2] ? c->batches[c->lod_first[2]].first : (uint32_t)c->nverts;
     c->npaints = h[16];
     for (int i = 0; i < 8; i++) c->paints[i] = h[17 + i];
     memcpy(&c->radius, &h[25], 4);

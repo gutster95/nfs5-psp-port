@@ -63,6 +63,9 @@ typedef struct {
     int laps;
     float progress;                      /* laps * npath + slice + frac */
     float stuck_time, wall_time;
+    int dir;                             /* traffic: -1 drives against the centre-line direction */
+    float hit[4];                        /* impacts since the last read: velocity change (m/s) at the front, rear,
+                                            left, right (collected by the physics, consumed by the damage model) */
     const CarParams *p;
     WheelGeo wg[4];
 } Vehicle;
@@ -75,13 +78,26 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
 /* model matrix of the body and the four wheel matrices (column major) */
 void vehicle_matrices(const Vehicle *v, float *body, float wheel[4][16]);
 
+/* ---- damage (damage.c): the game's dented vertices blended in per zone (front, rear, left, right) ---- */
+typedef struct {
+    float zone[4];         /* 0 .. 1 */
+    Vert *buf;             /* deformed LOD 0/1 vertices, allocated on the first hit */
+    int dirty;
+} CarDamage;
+void damage_hit(CarDamage *d, float hit[4]);                 /* consumes Vehicle.hit */
+int damage_update(CarDamage *d, const CarModel *m);          /* rebuilds the vertices if needed; 1 = rebuilt */
+void damage_free(CarDamage *d);
+
 /* ---- AI (ai.c) ---- */
 typedef struct {
     float lane;            /* preferred lateral offset */
     float skill;           /* 0.85 .. 1.0 of the grip limit */
+    float cruise;          /* traffic: cruising speed, m/s */
     float lane_now;
 } AiDriver;
 void ai_drive(AiDriver *ai, Vehicle *v, int self, int n, const Track *t, const RoadGrid *g, float dt);
+/* traffic: keeps its lane (right-hand traffic in either direction) at a cruising speed, follows the car ahead */
+void traffic_drive(AiDriver *ai, Vehicle *v, int self, int n, const Track *t, const RoadGrid *g, float dt);
 
 /* ---- audio (audio.c) ---- */
 int audio_start(void);
@@ -95,8 +111,23 @@ int audio_banks_bytes(void);
 void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
                      float squeal);
 void audio_set_voices(int n);
+void audio_set_scrape(int i, float scrape);                  /* wall scrape loop 0..1 */
+int audio_sfx_load(const char *path);                        /* data/sound/sfx.snd; returns samples or < 0 */
+void audio_sfx_impact(float strength, float vol, float pan); /* one-shot crash sound */
 float audio_cpu_ms(void);   /* average main-CPU time of the mixer per 11.6 ms block */
 float audio_streams(void);  /* average number of resampled sample streams per block */
+
+/* ---- music (music.c): the game's music streams, decoded by a streaming thread ---- */
+typedef struct {
+    float dec_ms, io_ms;   /* main-CPU time per 11.6 ms of output: EA-XA decoding, memory stick reads */
+    int underruns, reads;
+} MusicStats;
+int music_init(const char *base);              /* reads data/music/list.txt, starts the thread; returns tracks */
+void music_play(const char *kind);             /* next track whose id starts with kind ("game", "menu"); "" = stop */
+void music_set_volume(float v);
+const char *music_track(void);
+void music_mix(int32_t *acc, int n, int out_rate);   /* audio thread */
+void music_stats(MusicStats *st, int reset);
 
 /* ---- HUD (hud.c): GE commands added to the frame's main list ---- */
 typedef struct {

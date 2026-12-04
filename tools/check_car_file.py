@@ -1,6 +1,7 @@
 """Render a converted .car file the way the engine sees it (unswizzled 8-bit pages, palette, paint CLUT, UV wrap),
 to tell converter errors from engine errors.
-Usage: python -I check_car_file.py <file.car> <out.png> [lod 0..3] [paint index]"""
+Usage: python -I check_car_file.py <file.car> <out.png> [lod 0..3] [paint index] [damage 0..1]
+damage (v3 files): every vertex moved by damage x its displacement of the fully dented car."""
 import os
 import struct
 import sys
@@ -11,6 +12,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from preview_car import raster  # noqa: E402
 
+DAMAGE = 0.0
 VERT = np.dtype([('u', '<f4'), ('v', '<f4'), ('c', 'u1', 4), ('x', '<f4'), ('y', '<f4'), ('z', '<f4')])
 
 
@@ -49,7 +51,12 @@ def load(path, paint_idx=0):
         o += 1040 + w * h
         o += -o % 16
     batches = [struct.unpack_from('<IIhHB3x3fI', d, ob + i * 32) for i in range(nb)]
-    verts = np.frombuffer(d, VERT, nv, ov)
+    verts = np.frombuffer(d, VERT, nv, ov).copy()
+    off_dmg = struct.unpack_from('<I', d, 104)[0] if ver >= 3 else 0
+    if off_dmg and DAMAGE:
+        dm = np.frombuffer(d, np.int8, nv * 4, off_dmg).reshape(nv, 4).astype(np.float32) / 256.0 * DAMAGE
+        for k, c in enumerate('xyz'):
+            verts[c] += dm[:, k]
     return pages, batches, verts, lod_first, lod_count, paints[:npaints]
 
 
@@ -78,6 +85,8 @@ def main():
     path, out = sys.argv[1], sys.argv[2]
     lod = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     pi = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    global DAMAGE
+    DAMAGE = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
     pages, batches, verts, lf, lc, paints = load(path, pi)
     sel = range(lf[lod], lf[lod] + lc[lod])
     views = [render(pages, batches, verts, sel, a, b) for a, b in

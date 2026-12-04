@@ -5,7 +5,7 @@
 
 #define SCR_W 480
 #define SCR_H 272
-#define MAX_CARS 8
+#define MAX_CARS 16          /* racers + traffic */
 
 /* ---- data files (tools/convert.py) ---- */
 typedef struct { uint16_t w, h, flags, npaint; uint32_t pad[2]; uint32_t pal[256]; } TexRec;   /* + pixels */
@@ -38,6 +38,9 @@ typedef struct {
     Batch *batches;
     Vert *verts;
     uint32_t lod_first[4], lod_count[4];
+    int nverts;
+    const int8_t *dmg;             /* v3: per vertex dx, dy, dz, pad of the fully dented car (1/256 m) or 0 */
+    uint32_t ndeform;              /* vertices of LOD 0 and 1 (the ones that are deformed per instance) */
     int npaints;
     uint32_t paints[8];
     float radius;
@@ -50,6 +53,7 @@ typedef struct {
     const uint32_t *clut;          /* paint palette for the paintable page (256 entries) or 0 */
     float m[16];                   /* model matrix, column major */
     float wm[4][16];               /* wheel matrices (batch part 1..4: FL FR RL RR) */
+    const Vert *dverts;            /* deformed copy of the first ndeform vertices (damage) or 0 */
 } CarInst;
 
 typedef struct {
