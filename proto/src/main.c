@@ -320,6 +320,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     for (int i = 0; i < MAX_CARS; i++) damage_free(&g_dmg[i]);
     for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
     g_nmodels = 0;
+    hud_setup(su->cat[0] >= 0 ? fg_car(su->cat[0]) : NULL, 0, 0);
     snprintf(p, sizeof(p), "%sdata/tracks/%s.trk", g_base, g_tracks[su->track]);
     int e = track_load(&g_track, p);
     if (e) { snprintf(err, errn, "Track %s: error %d", g_tracks[su->track], e); return -1; }

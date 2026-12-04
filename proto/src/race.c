@@ -198,9 +198,7 @@ static void summary(const Race *r, const Vehicle *v) {
 void race_draw(const Race *r, const Vehicle *v) {
     fe_begin2d();
     if (r->state == RS_COUNTDOWN) {
-        char s[4];
-        snprintf(s, sizeof(s), "%d", (int)(COUNTDOWN - r->t) + 1);
-        fe_text(F24, SCR_W / 2, SCR_H / 2 - 40, s, 0xFF00BBFF, 1);
+        hud_countdown(COUNTDOWN - r->t);   /* the original 3-2-1 digits (DashHud/321go*) */
     }
     /* lap: current / total, last and best lap, top right */
     if (r->ui != RUI_SUMMARY) {

@@ -177,6 +177,8 @@ typedef struct {
     int gear, position, ncars, lap;
     float race_time;
 } HudInfo;
+void hud_setup(const uint8_t *car_record, int mph, int night);   /* nfs5.car record (NULL: default gauges) */
 void hud_draw(const HudInfo *h);
+void hud_countdown(float t);   /* 3..0 s left: the original 3-2-1 digits (inside fe_begin2d/fe_end2d) */
 
 #endif

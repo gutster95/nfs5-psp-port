@@ -1,92 +1,173 @@
-/* Race HUD drawn by the GE as 2D sprites (no textures): rev bar, speed, gear, position, lap and race time as
- * seven-segment digits. Called between sceGuStart and sceGuFinish of the frame's main list, after the scene. */
+/* Race HUD with the original instruments (GameData/DashHud, converted by tools/hud_data.py into data/fe/hud):
+ * analog tachometer and speedometer per car, chosen and calibrated by the car record (nfs5.car +0x300..+0x322, as
+ * Porsche.exe passes them on as SPEEDOSTYLEKMH/MPH, NEEDLESTYLE, NEEDLEPIVOT, TACHSTYLE, TACH/SPEEDO STARTANGLE,
+ * DEGREESPERUNIT, TOTALUNITS), placed by the default layout (savedata/XXhud1XX.hud, config 0: tach at the
+ * fractions of item 6, speedo at item 7), needles built like the gauge constructor 0x4212a0.
+ * The gear and digital speed inside the dials and the position/time placement are approximations: the original
+ * item contents for those layout slots are not recovered yet.
+ * Called between sceGuStart and sceGuFinish of the frame's main list, after the scene. */
+#include <math.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
 #include <pspgu.h>
 #include "game.h"
+#include "fe.h"
 
-typedef struct { uint32_t c; int16_t x, y, z, pad; } SV;
+#define F10 0
+#define F14 2
+#define F7 4
+#define F8 5
 
-static SV *s_v;
-static int s_n, s_cap;
+typedef struct {
+    FeImg dial, needle, cap;
+    float start, deg, total;   /* degrees, degrees per unit, units (km/h, mph or 10 rpm) */
+    float fx, fy;              /* top-left as a screen fraction (640x480 layout) */
+} Gauge;
 
-static void rect(int x, int y, int w, int h, uint32_t c) {
-    if (s_n + 2 > s_cap) return;
-    s_v[s_n].c = c; s_v[s_n].x = x; s_v[s_n].y = y; s_v[s_n].z = 0;
-    s_v[s_n + 1].c = c; s_v[s_n + 1].x = x + w; s_v[s_n + 1].y = y + h; s_v[s_n + 1].z = 0;
-    s_n += 2;
+static Gauge s_tach, s_speed;
+static FeImg s_back;           /* circletach: dark disc behind each dial */
+static FeImg s_count[3][2];    /* countdown 1, 2, 3: solid, outline */
+static int s_ready, s_mph, s_pivot;
+static float s_lay[11][2];
+
+static int16_t rd16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
+
+static void load_layout(void) {
+    /* defaults = XXhud1XX.hud config 0, used if layout.txt is missing */
+    static const float def[11][2] = {{0.867f, 0.925f}, {0.611f, 0.846f}, {0.667f, 0.069f}, {0, 0}, {0.784f, 0.002f},
+                                     {0, 0}, {0.8f, 0.6396f}, {0.6f, 0.6646f}, {0, 0.7458f}, {0.195f, 0}, {0.289f, 0}};
+    memcpy(s_lay, def, sizeof(s_lay));
+    int n;
+    char *t = fe_load_file("hud/layout.txt", &n);
+    if (!t) return;
+    int k = 0;
+    for (char *l = strtok(t, "\n"); l && k < 11; l = strtok(NULL, "\n")) {
+        float x, y;
+        if (l[0] != '#' && sscanf(l, "%f %f", &x, &y) == 2) { s_lay[k][0] = x; s_lay[k][1] = y; k++; }
+    }
+    free(t);
 }
 
-/* segments a b c d e f g */
-static const uint8_t SEG[11] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x40 /* '-' */};
-
-static void digit(int x, int y, int s, int d, uint32_t c) {
-    int w = 5 * s, h = 9 * s, t = s;
-    uint8_t m = d >= 0 && d <= 10 ? SEG[d] : 0;
-    if (m & 0x01) rect(x + t, y, w - 2 * t, t, c);
-    if (m & 0x02) rect(x + w - t, y + t, t, h / 2 - t, c);
-    if (m & 0x04) rect(x + w - t, y + h / 2, t, h / 2 - t, c);
-    if (m & 0x08) rect(x + t, y + h - t, w - 2 * t, t, c);
-    if (m & 0x10) rect(x, y + h / 2, t, h / 2 - t, c);
-    if (m & 0x20) rect(x, y + t, t, h / 2 - t, c);
-    if (m & 0x40) rect(x + t, y + h / 2 - t / 2, w - 2 * t, t, c);
+static void free_all(void) {
+    Gauge *g[2] = {&s_tach, &s_speed};
+    for (int i = 0; i < 2; i++) { fe_img_free(&g[i]->dial); fe_img_free(&g[i]->needle); fe_img_free(&g[i]->cap); }
+    fe_img_free(&s_back);
+    for (int i = 0; i < 3; i++) { fe_img_free(&s_count[i][0]); fe_img_free(&s_count[i][1]); }
+    s_ready = 0;
 }
 
-static int number(int x, int y, int s, int val, int mindig, uint32_t c) {
-    char buf[8];
-    int n = 0;
-    if (val < 0) val = 0;
-    do { buf[n++] = val % 10; val /= 10; } while (val && n < 8);
-    while (n < mindig) buf[n++] = 0;
-    for (int i = n - 1; i >= 0; i--) { digit(x, y, s, buf[i], c); x += 6 * s + s; }
-    return x;
+static void img(FeImg *im, const char *file, int n) {
+    char rel[48];
+    snprintf(rel, sizeof(rel), "hud/%s_%d.img", file, n);
+    fe_img_load(im, rel);
+}
+
+void hud_setup(const uint8_t *car, int mph, int night) {
+    free_all();
+    load_layout();
+    s_mph = mph;
+    /* car record defaults: '50 356 (record 0) */
+    static const int16_t def[19] = {0, 200, 0, -45, 1350, 18, 0, 100, 0, -44, 2702, 18, 1, 600, 0, -48, 500, 18, 0};
+    int16_t v[19];
+    for (int i = 0; i < 19; i++) v[i] = car ? rd16(car + 0x300 + 2 * i) : def[i];
+    /* +0x300 kmh style, +0x302 total, +0x306 start, +0x308 deg*1000; +0x30c.. the same for mph;
+       +0x318 tach style, +0x31a total, +0x31c needle style, +0x31e start, +0x320 deg*1000, +0x322 needle pivot */
+    int so = mph ? 6 : 0;
+    static const char *speed_files[4] = {"speedk", "speedkn", "speedm", "speedmn"};
+    img(&s_speed.dial, speed_files[(night ? 1 : 0) + (mph ? 2 : 0)], v[so + 0]);
+    s_speed.total = v[so + 1]; s_speed.start = v[so + 3]; s_speed.deg = v[so + 4] * 0.001f;
+    img(&s_tach.dial, night ? "tachn" : "tach", v[12]);
+    s_tach.total = v[13]; s_tach.start = v[15]; s_tach.deg = v[16] * 0.001f;
+    int ns = v[14] >= 0 && v[14] < 5 ? v[14] : 0;
+    img(&s_tach.needle, night ? "needlen" : "needle", ns);
+    img(&s_tach.cap, night ? "needlen" : "needle", 5);
+    img(&s_speed.needle, night ? "needle2n" : "needle2", ns);
+    img(&s_speed.cap, night ? "needle2n" : "needle2", 5);
+    s_pivot = v[17];
+    img(&s_back, "circletach", 0);
+    /* 321go: 2Sol 3Sol 3OL 2OL, 321go2: 1Sol 1OL */
+    img(&s_count[0][0], "321go2", 0); img(&s_count[0][1], "321go2", 1);
+    img(&s_count[1][0], "321go", 0);  img(&s_count[1][1], "321go", 3);
+    img(&s_count[2][0], "321go", 1);  img(&s_count[2][1], "321go", 2);
+    s_tach.fx = s_lay[6][0]; s_tach.fy = s_lay[6][1];
+    s_speed.fx = s_lay[7][0]; s_speed.fy = s_lay[7][1];
+    s_ready = 1;
+}
+
+/* one gauge: background disc, dial, needle at value (units), centre cap; returns the dial's centre and size */
+static void gauge(const Gauge *g, float value, float *cx, float *cy, float *size) {
+    float S = SCR_H / 480.0f;                /* uniform scale keeps the dials round */
+    float d = 128.0f * S;
+    float x = g->fx * SCR_W, y = g->fy * SCR_H;
+    if (x + d > SCR_W) x = SCR_W - d;
+    fe_img_draw(&s_back, (int)x, (int)y, (int)d, (int)d, 0xFFFFFFFF);
+    fe_img_draw(&g->dial, (int)x, (int)y, (int)d, (int)d, 0xFFFFFFFF);
+    float c_x = x + d * 0.5f, c_y = y + d * 0.5f;
+    if (value < 0) value = 0;
+    if (value > g->total) value = g->total;
+    /* 0x4212a0: angle = (start + i * degrees per unit) * 3.14 / 180; the needle points along -(cos a, sin a)
+       in screen space (y down), its image tip first */
+    float a = (g->start + value * g->deg) * 3.14f / 180.0f;
+    float dx = -cosf(a), dy = -sinf(a);
+    const FeImg *n = &g->needle;
+    if (n->px) {
+        float len = n->h * S, half = (n->w + 1) / 2 * S, piv = s_pivot * S;
+        float tx = c_x + dx * (len - piv), ty = c_y + dy * (len - piv);
+        float bx = c_x - dx * piv, by = c_y - dy * piv;
+        float px = -dy * half, py = dx * half;
+        float q[8] = {tx - px, ty - py, tx + px, ty + py, bx + px, by + py, bx - px, by - py};
+        fe_img_quad(n, q, 0xFFFFFFFF);
+    }
+    if (g->cap.px) {
+        float cs = g->cap.w * S;
+        fe_img_draw(&g->cap, (int)(c_x - cs / 2), (int)(c_y - cs / 2), (int)cs, (int)cs, 0xFFFFFFFF);
+    }
+    *cx = c_x; *cy = c_y; *size = d;
+}
+
+static void fmt_time(char *o, int n, float t) {
+    int c = (int)(t * 100.0f + 0.5f);
+    snprintf(o, n, "%d:%02d.%02d", c / 6000, (c / 100) % 60, c % 100);
 }
 
 void hud_draw(const HudInfo *h) {
-    s_cap = 600;
-    s_v = sceGuGetMemory(s_cap * sizeof(SV));
-    s_n = 0;
-    const uint32_t white = 0xFFFFFFFF, dim = 0x80000000, amber = 0xFF20C0FF, red = 0xFF2020FF;
-
-    /* panel bottom right */
-    int px = SCR_W - 150, py = SCR_H - 58;
-    rect(px - 6, py - 6, 156, 64, dim);
-    /* rev bar: 24 segments, red above 90 % of the redline */
-    int lit = (int)(h->rpm01 * 24.0f + 0.5f);
-    for (int i = 0; i < 24; i++) {
-        uint32_t c = i < lit ? (i >= 21 ? red : i >= 17 ? amber : white) : 0x60404040;
-        rect(px + i * 6, py, 4, 8 + i / 3, c);
+    if (!s_ready) hud_setup(NULL, 0, 0);
+    fe_begin2d();
+    float cx, cy, d;
+    char s[32];
+    /* tachometer: units of 10 rpm */
+    gauge(&s_tach, h->rpm / 10.0f, &cx, &cy, &d);
+    if (h->gear < 0) snprintf(s, sizeof(s), "R");
+    else if (h->gear == 0) snprintf(s, sizeof(s), "N");
+    else snprintf(s, sizeof(s), "%d", h->gear);
+    fe_text(F10, (int)cx, (int)(cy + d * 0.22f), s, 0xFF00BBFF, 1);
+    /* speedometer */
+    float sp = s_mph ? h->speed_kmh / 1.609344f : h->speed_kmh;
+    gauge(&s_speed, sp, &cx, &cy, &d);
+    snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
+    fe_text(F8, (int)cx, (int)(cy + d * 0.24f), s, 0xFFFFFFFF, 1);
+    /* position, top left; race time at layout item 2 */
+    if (h->ncars > 1) {
+        snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
+        fe_text(F14, 6, 4, s, 0xFFFFFFFF, 0);
     }
-    /* speed */
-    int sp = (int)(h->speed_kmh + 0.5f);
-    number(px, py + 22, 3, sp, 1, white);
-    /* gear (- = reverse) */
-    digit(px + 118, py + 22, 3, h->gear < 0 ? 10 : h->gear, amber);
+    fmt_time(s, sizeof(s), h->race_time);
+    fe_text(F8, (int)(s_lay[2][0] * SCR_W), (int)(s_lay[2][1] * SCR_H), s, 0xFFFFFFFF, 0);
+    fe_end2d();
+}
 
-    /* position and lap, top left below the debug lines */
-    int x = 8, y = SCR_H - 50;
-    rect(x - 4, y - 4, 100, 46, dim);
-    x = number(x, y, 3, h->position, 1, white);
-    rect(x, y + 22, 8, 3, white);   /* separator */
-    number(x + 12, y + 10, 2, h->ncars, 1, white);
-    number(70, y + 10, 2, h->lap, 1, amber);
-
-    /* race time m ss.t */
-    int t = (int)(h->race_time * 10.0f);
-    int tx = SCR_W / 2 - 50, ty = SCR_H - 26;
-    rect(tx - 4, ty - 4, 108, 26, dim);
-    tx = number(tx, ty, 2, t / 600, 1, white);
-    rect(tx, ty + 4, 2, 2, white); rect(tx, ty + 12, 2, 2, white);
-    tx = number(tx + 6, ty, 2, (t / 10) % 60, 2, white);
-    rect(tx, ty + 16, 2, 2, white);
-    number(tx + 6, ty, 2, t % 10, 1, white);
-
-    sceGuDisable(GU_DEPTH_TEST);
-    sceGuDisable(GU_TEXTURE_2D);
-    sceGuDisable(GU_FOG);
-    sceGuDisable(GU_ALPHA_TEST);
-    sceGuEnable(GU_BLEND);
-    sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, s_n, 0, s_v);
-    sceGuDisable(GU_BLEND);
-    sceGuEnable(GU_ALPHA_TEST);
-    sceGuEnable(GU_FOG);
-    sceGuEnable(GU_DEPTH_TEST);
+/* countdown digit 3, 2, 1 (t = seconds left, 0..3), centred, fading out within each second */
+void hud_countdown(float t) {
+    int k = (int)t;
+    if (k < 0 || k > 2 || !s_ready) return;
+    float f = t - k;                         /* 1 -> 0 within the second */
+    float S = SCR_H / 480.0f * 1.6f;
+    uint32_t a = (uint32_t)(255 * (f > 0.25f ? 1.0f : f / 0.25f)) << 24;
+    for (int l = 0; l < 2; l++) {
+        const FeImg *im = &s_count[k][l];
+        if (!im->px) continue;
+        int w = (int)(im->w * S), hh = (int)(im->h * S);
+        fe_img_draw(im, SCR_W / 2 - w / 2, SCR_H / 2 - 40 - hh / 2, w, hh, a | (l ? 0xFFFFFF : 0x00BBFF));
+    }
 }

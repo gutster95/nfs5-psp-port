@@ -35,6 +35,8 @@ static void *load_file(const char *rel, int *size) {
     return b;
 }
 
+void *fe_load_file(const char *rel, int *size) { return load_file(rel, size); }
+
 /* ------------------------------------------------------------------ strings */
 static uint8_t *s_str;
 static int s_nstr;
@@ -157,7 +159,11 @@ int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t c) {
 }
 
 /* ------------------------------------------------------------------ images */
-typedef struct { uint16_t w, h, bw, flags; uint32_t *pal; uint8_t *px; void *blob; } Img;
+typedef FeImg Img;
+
+static int load_img(Img *im, const char *rel);
+int fe_img_load(FeImg *im, const char *rel) { return load_img(im, rel); }
+void fe_img_free(FeImg *im) { free(im->blob); memset(im, 0, sizeof(*im)); }
 
 static int load_img(Img *im, const char *rel) {
     int n;
@@ -172,6 +178,56 @@ static int load_img(Img *im, const char *rel) {
     else im->px = d + 16;
     sceKernelDcacheWritebackRange(d, n + 4);
     return 0;
+}
+
+/* bind an image as the current texture (TFX modulate: the vertex colour tints/fades it) */
+static void bind_img(const Img *im, int linear) {
+    int tw = 1, th = 1;
+    while (tw < im->w) tw <<= 1;
+    while (th < im->h) th <<= 1;
+    sceGuEnable(GU_TEXTURE_2D);
+    if (im->flags & 1) {
+        sceGuClutMode(GU_PSM_8888, 0, 0xff, 0);
+        sceGuClutLoad(32, im->pal);
+        sceGuTexMode(GU_PSM_T8, 0, 0, 0);
+    } else sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+    sceGuTexImage(0, tw > 512 ? 512 : tw, th > 512 ? 512 : th, im->bw, im->px);
+    sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
+    sceGuTexFilter(linear ? GU_LINEAR : GU_NEAREST, linear ? GU_LINEAR : GU_NEAREST);
+    sceGuTexWrap(GU_CLAMP, GU_CLAMP);
+}
+
+/* image scaled into a rectangle (bilinear when scaled) */
+void fe_img_draw(const FeImg *im, int x, int y, int w, int h, uint32_t abgr) {
+    if (!im->px || w <= 0 || h <= 0) return;
+    bind_img(im, w != im->w || h != im->h);
+    int strips = (im->w + 63) / 64;
+    for (int i = 0; i < strips; i++) {
+        int u0 = i * 64, u1 = u0 + 64 < im->w ? u0 + 64 : im->w;
+        TV *v = sceGuGetMemory(2 * sizeof(TV));
+        v[0].u = u0; v[0].v = 0; v[0].c = abgr; v[0].x = x + u0 * w / im->w; v[0].y = y; v[0].z = 0;
+        v[1].u = u1; v[1].v = im->h; v[1].c = abgr; v[1].x = x + u1 * w / im->w; v[1].y = y + h; v[1].z = 0;
+        sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
+    }
+    sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+}
+
+/* image mapped onto a quad: p = 4 screen points (x, y) for the corners top-left, top-right, bottom-right,
+   bottom-left of the image */
+void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr) {
+    if (!im->px) return;
+    bind_img(im, 1);
+    typedef struct { float u, v; uint32_t c; float x, y, z; } FV;
+    FV *v = sceGuGetMemory(6 * sizeof(FV));
+    static const int idx[6] = {0, 1, 2, 0, 2, 3};
+    const float uv[8] = {0, 0, (float)im->w, 0, (float)im->w, (float)im->h, 0, (float)im->h};
+    for (int i = 0; i < 6; i++) {
+        int k = idx[i];
+        v[i].u = uv[2 * k]; v[i].v = uv[2 * k + 1]; v[i].c = abgr;
+        v[i].x = p[2 * k]; v[i].y = p[2 * k + 1]; v[i].z = 0;
+    }
+    sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 6, 0, v);
+    sceGuTexWrap(GU_REPEAT, GU_REPEAT);
 }
 
 static void draw_img(const Img *im, int x, int y) {

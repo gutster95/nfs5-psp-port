@@ -38,6 +38,14 @@ void fe_message(const char *text);             /* a popup message, closed with X
 const char *fe_music(void);
 const char *fe_focus_info(void);               /* the focused control, for the autotest log */                    /* music file pattern of the current screen ("menu*") */
 
+/* images (`NF5I`, tools/fe_data.write_image) under data/fe/ */
+typedef struct { uint16_t w, h, bw, flags; uint32_t *pal; uint8_t *px; void *blob; } FeImg;
+void *fe_load_file(const char *rel, int *size);   /* data/fe/<rel>, 0-terminated, free() it */
+int fe_img_load(FeImg *im, const char *rel);   /* 0 = ok */
+void fe_img_free(FeImg *im);
+void fe_img_draw(const FeImg *im, int x, int y, int w, int h, uint32_t abgr);
+void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr);
+
 /* 2D drawing helpers (also used by fe_game.c, race.c); fe_begin2d/fe_end2d wrap 2D drawing inside a 3D frame */
 void fe_begin2d(void);
 void fe_end2d(void);
