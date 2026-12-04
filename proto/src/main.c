@@ -990,6 +990,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             if (session) { hi.ncars = 0; for (int i = 0; i < nrace; i++) hi.ncars += !g_veh[i].out; }
             hi.lap = session ? (g_rs.lap[0] < g_rs.nlaps ? g_rs.lap[0] + 1 : g_rs.nlaps) : pv->laps + 1;
             hi.race_time = session ? (g_rs.finish[0] > 0 ? g_rs.finish[0] : g_rs.clock) : race_time;
+            hi.path_xyz = &g_track.path[0].x; hi.path_stride = sizeof(PathPt) / sizeof(float); hi.npath = g_track.npath;
+            hi.nmap = nsim; hi.yaw = pv->yaw;
+            for (int i = 0; i < nsim && i < MAX_CARS; i++) { hi.map_x[i] = g_veh[i].px; hi.map_z[i] = g_veh[i].pz; }
             if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
         }
         if (session) race_draw(&g_rs, g_veh);

@@ -176,6 +176,10 @@ typedef struct {
     float speed_kmh, rpm01, redline_rpm, rpm;
     int gear, position, ncars, lap;
     float race_time;
+    /* map: track centre line and cars (world x, z; car 0 = player), player heading */
+    const float *path_xyz;               /* npath points, stride path_stride floats */
+    int npath, path_stride, nmap;
+    float map_x[MAX_CARS], map_z[MAX_CARS], yaw;
 } HudInfo;
 void hud_setup(const uint8_t *car_record, int mph, int night);   /* nfs5.car record (NULL: default gauges) */
 void hud_draw(const HudInfo *h);

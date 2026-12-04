@@ -27,7 +27,8 @@ typedef struct {
 
 static Gauge s_tach, s_speed;
 static FeImg s_back;           /* circletach: dark disc behind each dial */
-static FeImg s_count[3][2];    /* countdown 1, 2, 3: solid, outline */
+static FeImg s_count[3][2];
+static FeImg s_disc, s_ring, s_car;   /* map: circlefull, circleoutline, radar car */    /* countdown 1, 2, 3: solid, outline */
 static int s_ready, s_mph, s_pivot;
 static float s_lay[11][2];
 
@@ -52,7 +53,7 @@ static void load_layout(void) {
 static void free_all(void) {
     Gauge *g[2] = {&s_tach, &s_speed};
     for (int i = 0; i < 2; i++) { fe_img_free(&g[i]->dial); fe_img_free(&g[i]->needle); fe_img_free(&g[i]->cap); }
-    fe_img_free(&s_back);
+    fe_img_free(&s_back); fe_img_free(&s_disc); fe_img_free(&s_ring); fe_img_free(&s_car);
     for (int i = 0; i < 3; i++) { fe_img_free(&s_count[i][0]); fe_img_free(&s_count[i][1]); }
     s_ready = 0;
 }
@@ -86,6 +87,9 @@ void hud_setup(const uint8_t *car, int mph, int night) {
     img(&s_speed.cap, night ? "needle2n" : "needle2", 5);
     s_pivot = v[17];
     img(&s_back, "circletach", 0);
+    img(&s_disc, "circlefull", 0);
+    img(&s_ring, "circleoutline", 0);
+    img(&s_car, "radar", 0);
     /* 321go: 2Sol 3Sol 3OL 2OL, 321go2: 1Sol 1OL */
     img(&s_count[0][0], "321go2", 0); img(&s_count[0][1], "321go2", 1);
     img(&s_count[1][0], "321go", 0);  img(&s_count[1][1], "321go", 3);
@@ -126,6 +130,43 @@ static void gauge(const Gauge *g, float value, float *cx, float *cy, float *size
     *cx = c_x; *cy = c_y; *size = d;
 }
 
+
+/* circular map at layout item 8 (bottom left, 128x128 at 640x480): the centre line around the player, heading up,
+   the other cars as dots. The range is an assumption (the original's scale is not recovered). */
+#define MAP_RANGE 300.0f
+static void draw_map(const HudInfo *h) {
+    if (!h->path_xyz || h->npath < 2 || h->nmap < 1) return;
+    float S = SCR_H / 480.0f, d = 128.0f * S, r = d * 0.5f;
+    float x0 = s_lay[8][0] * SCR_W, y0 = s_lay[8][1] * SCR_H;
+    if (y0 + d > SCR_H) y0 = SCR_H - d;
+    float cx = x0 + r, cy = y0 + r, k = (r - 3) / MAP_RANGE;
+    fe_img_draw(&s_disc, (int)x0, (int)y0, (int)d, (int)d, 0xA0FFFFFF);
+    float sy = sinf(h->yaw), cyw = cosf(h->yaw), px = h->map_x[0], pz = h->map_z[0];
+    /* world -> map: forward (sin yaw, cos yaw) is up, right (-cos yaw, sin yaw) is right */
+#define MAPX(wx, wz) (cx + (((wx) - px) * -cyw + ((wz) - pz) * sy) * k)
+#define MAPY(wx, wz) (cy - (((wx) - px) * sy + ((wz) - pz) * cyw) * k)
+    /* the centre line as 2x2 dots every slice (6 m) */
+    float r2 = (r - 3) * (r - 3);
+    for (int i = 0; i < h->npath; i++) {
+        const float *a = h->path_xyz + i * h->path_stride;
+        float ax = MAPX(a[0], a[2]), ay = MAPY(a[0], a[2]);
+        if ((ax - cx) * (ax - cx) + (ay - cy) * (ay - cy) > r2) continue;
+        fe_rect((int)ax, (int)ay, 2, 2, 0xFF303030);
+    }
+    for (int i = 1; i < h->nmap; i++) {
+        float mx = MAPX(h->map_x[i], h->map_z[i]), my = MAPY(h->map_x[i], h->map_z[i]);
+        if ((mx - cx) * (mx - cx) + (my - cy) * (my - cy) > r2) continue;
+        fe_rect((int)mx - 1, (int)my - 1, 3, 3, 0xFF0000E0);
+    }
+#undef MAPX
+#undef MAPY
+    if (s_car.px) {
+        int cw = (int)(s_car.w * S * 0.35f), ch = (int)(s_car.h * S * 0.35f);
+        fe_img_draw(&s_car, (int)cx - cw / 2, (int)cy - ch / 2, cw, ch, 0xFFFFFFFF);
+    }
+    fe_img_draw(&s_ring, (int)x0, (int)y0, (int)d, (int)d, 0xFFFFFFFF);
+}
+
 static void fmt_time(char *o, int n, float t) {
     int c = (int)(t * 100.0f + 0.5f);
     snprintf(o, n, "%d:%02d.%02d", c / 6000, (c / 100) % 60, c % 100);
@@ -147,6 +188,7 @@ void hud_draw(const HudInfo *h) {
     gauge(&s_speed, sp, &cx, &cy, &d);
     snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
     fe_text(F8, (int)cx, (int)(cy + d * 0.24f), s, 0xFFFFFFFF, 1);
+    draw_map(h);
     /* position, top left; race time at layout item 2 */
     if (h->ncars > 1) {
         snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);

@@ -22,7 +22,7 @@ from build_proto_data import fsh_shapes   # noqa: E402
 from fe_data import write_image           # noqa: E402
 from refpack import decompress            # noqa: E402
 
-FILES = ('circletach', 'speedK', 'speedKN', 'speedM', 'speedMN', 'tach', 'tachN', 'needle', 'needleN', 'needle2', 'needle2N',
+FILES = ('circletach', 'circlefull', 'circleoutline', 'speedK', 'speedKN', 'speedM', 'speedMN', 'tach', 'tachN', 'needle', 'needleN', 'needle2', 'needle2N',
          '321go', '321go2', 'congrats1', 'congrats2', 'congrats3', 'congrats4', 'FactoryPeople', 'radar')
 
 
