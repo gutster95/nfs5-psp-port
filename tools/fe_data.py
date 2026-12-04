@@ -324,6 +324,9 @@ def compile_layout(root, name, art, out_dir):
             w = ints(c.get('width'), 1)[0]
         if c.get('height'):
             hh = ints(c.get('height'), 1)[0]
+        if t == 10 and not hh:   # list boxes give their height as the selection box maximum
+            v = c.get('selectionboxmaxheight', '')
+            hh = int(v) if v.isdigit() else 100
         if t == 18 and c.get('width'):
             w, hh = ints(c['width'], 1)[0], ints(c.get('height', '11'), 1)[0]
         sid = c.get('stringid', '')

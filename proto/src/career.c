@@ -199,6 +199,8 @@ static int profile_load(const char *name) {
 
 const char *career_player_name(void) { return s_have_profile ? P.name : "Player"; }
 
+static const char *money(char *o, int n, int v);
+
 /* ------------------------------------------------------------------ cars and parts */
 static int part_value_base(int pi) {   /* price with inflation since the part's year [0x518880] */
     const uint8_t *r = prt(pi);
@@ -310,6 +312,43 @@ static int add_car(const OwnedCar *c) {
     P.car[P.nowned] = *c;
     P.sel = P.nowned++;
     return 0;
+}
+
+/* ------------------------------------------------------------------ parts shop */
+/* compatible parts of a car: u16 count at +0x32e, ids from +0x330; on sale from their year (+0x46); an installed
+   part is replaced by a bought one with the same name (+0x28), selling puts the stock part back (approx) */
+static int s_plist[64], s_npl, s_psel;
+static int s_shop[16], s_nshop, s_ssel;
+static int part_installed(const OwnedCar *c, int pi) {
+    for (int k = 0; k < c->nparts; k++) if (c->part[k].part == pi) return 1;
+    return 0;
+}
+static int part_slot_like(const OwnedCar *c, int pi) {   /* the installed part this one would replace */
+    const uint8_t *r = prt(pi);
+    for (int k = 0; k < c->nparts; k++) {
+        const uint8_t *q = prt(c->part[k].part);
+        if (q && rd16(q + 0x26) == rd16(r + 0x26) && !strcmp((const char *)q + 0x28, (const char *)r + 0x28)) return k;
+    }
+    return -1;
+}
+static void parts_build(void) {
+    s_npl = 0;
+    if (!P.nowned) return;
+    const OwnedCar *c = &P.car[P.sel];
+    const uint8_t *r = fg_car(c->cat);
+    int n = rd16(r + 0x32e);
+    for (int k = 0; k < n && k < 40 && s_npl < 64; k++) {
+        int pi = prt_by_id(rd16(r + 0x330 + k * 2));
+        if (pi < 0 || part_installed(c, pi) || rd16(prt(pi) + 0x46) > P.year || rd32(prt(pi) + 0x5c) <= 0) continue;
+        s_plist[s_npl++] = pi;
+    }
+    if (s_psel >= s_npl) s_psel = 0;
+}
+static int shop_total(void) { int s = 0; for (int i = 0; i < s_nshop; i++) s += part_value_base(s_shop[i]); return s; }
+static void part_label(int pi, char *o, int n) {
+    const uint8_t *r = prt(pi);
+    char m[24];
+    snprintf(o, n, "%s  %s", fe_str(rd32(r + 4)), money(m, sizeof(m), part_value_base(pi)));
 }
 
 /* ------------------------------------------------------------------ tournaments */
@@ -485,6 +524,12 @@ int career_text(const char *acc, char *o, int n) {
         if (prm_is(prm, "ENDERAHEADER")) snprintf(o, n, "%s", fe_str(521 + (P.era - 0x209)));
         return 1;
     }
+    if (acc_is(acc, "Parts.ShoppingList") && prm_is(prm, "TOTAL")) { snprintf(o, n, "%s", money(m, sizeof(m), shop_total())); return 1; }
+    if (acc_is(acc, "Parts.AllParts") && prm_is(prm, "DESC")) {
+        o[0] = 0;
+        if (s_npl) { const uint8_t *r = prt(s_plist[s_psel]); snprintf(o, n, "%s (%d)", (const char *)r + 0x28, rd16(r + 0x46)); }
+        return 1;
+    }
     if (acc_is(acc, "Tournament.EventType")) { snprintf(o, n, "%s", fe_str((s_evtype ? 524 : 521) + (P.era - 0x209))); return 1; }
     if (acc_is(acc, "Tournament.Tournament")) {
         tsel_fix(0);
@@ -578,6 +623,14 @@ int career_list(const char *acc, int i, char *o, int n) {
         if (i >= 0 && i < s_nnames) snprintf(o, n, "%s", s_names[i]);
         return s_nnames;
     }
+    if (acc_is(acc, "Parts.AllParts") && evo()) {
+        if (i >= 0 && i < s_npl) part_label(s_plist[i], o, n);
+        return s_npl;
+    }
+    if (acc_is(acc, "Parts.ShoppingList") && evo()) {
+        if (i >= 0 && i < s_nshop) part_label(s_shop[i], o, n);
+        return s_nshop;
+    }
     if (acc_is(acc, "Parts.UsedDamageList") && evo()) {
         used_build();
         if (!P.nused) return 0;
@@ -588,6 +641,8 @@ int career_list(const char *acc, int i, char *o, int n) {
     return 0;
 }
 int career_list_sel(const char *acc, int set) {
+    if (acc_is(acc, "Parts.AllParts")) { if (set >= 0 && set < s_npl) s_psel = set; return s_psel; }
+    if (acc_is(acc, "Parts.ShoppingList")) { if (set >= 0 && set < s_nshop) s_ssel = set; return s_ssel; }
     if (acc_is(acc, "UserList.UserList")) {
         if (set >= 0 && set < s_nnames) s_name_sel = set;
         return s_name_sel;
@@ -605,6 +660,7 @@ float career_value(const char *acc) {
 
 int career_enabled(const FeCtl *c) {
     if (evo() && !strcmp(c->cb, "SELLCAR")) return P.nowned > 0;
+    if (evo() && !strcmp(c->cb, "DONTSELLCAR")) return 0;   /* selling is immediate here: no market listing */
     return 1;
 }
 
@@ -612,6 +668,7 @@ void career_enter(const char *screen) {
     if (!evo()) return;
     if (!strcmp(screen, "dealership")) dealer_build();
     if (!strcmp(screen, "usedcars")) used_build();
+    if (!strcmp(screen, "parts")) { s_nshop = 0; parts_build(); }
     if (!strcmp(screen, "tournament")) { if (P.cur >= 0) s_tsel = P.cur; tsel_fix(0); }
     if (!strcmp(screen, "prerace") && P.cur >= 0 && (s_rsel >= trn_nraces(P.cur) || P.race[s_rsel].done))
         career_callback("TOURNREMAININC");
@@ -786,6 +843,65 @@ int career_callback(const char *cb) {
         return -1;
     }
     if (!strcmp(cb, "SHOWDAMAGE") || !strcmp(cb, "SHOWPARTS") || !strcmp(cb, "CHANGEDECAL")) return -1;
+    /* parts shop */
+    if (!strcmp(cb, "BUYPARTCALLBACK")) {
+        if (s_npl && s_nshop < 16) {
+            int pi = s_plist[s_psel], dup = 0;
+            for (int i = 0; i < s_nshop; i++) if (s_shop[i] == pi) dup = 1;
+            if (!dup) s_shop[s_nshop++] = pi;
+        }
+        return -1;
+    }
+    if (!strcmp(cb, "REMOVEITEMCALLBACK")) {
+        if (s_nshop) { for (int i = s_ssel; i < s_nshop - 1; i++) s_shop[i] = s_shop[i + 1]; s_nshop--; if (s_ssel >= s_nshop) s_ssel = 0; }
+        return -1;
+    }
+    if (!strcmp(cb, "CLEARLISTCALLBACK")) { s_nshop = 0; return -1; }
+    if (!strcmp(cb, "PURCHASECALLBACK")) {
+        if (!s_nshop || !P.nowned) return -1;
+        int total = shop_total();
+        if (total > P.cash) { fe_message("You cannot afford these parts."); return -1; }
+        OwnedCar *oc = &P.car[P.sel];
+        for (int i = 0; i < s_nshop; i++) {
+            int k = part_slot_like(oc, s_shop[i]);
+            if (k < 0 && oc->nparts < MAX_PARTS) k = oc->nparts++;
+            if (k < 0) continue;
+            oc->part[k].part = s_shop[i];
+            oc->part[k].damage = 0;
+        }
+        P.cash -= total;
+        oc->price += total;
+        snprintf(msg, sizeof(msg), "Parts installed for %s.", money(m, sizeof(m), total));
+        s_nshop = 0;
+        parts_build();
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
+    if (!strcmp(cb, "SELLPARTCALLBACK")) {   /* the upgrade of the selected kind goes back to the stock part */
+        if (!s_npl || !P.nowned) return -1;
+        OwnedCar *oc = &P.car[P.sel];
+        int k = part_slot_like(oc, s_plist[s_psel]);
+        if (k < 0) return -1;
+        const uint8_t *r = fg_car(oc->cat);
+        int stock = -1, ns = rd16(r + 0x3bc);
+        for (int q = 0; q < ns; q++) {
+            int pi = prt_by_id(rd16(r + 0x3be + q * 2));
+            if (pi >= 0 && pi == oc->part[k].part) { fe_message("This is the stock part."); return -1; }
+            const uint8_t *a = prt(pi), *b = prt(oc->part[k].part);
+            if (a && b && rd16(a + 0x26) == rd16(b + 0x26) && !strcmp((const char *)a + 0x28, (const char *)b + 0x28)) stock = pi;
+        }
+        if (stock < 0) return -1;
+        int v = (int)(part_value_base(oc->part[k].part) * (100.0f - oc->part[k].damage) / 100.0f);   /* 0x518900 */
+        P.cash += v;
+        oc->part[k].part = stock;
+        oc->part[k].damage = 0;
+        snprintf(msg, sizeof(msg), "Part sold for %s.", money(m, sizeof(m), v));
+        parts_build();
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
     /* tournaments */
     if (!strcmp(cb, "FORFEITTOURNY")) {
         P.cur = -1;
