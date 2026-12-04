@@ -319,6 +319,34 @@ int road_wall(const RoadGrid *g, float x, float z, float r, float ylo, float yhi
     return found;
 }
 
+float road_ray(const RoadGrid *g, const float *a, const float *b) {
+    if (!g->wall_start) return 1.0f;
+    float ylo = fminf(a[1], b[1]), yhi = fmaxf(a[1], b[1]);
+    int cx0, cz0, cx1, cz1;
+    cell_of(g, fminf(a[0], b[0]), fminf(a[2], b[2]), &cx0, &cz0);
+    cell_of(g, fmaxf(a[0], b[0]), fmaxf(a[2], b[2]), &cx1, &cz1);
+    if (cx0 < 0) cx0 = 0;
+    if (cz0 < 0) cz0 = 0;
+    if (cx1 >= g->nx) cx1 = g->nx - 1;
+    if (cz1 >= g->nz) cz1 = g->nz - 1;
+    float rx = b[0] - a[0], rz = b[2] - a[2], best = 1.0f;
+    for (int cz = cz0; cz <= cz1; cz++)
+        for (int cx = cx0; cx <= cx1; cx++) {
+            int c = cz * g->nx + cx;
+            for (uint32_t k = g->wall_start[c]; k < g->wall_start[c + 1]; k++) {
+                const WallSeg *w = &g->walls[g->wall_idx[k]];
+                if (w->y1 < ylo || w->y0 > yhi) continue;
+                float sx = w->x1 - w->x0, sz = w->z1 - w->z0;
+                float den = rx * sz - rz * sx;
+                if (fabsf(den) < 1e-6f) continue;
+                float qx = w->x0 - a[0], qz = w->z0 - a[2];
+                float t = (qx * sz - qz * sx) / den, u = (qx * rz - qz * rx) / den;
+                if (t >= 0 && t < best && u >= 0 && u <= 1) best = t;
+            }
+        }
+    return best;
+}
+
 float path_track(const Track *t, int *idx, float x, float z, float *frac) {
     int n = t->npath, i = *idx;
     if (i < 0) i = 0;

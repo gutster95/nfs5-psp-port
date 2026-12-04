@@ -432,6 +432,18 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
     if (l > 1e-3f) { g_cam[0] = v->px + dx / l * dist; g_cam[2] = v->pz + dz / l * dist; }
     g_cam_valid = 1;
     memcpy(eye, g_cam, sizeof(g_cam));
+    /* keep the camera out of walls and hills: pull it towards the car in front of the first wall, then above
+       the ground (the smoothed position g_cam is kept, so it glides back once the view is free) */
+    float piv[3] = {v->px, v->py + 1.2f, v->pz};
+    float t = road_ray(&g_road, piv, eye);
+    if (t < 1.0f) {
+        float len = sqrtf((eye[0] - piv[0]) * (eye[0] - piv[0]) + (eye[2] - piv[2]) * (eye[2] - piv[2]));
+        float f = len > 0.5f ? t - 0.5f / len : 0;
+        if (f < 0.1f) f = 0.1f;
+        for (int a = 0; a < 3; a++) eye[a] = piv[a] + (eye[a] - piv[a]) * f;
+    }
+    float gh, gn[3];
+    if (road_ground(&g_road, eye[0], eye[1] + 0.5f, eye[2], &gh, gn, NULL) && eye[1] < gh + 0.6f) eye[1] = gh + 0.6f;
     at[0] = v->px + sy * 3.0f; at[1] = v->py + 1.0f; at[2] = v->pz + cy * 3.0f;
 }
 

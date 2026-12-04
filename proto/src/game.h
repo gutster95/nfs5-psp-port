@@ -29,6 +29,8 @@ int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, fl
 /* deepest wall segment overlapping the circle (x, z, r) within the height range ylo..yhi:
    returns 1 with the push-out direction (from the wall to the circle centre) and the penetration */
 int road_wall(const RoadGrid *g, float x, float z, float r, float ylo, float yhi, float *nx, float *nz, float *pen);
+/* first wall crossed by the line a -> b (xyz; walls whose height range overlaps the line's): 0..1, 1 = free */
+float road_ray(const RoadGrid *g, const float *a, const float *b);
 /* advance/retreat a path index so that it is the slice nearest to (x, z); returns lateral offset (left +) */
 float path_track(const Track *t, int *idx, float x, float z, float *frac);
 
