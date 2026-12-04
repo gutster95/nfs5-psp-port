@@ -13,6 +13,7 @@ typedef float V3[3];
 
 int g_osched;
 int g_odamage = 1;
+void (*g_oinput_hook)(OCar **cars, int n);
 
 /* ------------------------------------------------------------------------------------------- helpers -- */
 static inline float fbits(uint32_t b) { union { uint32_t u; float f; } x; x.u = b; return x.f; }
@@ -41,6 +42,7 @@ static uint32_t rnd_word(void) {
     g_rs = g_rp & 0xffff;
     return (g_rp >> 8) & 0xffff;
 }
+uint32_t orig_rand(void) { return rnd_word(); }
 void orig_seed(uint32_t seed) {   /* Rand_Seed 0x4a4780 */
     g_rs = 0x3ade68b1u; g_rm = 0x075bcd15u;
     for (uint32_t i = 0; i < seed % 500; i++) { g_rp = g_rm * g_rs; g_rs = g_rp & 0xffff; }
@@ -662,14 +664,14 @@ static float engine_drive_force(OCar *c) {   /* Car_EngineDriveForce 0x49e440 */
 }
 
 /* ---------------------------------------------------------------------------------------- V2 tyres -- */
-static const uint32_t GRIP_TABLE[48] = {
+const uint32_t ORIG_GRIP_TABLE[48] = {
     0x3f000000, 0x3f000000, 0x3f000000, 0x3f800000, 0x3f666666, 0x3f8ccccd, 0x3f59999a, 0x3f666666, 0x3f59999a,
     0x3f333333, 0x3f466666, 0x3f200000, 0x3f733333, 0x3f666666, 0x3f866666, 0x3f59999a, 0x3f600000, 0x3f4ccccd,
     0x3f333333, 0x3f4ccccd, 0x3f19999a, 0x3f666666, 0x3f666666, 0x3f800000, 0x3f19999a, 0x3f400000, 0x3f000000,
     0x3f2ccccd, 0x3f400000, 0x3f19999a, 0x3f59999a, 0x3f4ccccd, 0x3f733333, 0x3f666666, 0x3f59999a, 0x3f666666,
     0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000,
     0x3f800000, 0x3f800000, 0x3f800000};
-static const uint32_t GRIP_TABLE_AUTOBAHN[48] = {
+const uint32_t ORIG_GRIP_TABLE_AUTOBAHN[48] = {
     0x3f000000, 0x3f000000, 0x3f000000, 0x3f666666, 0x3f800000, 0x3f8ccccd, 0x3f666666, 0x3f59999a, 0x3f59999a,
     0x3f466666, 0x3f333333, 0x3f200000, 0x3f666666, 0x3f733333, 0x3f866666, 0x3f600000, 0x3f59999a, 0x3f4ccccd,
     0x3f4ccccd, 0x3f333333, 0x3f19999a, 0x3f666666, 0x3f666666, 0x3f800000, 0x3f400000, 0x3f19999a, 0x3f000000,
@@ -688,8 +690,8 @@ static void grip_limits(OCar *c) {   /* Car_WheelGripLimits 0x4a1900 */
         OWheel *w = &c->w[i];
         int tyre = I(0x1c0);
         const uint32_t *table;
-        if (alt) { if (swap && tyre == 0) tyre = 1; w->alt_grip = 1; table = GRIP_TABLE_AUTOBAHN; }
-        else { if (swap && tyre == 1) tyre = 0; w->alt_grip = 0; table = GRIP_TABLE; }
+        if (alt) { if (swap && tyre == 0) tyre = 1; w->alt_grip = 1; table = ORIG_GRIP_TABLE_AUTOBAHN; }
+        else { if (swap && tyre == 1) tyre = 0; w->alt_grip = 0; table = ORIG_GRIP_TABLE; }
         int k = tyre + (w->surface & 0xf) * 3;
         float factor = fbits(table[k < 48 ? k : 47]);
         w->grip = i < 2 ? factor * F(0xf0) * load * 0.5f : (1.0f - F(0xf0)) * factor * load * 0.5f;
@@ -1817,6 +1819,7 @@ void orig_step(OCar **cars, int n, const OWorld *w) {
     g_autobahn_alt = w->autobahn;
     if ((g_osched & 1) == 0) {
         for (int i = 0; i < n; i++) track_locate(cars[i], w);
+        if (g_oinput_hook) g_oinput_hook(cars, n);   /* AI planners (Car_ReadInputs for AI cars) */
         for (int i = 0; i < n; i++) read_inputs(cars[i]);
         for (int i = 0; i < n; i++) { dynamics_tick(cars[i]); ground_contact_tick(cars[i], w); }
         collide_pass(cars, n, wo);

@@ -128,6 +128,8 @@ void ocar_reset_drive(OCar *c);
 extern int g_osched;          /* g_SchedStep [0x606ac4] */
 extern int g_odamage;         /* DAMAGE option [0x657a2c]: zone damage and the flip event */
 void orig_seed(uint32_t seed);
+uint32_t orig_rand(void);     /* one draw of the original LCG */
+extern void (*g_oinput_hook)(OCar **cars, int n);   /* called after the track locate of an input step */
 /* race start: the scheduler at the green light (0x1c0), every car's start counter running */
 void orig_race_start(OCar **cars, int n);
 /* one 64 Hz scheduler step for all cars (cars[0..n)) */

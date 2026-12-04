@@ -194,7 +194,7 @@ static int g_nmodels;
 static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
 
 typedef struct {
-    int track, car, opponents, view, me, traffic, manual;
+    int track, car, opponents, view, me, traffic, manual, difficulty;
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -261,18 +261,15 @@ static int heap_free_kb(void) {
     return n * 256;
 }
 
-/* starting grid: two columns, 8 m apart, behind slice s0 */
+/* starting grid: the original grid (oai_grid_slot) from the start node (s0 < 0) or from the graph node at
+   centre-line slice s0 (bench spots); the player stands last, as in the original */
 static void place_grid(int s0, int n) {
+    int start = s0 < 0 ? g_oai.start : vehicles_node_at_slice(&g_track, s0);
     for (int i = 0; i < n; i++) {
-        int row = i / 2;
-        float lat = (i & 1) ? -2.2f : 2.2f;
-        int slice = s0 - (row * 8) / 6;
-        if (slice < 2) slice = 2;
         g_veh[i].laps = 0;
-        vehicle_place(&g_veh[i], &g_track, &g_road, slice, lat);
-        g_ai[i].lane = lat * 0.6f;
-        g_ai[i].lane_now = lat;
-        g_ai[i].skill = 0.92f - 0.012f * i;
+        g_veh[i].placed = 0;
+        vehicle_place_grid(&g_veh[i], &g_track, start, n, n - i);
+        g_ai[i].lane_now = g_veh[i].lat;
     }
     vehicles_race_start(g_veh, n);
     g_cam_valid = 0;
@@ -292,6 +289,13 @@ static int load_race(const Setup *su, char *err, int errn) {
     snprintf(p, sizeof(p), "%sdata/tracks/%s.col", g_base, g_tracks[su->track]);
     e = physics_load_track(p, !strcmp(g_tracks[su->track], "autobahn"));
     if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
+    {
+        char per[320];
+        snprintf(p, sizeof(p), "%sdata/tracks/%s.ai", g_base, g_tracks[su->track]);
+        snprintf(per, sizeof(per), "%sdata/ai/drivers.per", g_base);
+        e = physics_load_ai(p, per);
+        if (e) { snprintf(err, errn, "Track %s: AI data error %d", g_tracks[su->track], e); return -1; }
+    }
     /* player car + opponents (different Porsches, cycling through the list) */
     int names[MAX_CARS];
     memset(g_veh, 0, sizeof(g_veh));
@@ -335,7 +339,8 @@ static int load_race(const Setup *su, char *err, int errn) {
     }
     e = road_build(&g_road, &g_track);
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
-    place_grid(24, g_nrc);
+    vehicles_ai_setup(g_veh, g_nrc, su->difficulty);
+    place_grid(-1, g_nrc);
     place_traffic();
     g_view = su->view;
     return 0;
@@ -365,6 +370,7 @@ typedef struct {
     int seconds;
     int traffic;        /* traffic cars (default 0) */
     int music;          /* play music during the race (default 1) */
+    int difficulty;
 } AutoCfg;
 
 static void read_autotest(AutoCfg *a) {
@@ -377,6 +383,7 @@ static void read_autotest(AutoCfg *a) {
     a->me = 1;
     a->seconds = 20;
     a->music = 1;
+    a->difficulty = 2;
     strcpy(a->car, "993");
     char line[256];
     while (fgets(line, sizeof(line), f)) {
@@ -386,6 +393,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "me ", 3)) a->me = atoi(line + 3);
         else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
         else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
+        else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
             if (!strcmp(line + 7, "all")) a->all_tracks = 1;
@@ -555,7 +563,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             for (int i = 0; i < nsim; i++) {
                 if (i == 0 && !g_autopilot) player_input(&pad, &g_veh[0]);
                 else if (i >= g_nrc) traffic_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
-                else ai_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
+                /* racers: the original AI plans inside the physics step (vehicles_step -> oai_plan) */
             }
             phys_acc += dt;
             int steps = 0;
@@ -698,7 +706,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                             bench_reset(&bench);
                             music_stats(&ms_dummy, 1);
                             seg_t0 = now_us();
-                            place_grid(24, g_nrc);
+                            place_grid(-1, g_nrc);
                             place_traffic();
                             race_time = 0;
                         }
@@ -851,8 +859,10 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
     pspDebugScreenSetXY(0, 1);
     pspDebugScreenSetTextColor(0xFFFFFFFF);
     pspDebugScreenPrintf("  NFS Porsche Unleashed  -  PSP engine skeleton\n\n");
-    const char *labels[] = {"Track", "Car", "Opponents", "View dist.", "Media Engine", "Traffic", "Gearbox"};
-    char val[7][48];
+    const char *labels[] = {"Track", "Car", "Opponents", "View dist.", "Media Engine", "Traffic", "Gearbox",
+                            "Difficulty"};
+    static const char *diff[] = {"beginner", "advanced", "expert"};
+    char val[8][48];
     snprintf(val[0], 48, "%s", g_tracks[su->track]);
     snprintf(val[1], 48, "%s", g_cars[su->car]);
     snprintf(val[2], 48, "%d", su->opponents);
@@ -860,7 +870,8 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
     snprintf(val[4], 48, "%s", !su->me ? "off" : me_active() ? "on (running)" : "on (starts with the race)");
     snprintf(val[5], 48, "%d cars", su->traffic);
     snprintf(val[6], 48, "%s", su->manual ? "manual (L/R)" : "automatic");
-    for (int i = 0; i < 7; i++) {
+    snprintf(val[7], 48, "%s", diff[su->difficulty % 3]);
+    for (int i = 0; i < 8; i++) {
         pspDebugScreenSetTextColor(i == field ? 0xFF40E0FF : 0xFFC0C0C0);
         pspDebugScreenPrintf("  %s %-12s  < %s >\n", i == field ? ">" : " ", labels[i], val[i]);
     }
@@ -919,7 +930,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4};
+    Setup su = {find_name(g_tracks, g_ntracks, "alps"), find_name(g_cars, g_ncars, "993"), 7, 1, 1, 4, 0, 1};
     AutoCfg at;
     read_autotest(&at);
     if (at.mode) {
@@ -927,6 +938,7 @@ int main(int argc, char **argv) {
         make_path(p, sizeof(p), "results.txt");
         FILE *res = fopen(p, "w");
         su.car = find_name(g_cars, g_ncars, at.car);
+        su.difficulty = at.difficulty;
         su.me = 0;
         if (at.me) {
             int r = me_start();
@@ -969,8 +981,8 @@ int main(int argc, char **argv) {
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
         if (pressed & PSP_CTRL_START) break;
-        if (pressed & PSP_CTRL_UP) field = (field + 6) % 7;
-        if (pressed & PSP_CTRL_DOWN) field = (field + 1) % 7;
+        if (pressed & PSP_CTRL_UP) field = (field + 7) % 8;
+        if (pressed & PSP_CTRL_DOWN) field = (field + 1) % 8;
         int d = (pressed & PSP_CTRL_RIGHT) ? 1 : (pressed & PSP_CTRL_LEFT) ? -1 : 0;
         if (d) {
             if (field == 0) su.track = (su.track + d + g_ntracks) % g_ntracks;
@@ -980,6 +992,7 @@ int main(int argc, char **argv) {
             if (field == 3) su.view = (su.view + d + 4) % 4;
             if (field == 4) su.me ^= 1;
             if (field == 6) su.manual ^= 1;
+            if (field == 7) su.difficulty = (su.difficulty + d + 3) % 3;
         }
         if (pressed & PSP_CTRL_CROSS) {
             msg[0] = 0;

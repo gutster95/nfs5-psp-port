@@ -43,7 +43,8 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import car_model as cm  # noqa: E402
-import collision_data as coll  # noqa: E402
+import collision_data as coll
+import ai_data  # noqa: E402
 import ea_audio as ea  # noqa: E402
 import nfs5model as m  # noqa: E402
 from build_proto_data import fsh_images  # noqa: E402
@@ -451,7 +452,8 @@ def build_collision(root, track, animdefs, out_path):
     polys, st = coll.track_support(d, animdefs)
     edges = coll.track_edges(load_raw(os.path.join(root, 'GameData', 'Track', track + '.edg')))
     n = coll.write_track_col(out_path, polys, edges)
-    return dict(support=n, edges=len(edges), skipped_special=st['special'])
+    ai = ai_data.write_track_ai(root, track, d, out_path[:-4] + '.ai')
+    return dict(support=n, edges=len(edges), skipped_special=st['special'], ai=ai)
 
 
 def load_raw(path):
@@ -625,6 +627,10 @@ def main():
         d = load(os.path.join(cdir, c + '.crp'))
         print('  physics', c, sim, coll.write_car_phy(os.path.join(out, 'cars', c + '.phy'), d,
                                                      sim_model(sim[:-4])), flush=True)
+    # AI driver personalities (Quick Race opponents)
+    os.makedirs(os.path.join(out, 'ai'), exist_ok=True)
+    with open(os.path.join(out, 'ai', 'drivers.per'), 'wb') as fh:
+        fh.write(load_raw(os.path.join(root, 'FEData', 'Data', 'nfs5.per')))
     if coll_only:
         return
     # engine sounds: one .snd per bank, data/sound/cars.txt maps every converted car to its bank

@@ -16,6 +16,9 @@
 #define TWO_PI 6.2831853f
 
 OWorld g_oworld;
+OaTrack g_oai;
+static float g_drivers[64][9];   /* nfs5.per: level, skill values and ranges */
+static int g_ndrivers;
 float g_phys_alpha = 1.0f;
 int g_upshifts, g_downshifts, g_hunts;
 const Vehicle *g_air_car;
@@ -28,6 +31,44 @@ int physics_load_track(const char *col_path, int autobahn) {
     int e = oworld_load(&g_oworld, col_path);
     g_oworld.autobahn = autobahn;
     return e;
+}
+
+int physics_load_ai(const char *ai_path, const char *per_path) {
+    oai_free(&g_oai);
+    int e = oai_load(&g_oai, ai_path);
+    FILE *f = fopen(per_path, "rb");
+    g_ndrivers = 0;
+    if (f) {
+        uint8_t r[0x2c];
+        while (g_ndrivers < 64 && fread(r, 1, sizeof(r), f) == sizeof(r)) {
+            int16_t level;
+            memcpy(&level, r + 8, 2);
+            float *d = g_drivers[g_ndrivers++];
+            d[0] = level;
+            static const int off[8] = {0x0c, 0x14, 0x1c, 0x24, 0x10, 0x18, 0x20, 0x28};
+            for (int k = 0; k < 8; k++) memcpy(&d[1 + k], r + off[k], 4);
+        }
+        fclose(f);
+    }
+    return e;
+}
+
+/* Quick Race opponents (FUN_004e3160): distinct drivers of the difficulty level, their skill values to each AI
+   car (res+0x154); the player's autopilot uses the fe.txt defaults (1.0, ranges 0) */
+void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty) {
+    g_oai_skill = difficulty;
+    int pool[64], np = 0;
+    for (int i = 0; i < g_ndrivers; i++) if ((int)g_drivers[i][0] == difficulty) pool[np++] = i;
+    for (int i = 0; i < nracers; i++) {
+        float *sk = v[i].oa.skill154;
+        if (i == 0 || np == 0) {
+            for (int k = 0; k < 8; k++) sk[k] = k < 4 ? 1.0f : 0.0f;
+            continue;
+        }
+        int pick = (int)(orig_rand() % (uint32_t)np);
+        memcpy(sk, &g_drivers[pool[pick]][1], 8 * sizeof(float));
+        pool[pick] = pool[--np];
+    }
 }
 
 /* .sim (the game's record) + .phy (converter: box, body points, model name) */
@@ -161,28 +202,26 @@ static void sync(Vehicle *v) {
     if (v == g_air_car && v->air_time > g_air_max) g_air_max = v->air_time;
 }
 
-void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat) {
-    (void)g;
-    if (slice < 0) slice = 0;
-    if (slice > t->npath - 2) slice = t->npath - 2;
-    const PathPt *a = &t->path[slice], *b = &t->path[slice + 1];
-    float fx = b->x - a->x, fz = b->z - a->z, l = sqrtf(fx * fx + fz * fz);
-    if (l < 1e-3f) { fx = 0; fz = 1; l = 1; }
-    fx /= l; fz /= l;
-    float rx = a->x + fz * lat, rz = a->z - fx * lat;   /* render space */
-    if (v->dir < 0) { fx = -fx; fz = -fz; }
+/* nearest centre-line slice to a render-space point (placement only) */
+static int nearest_slice(const Track *t, float x, float z) {
+    int best = 0;
+    float bd = 1e30f;
+    for (int i = 0; i < t->npath - 1; i++) {
+        float dx = t->path[i].x - x, dz = t->path[i].z - z, d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+
+/* puts the car at pos (original world, box centre or above) with axes R, U, F onto the ground and resets its
+   drive state, AI fields and path tracking */
+static void place_orig(Vehicle *v, const Track *t, const float pos[3], const float ax[3][3], int slice) {
     const CarParams *p = v->p;
     OCar *c = &v->oc;
     if (c->s != &p->os) ocar_init(c, &p->os, p->half, (const float (*)[3])p->pts, p->npts, v->dir == 0);
-    /* original world: x negated; axes R, U, F (left-handed: R = U x F) */
-    float F[3] = {-fx, 0, fz}, U[3] = {0, 1, 0};
-    float R[3] = {U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0]};
-    float ax[3][3] = {{R[0], R[1], R[2]}, {0, 1, 0}, {F[0], F[1], F[2]}};
-    float pos[3] = {-rx, a->y + p->half[1] + 0.3f, rz};
     ocar_reset_drive(c);
     ocar_place(c, &g_oworld, pos, ax);
     c->start_db0 = 0x40;
-    v->yaw = atan2f(fx, fz);
     v->yaw_rate = 0;
     v->speed = 0;
     v->air_time = 0;
@@ -193,10 +232,60 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     sync(v);
     memcpy(v->ppos, v->cpos, sizeof(v->ppos));
     memcpy(v->pax, v->cax, sizeof(v->pax));
+    v->yaw = atan2f(v->cax[2][0], v->cax[2][2]);
+    if (slice < 0) slice = nearest_slice(t, v->px, v->pz);
     v->path_idx = slice;
     v->path_frac = 0;
+    v->lat = path_track(t, &v->path_idx, v->px, v->pz, &v->path_frac);
+    v->progress = (float)v->laps * t->npath + v->path_idx + v->path_frac;
+    if (g_oai.nnodes) {
+        int laps = v->oa.laps;
+        float lf = v->oa.last_fraction;
+        oai_car_init(&v->oa, &g_oai, &p->os, oai_model(&g_oai, p->model), c->pos, v->dir == 0);
+        if (v->placed) { v->oa.laps = laps; v->oa.last_fraction = lf; }
+        v->oa.progress = (float)v->oa.laps + v->oa.last_fraction;
+    }
+    v->placed = 1;
+}
+
+void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat) {
+    (void)g;
+    if (slice < 0) slice = 0;
+    if (slice > t->npath - 2) slice = t->npath - 2;
+    const PathPt *a = &t->path[slice], *b = &t->path[slice + 1];
+    float fx = b->x - a->x, fz = b->z - a->z, l = sqrtf(fx * fx + fz * fz);
+    if (l < 1e-3f) { fx = 0; fz = 1; l = 1; }
+    fx /= l; fz /= l;
+    float rx = a->x + fz * lat, rz = a->z - fx * lat;   /* render space */
+    if (v->dir < 0) { fx = -fx; fz = -fz; }
+    /* original world: x negated; axes R, U, F (left-handed: R = U x F) */
+    float F[3] = {-fx, 0, fz};
+    float ax[3][3] = {{F[2], 0, -F[0]}, {0, 1, 0}, {F[0], F[1], F[2]}};
+    float pos[3] = {-rx, a->y + v->p->half[1] + 0.3f, rz};
+    place_orig(v, t, pos, ax, slice);
     v->lat = lat;
-    v->progress = (float)v->laps * t->npath + slice;
+}
+
+/* the original start grid (oai_grid_slot) ahead of graph node `start`; falls back to the centre line */
+void vehicle_place_grid(Vehicle *v, const Track *t, int start, int racers, int g) {
+    if (!g_oai.nnodes) {
+        int row = (racers - g) / 2;
+        vehicle_place(v, t, NULL, 24 + (row * 8) / 6, (g & 1) ? -2.2f : 2.2f);
+        return;
+    }
+    float pos[3], ax[3][3];
+    oai_grid_slot(&g_oai, start, racers, g, pos, ax, NULL);
+    for (int k = 0; k < 3; k++) pos[k] += ax[1][k] * v->p->half[1];
+    place_orig(v, t, pos, ax, -1);
+}
+
+/* graph node nearest to a centre-line slice (bench spots) */
+int vehicles_node_at_slice(const Track *t, int slice) {
+    if (!g_oai.nnodes) return 0;
+    if (slice < 0) slice = 0;
+    if (slice >= t->npath) slice = t->npath - 1;
+    float p[3] = {-t->path[slice].x, t->path[slice].y, t->path[slice].z};
+    return oai_locate(&g_oai, p, 0);
 }
 
 void vehicles_race_start(Vehicle *v, int n) {
@@ -212,9 +301,32 @@ static uint8_t pedal(float x) {
     return (uint8_t)(x * 254.0f);
 }
 
+static Vehicle *s_veh;
+static int s_nveh;
+/* prio 6 locate of every car on the node graph, race order, then the AI planners of the AI racers */
+static void ai_hook(OCar **cars, int n) {
+    static OaCar *ai[MAX_CARS];
+    if (!g_oai.nnodes) return;
+    for (int i = 0; i < n; i++) {
+        ai[i] = &s_veh[i].oa;
+        oai_track_locate(ai[i], &g_oai, cars[i]);
+    }
+    for (int i = 0; i < n; i++) {   /* order 0x417710: by progress, ascending (index 0 = last) */
+        int k = 0;
+        for (int j = 0; j < n; j++)
+            if (ai[j]->progress < ai[i]->progress || (ai[j]->progress == ai[i]->progress && j < i)) k++;
+        ai[i]->order = k;
+    }
+    for (int i = 0; i < n; i++)
+        if (s_veh[i].ai && s_veh[i].dir == 0) oai_plan(ai, cars, n, i, 0, &g_oai);
+}
+
 void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h) {
     (void)h;
     static OCar *cars[MAX_CARS];
+    s_veh = v;
+    s_nveh = n;
+    g_oinput_hook = ai_hook;
     for (int i = 0; i < n; i++) {
         Vehicle *e = &v[i];
         OCar *c = &e->oc;
@@ -238,9 +350,19 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         Vehicle *c = &v[i];
         OCar *o = &c->oc;
         sync(c);
-        /* damage: original zones 0..7 around the body (0 front right .. 7 right, 8 roof) -> front, rear, left,
-           right of the visual model; the increase of this step as an impact strength in m/s */
-        static const int8_t zmap[4][3] = {{0, 1, 2}, {4, 5, 6}, {2, 3, 4}, {6, 7, 0}};
+        if (c->oa.event == 5 && g_oai.nnodes) {   /* AI reset request: back onto its node, facing along it */
+            c->oa.event = 0;
+            const OaNode *nd = &g_oai.node[c->oa.node];
+            float ax[3][3], pos[3];
+            for (int k = 0; k < 3; k++) { ax[0][k] = nd->lat[k]; ax[1][k] = nd->up[k]; ax[2][k] = nd->fwd[k]; }
+            for (int k = 0; k < 3; k++) pos[k] = nd->pos[k] + nd->up[k] * (0.5f + c->p->half[1]);
+            place_orig(c, t, pos, ax, -1);
+            continue;
+        }
+        /* damage: original zones (impact_by_direction: 1 front, 0/2 front left/right, 7/3 left/right, 6/4 rear
+           left/right, 5 rear, 8 roof) -> front, rear, left, right of the visual model. The increase of this
+           step becomes an impact for damage_hit, scaled so 100 original points = a fully dented zone. */
+        static const int8_t zmap[4][3] = {{0, 1, 2}, {4, 5, 6}, {6, 7, 0}, {2, 3, 4}};
         for (int z = 0; z < 4; z++) {
             float inc = 0;
             for (int k = 0; k < 3; k++) {
@@ -274,6 +396,8 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
             vehicle_place(c, t, g, 4, lat > 4 ? 4 : lat < -4 ? -4 : lat);
         }
         c->progress = (float)c->laps * np + c->path_idx + c->path_frac;
+        /* race order as the original ranks it: laps + lap fraction on the node graph */
+        if (g_oai.nnodes && c->dir == 0) c->progress = c->oa.progress * (float)np;
         /* fell through / far off / numerically broken: back to the centre line */
         float gh = t->path[c->path_idx].y;
         int bad = !isfinite(o->pos[0]) || !isfinite(o->pos[1]) || !isfinite(o->pos[2]) || !isfinite(o->vel[0]) ||

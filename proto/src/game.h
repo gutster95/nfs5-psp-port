@@ -3,6 +3,7 @@
 #define GAME_H
 #include "engine.h"
 #include "orig.h"
+#include "oai.h"
 
 /* ---- road collision (collide.c) ---- */
 typedef struct { float x0, z0, x1, z1, y0, y1; } WallSeg;   /* wall: xz segment and its height range */
@@ -84,12 +85,19 @@ typedef struct {
     const CarParams *p;
     WheelGeo wg[4];
     OCar oc;                             /* the original vehicle state */
+    OaCar oa;                            /* the original AI fields (node locator, planner state) */
+    int placed;
 } Vehicle;
 
 void car_params_load(CarParams *p, const char *sim_path, int manual);   /* also reads the .phy next to it */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
+extern OaTrack g_oai;                                       /* the original AI's node graph and tables */
+int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<name>.ai, ai/drivers.per */
+void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty);  /* opponents' driver skills */
+void vehicle_place_grid(Vehicle *v, const Track *t, int start, int racers, int g);   /* original start grid */
+int vehicles_node_at_slice(const Track *t, int slice);
 void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose between the last two steps */
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);

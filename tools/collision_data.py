@@ -243,19 +243,24 @@ def write_track_col(path, polys, edges):
 
 
 # ----------------------------------------------------------------------- cars ---
-def car_box(d):
-    """Half extents and centre (raw CRP coordinates) of the level-5 geometry."""
+def car_box(d, level=5):
+    """Half extents and centre (raw CRP coordinates) of the level-5 geometry (CarModel_SetCollisionExtents
+    0x445090). Traffic models have only levels 1..3: their coarsest level stands in (not verified)."""
     import nfs5model
+    levels = {lv for name, ents in nfs5model.articles(d) for lv, cid, lf, cnt, t in ents
+              if cid == b'vt' and 1 <= lv <= 7}
+    if level not in levels and levels:
+        level = max(levels)
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
     for name, ents in nfs5model.articles(d):
         for lv, cid, lf, cnt, t in ents:
-            if cid != b'vt' or lv != 5:
+            if cid != b'vt' or lv != level:
                 continue
-            tr = nfs5model._entry(ents, b'tr', 5)
+            tr = nfs5model._entry(ents, b'tr', level)
             off = np.array(struct.unpack_from('<3f', d, tr[1] + 48)) if tr else np.zeros(3)
             used = set()
             for lv2, cid2, lf2, cnt2, t2 in ents:
-                if cid2 != b'pr' or lv2 >> 12 != 5:
+                if cid2 != b'pr' or lv2 >> 12 != level:
                     continue
                 ni, nd = struct.unpack_from('<II', d, t2 + 40)
                 if ni > 64 or nd > 16:
