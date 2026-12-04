@@ -1,5 +1,5 @@
 TARGET = nfs5proto
-OBJS = main.o scene.o assets.o me.o
+OBJS = main.o scene.o assets.o me.o collide.o physics.o ai.o audio.o hud.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall -ffast-math
@@ -8,7 +8,7 @@ ASFLAGS = $(CFLAGS)
 
 LIBDIR =
 LDFLAGS =
-LIBS = -lpspgu -lpspctrl -lpsppower -lpsprtc -lpspdebug -lpspdisplay -lpspge -lme-core -lm
+LIBS = -lpspgu -lpspfpu -lpspaudio -lpspctrl -lpsppower -lpsprtc -lpspdebug -lpspdisplay -lpspge -lme-core -lm
 
 BUILD_PRX = 1
 EXTRA_TARGETS = EBOOT.PBP

@@ -8,8 +8,12 @@
  * - Scene: scene.c builds a GE call list (culling, texture sort, software clipping, cars, sky); it does not
  *   use syscalls so it can move to the Media Engine.
  *
- * Menu: up/down field, left/right value, X start. Race: analog = speed / lane, d-pad up/down = camera
- * height, X autopilot, TRIANGLE clip, SQUARE view distance, L frame-rate mode, SELECT HUD, START menu.
+ * - Game: physics.c (vehicles on the road mesh, .sim parameters), ai.c (opponents), audio.c (engine mixer
+ *   thread), hud.c (GE HUD). Physics runs at a fixed 120 Hz on the main CPU while the ME builds the scene.
+ *
+ * Menu: up/down field, left/right value, X start. Race: analog = steer, X / analog up = throttle,
+ * SQUARE / analog down = brake and reverse, CIRCLE autopilot, TRIANGLE camera, d-pad up/down view distance,
+ * d-pad left clipping, d-pad right reset car, L frame-rate mode, R ME/CPU, SELECT HUD, START menu.
  * autotest.txt next to the program: automatic screenshots / benchmark, results.txt, then exit.
  */
 #include <pspkernel.h>
@@ -20,6 +24,7 @@
 #include <psppower.h>
 #include <pspdebug.h>
 #include <psprtc.h>
+#include <pspfpu.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +32,7 @@
 #include <malloc.h>
 #include "engine.h"
 #include "me.h"
+#include "game.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
@@ -38,6 +44,7 @@ PSP_HEAP_SIZE_KB(-1024);
 #define LIST_WORDS (192 * 1024)
 #define VBUF_VERTS (24 * 1024)
 #define NEAR_Z 0.5f
+#define PHYS_HZ 120
 
 static uint32_t __attribute__((aligned(64))) g_main_list[2][16 * 1024];
 static uint32_t *g_scene_list[2];
@@ -191,18 +198,50 @@ typedef struct {
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
-typedef struct {
-    int model;
-    float s, lane, speed;
-} RaceCar;
-
-static RaceCar g_rc[MAX_CARS];
+static CarParams g_params[MAX_CARS];
+static Vehicle g_veh[MAX_CARS];
+static AiDriver g_ai[MAX_CARS];
+static RoadGrid g_road;
 static int g_nrc;
-static int g_clip = 1, g_hud = 1, g_autopilot = 1, g_view = 1;
-static float g_cam_h = 2.0f, g_cam_dist = 6.5f;
+static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1, g_cam_mode = 0;
+static float g_cam[3];
+static int g_cam_valid;
+
+/* memory the game can still allocate (KB): allocate 256 KB blocks until malloc fails, touch them, free them.
+   (The kernel's free-memory figure does not count what the heap already owns.) */
+static int heap_free_kb(void) {
+    static void *blk[320];
+    int n = 0;
+    while (n < 320) {
+        void *p = malloc(256 * 1024);
+        if (!p) break;
+        ((volatile char *)p)[0] = 1;
+        ((volatile char *)p)[256 * 1024 - 1] = 1;
+        blk[n++] = p;
+    }
+    for (int i = 0; i < n; i++) free(blk[i]);
+    return n * 256;
+}
+
+/* starting grid: two columns, 8 m apart, behind slice s0 */
+static void place_grid(int s0, int n) {
+    for (int i = 0; i < n; i++) {
+        int row = i / 2;
+        float lat = (i & 1) ? -2.2f : 2.2f;
+        int slice = s0 - (row * 8) / 6;
+        if (slice < 2) slice = 2;
+        g_veh[i].laps = 0;
+        vehicle_place(&g_veh[i], &g_track, &g_road, slice, lat);
+        g_ai[i].lane = lat * 0.6f;
+        g_ai[i].lane_now = lat;
+        g_ai[i].skill = 0.92f - 0.012f * i;
+    }
+    g_cam_valid = 0;
+}
 
 static int load_race(const Setup *su, char *err, int errn) {
     char p[320];
+    road_free(&g_road);
     track_free(&g_track);
     for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
     g_nmodels = 0;
@@ -224,34 +263,23 @@ static int load_race(const Setup *su, char *err, int errn) {
         if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
         CarModel *m = &g_models[g_nmodels];
         car_make_clut(m, m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
-        g_rc[i].model = g_nmodels++;
-        g_rc[i].s = 20.0f + (float)((i + 1) / 2) * 3.0f;
-        g_rc[i].lane = i == 0 ? 0 : ((i & 1) ? 2.6f : -2.6f);
-        g_rc[i].speed = 25.0f;
+        snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
+        car_params_load(&g_params[i], p);
+        memset(&g_veh[i], 0, sizeof(g_veh[i]));
+        g_veh[i].p = &g_params[i];
+        car_wheels_from_model(m, g_veh[i].wg);
+        g_nmodels++;
     }
+    e = road_build(&g_road, &g_track);
+    if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
+    place_grid(24, g_nrc);
     g_view = su->view;
     return 0;
 }
 
-static void car_matrix(float s, float lane, float *m) {
-    float pos[3], f[3];
-    path_at(&g_track, s, pos, f);
-    float lx = f[2], lz = -f[0];   /* left = up x fwd */
-    float l = sqrtf(lx * lx + lz * lz);
-    if (l < 1e-4f) { lx = 1; lz = 0; l = 1; }
-    lx /= l; lz /= l;
-    /* x = left, y = up, z = forward (right-handed) */
-    /* up = fwd x left */
-    float ux = f[1] * lz, uy = f[2] * lx - f[0] * lz, uz = -f[1] * lx;
-    m[0] = lx; m[1] = 0; m[2] = lz; m[3] = 0;
-    m[4] = ux; m[5] = uy; m[6] = uz; m[7] = 0;
-    m[8] = f[0]; m[9] = f[1]; m[10] = f[2]; m[11] = 0;
-    /* lane offset: positive = right of the centre line */
-    m[12] = pos[0] - lx * lane; m[13] = pos[1]; m[14] = pos[2] - lz * lane; m[15] = 1;
-}
-
 typedef struct {
     double sum_ms, max_ms, sum_cpu, max_cpu, sum_ge, max_ge, sum_tris, max_tris, sum_main, sum_wait, max_wait;
+    double sum_sim, max_sim, sum_audio;
     int frames, over16, over33, missed0;
 } Bench;
 
@@ -299,6 +327,52 @@ static void read_autotest(AutoCfg *a) {
     fclose(f);
 }
 
+/* rank of car i among the first n (1 = leading) */
+static int race_position(int i, int n) {
+    int pos = 1;
+    for (int j = 0; j < n; j++)
+        if (j != i && g_veh[j].progress > g_veh[i].progress) pos++;
+    return pos;
+}
+
+/* player input -> vehicle 0 (or the AI when the autopilot drives) */
+static void player_input(const SceCtrlData *pad, Vehicle *v) {
+    float ax = (pad->Lx - 128) / 128.0f, ay = (pad->Ly - 128) / 128.0f;
+    if (fabsf(ax) < 0.15f) ax = 0;
+    if (fabsf(ay) < 0.25f) ay = 0;
+    v->steer_in = -ax;
+    float gas = (pad->Buttons & PSP_CTRL_CROSS) ? 1.0f : ay < 0 ? -ay : 0;
+    float brk = (pad->Buttons & PSP_CTRL_SQUARE) ? 1.0f : ay > 0 ? ay : 0;
+    if (v->gear > 0 && brk > 0.5f && gas < 0.1f && v->speed < 0.5f) v->gear = -1;
+    if (v->gear < 0 && gas > 0.1f && v->speed > -0.5f) v->gear = 1;
+    if (v->gear < 0) { float t = gas; gas = brk; brk = t; }
+    v->throttle = gas;
+    v->brake = brk;
+}
+
+/* chase / far / bumper camera with a smoothed position */
+static void camera(const Vehicle *v, float dt, float *eye, float *at) {
+    float sy = sinf(v->yaw), cy = cosf(v->yaw);
+    float target[3];
+    if (g_cam_mode == 2) {
+        eye[0] = v->px + sy * 0.3f; eye[1] = v->py + 1.1f; eye[2] = v->pz + cy * 0.3f;
+        at[0] = v->px + sy * 20.0f; at[1] = v->py + 0.9f; at[2] = v->pz + cy * 20.0f;
+        g_cam_valid = 0;
+        return;
+    }
+    float dist = g_cam_mode ? 9.5f : 6.0f, h = g_cam_mode ? 3.2f : 1.9f;
+    target[0] = v->px - sy * dist; target[1] = v->py + h; target[2] = v->pz - cy * dist;
+    float k = dt * 7.0f;
+    if (k > 1 || !g_cam_valid) k = 1;
+    for (int a = 0; a < 3; a++) g_cam[a] += (target[a] - g_cam[a]) * k;
+    /* keep the distance (the lag would otherwise stretch the camera at speed) */
+    float dx = g_cam[0] - v->px, dz = g_cam[2] - v->pz, l = sqrtf(dx * dx + dz * dz);
+    if (l > 1e-3f) { g_cam[0] = v->px + dx / l * dist; g_cam[2] = v->pz + dz / l * dist; }
+    g_cam_valid = 1;
+    memcpy(eye, g_cam, sizeof(g_cam));
+    at[0] = v->px + sy * 3.0f; at[1] = v->py + 1.0f; at[2] = v->pz + cy * 3.0f;
+}
+
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
 static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     static SceneIn in_buf[2];
@@ -307,11 +381,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     memset(st, 0, sizeof(st));
     int frame = 0, prev_fb = -1;
     uint64_t t_prev = now_us(), t_submit = 0, t_fps = t_prev;
-    float fps_show = 0, ms_show = 0, cpu_show = 0, ge_show = 0;
+    float fps_show = 0, ms_show = 0, cpu_show = 0, ge_show = 0, sim_show = 0;
     int fps_frames = 0;
-    double cpu_acc = 0, ge_acc = 0;
+    double cpu_acc = 0, ge_acc = 0, sim_acc = 0;
     unsigned int old = 0;
     float avg_frame_ms = 16.0f;
+    float phys_acc = 0, race_time = 0;
     /* autotest script */
     int script = at->mode ? 1 : 0, step = 0, step_frames = 0;
     Bench bench;
@@ -322,6 +397,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     uint64_t seg_t0 = now_us();
     int ncars_active = g_nrc;
     float ge_ms = 0;
+    int frozen = 0;   /* screenshots: no simulation, cars stay where they were placed */
+    if (!script) g_autopilot = 0;
 
     for (;;) {
         SceCtrlData pad;
@@ -330,18 +407,19 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         old = pad.Buttons;
         if (!script) {
             if (pressed & PSP_CTRL_START) break;
-            if (pressed & PSP_CTRL_TRIANGLE) g_clip ^= 1;
-            if (pressed & PSP_CTRL_SQUARE) g_view = (g_view + 1) % 4;
+            if (pressed & PSP_CTRL_LEFT) g_clip ^= 1;
+            if (pressed & PSP_CTRL_UP) g_view = (g_view + 1) % 4;
+            if (pressed & PSP_CTRL_DOWN) g_view = (g_view + 3) % 4;
+            if (pressed & PSP_CTRL_RIGHT) vehicle_place(&g_veh[0], &g_track, &g_road, g_veh[0].path_idx, 0);
             if (pressed & PSP_CTRL_LTRIGGER) g_vsync_mode = (g_vsync_mode + 1) % 4;
-            if (pressed & PSP_CTRL_SELECT) g_hud ^= 1;
-            if (pressed & PSP_CTRL_CROSS) g_autopilot ^= 1;
+            if (pressed & PSP_CTRL_SELECT) g_hud = (g_hud + 1) % 3;
+            if (pressed & PSP_CTRL_CIRCLE) g_autopilot ^= 1;
+            if (pressed & PSP_CTRL_TRIANGLE) { g_cam_mode = (g_cam_mode + 1) % 3; g_cam_valid = 0; }
             if ((pressed & PSP_CTRL_RTRIGGER) && me_active()) {
                 sceGuSync(0, 0);
                 sceKernelDcacheWritebackInvalidateAll();
                 use_me ^= 1;
             }
-            if (pad.Buttons & PSP_CTRL_UP) g_cam_h += 0.05f;
-            if ((pad.Buttons & PSP_CTRL_DOWN) && g_cam_h > 0.8f) g_cam_h -= 0.05f;
         }
         uint64_t t_now = now_us();
         float dt = (t_now - t_prev) * 1e-6f;
@@ -351,52 +429,54 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         /* ---- autotest control ---- */
         if (script) {
             if (at->mode == 1 || (at->mode == 2 && step == 0)) {
-                /* screenshots: two spots, clip on/off at the first */
+                /* screenshots: two spots, clip on/off at the first; cars placed on a grid ahead of the camera */
                 static const float spots[] = {0.03f, 0.5f};
                 int spot = step / 2;
                 if (at->mode == 2) spot = 0;
                 g_autopilot = 0;
-                g_rc[0].s = 20.0f + spots[spot] * (g_track.npath - 60);
-                for (int i = 1; i < g_nrc; i++) g_rc[i].s = g_rc[0].s + (float)((i + 1) / 2) * 3.0f;
+                if (step_frames == 0) place_grid(20 + (int)(spots[spot] * (g_track.npath - 60)) + 4, g_nrc);
+                frozen = 1;
                 g_clip = (step & 1) ? 0 : 1;
             } else {
                 int seg = step - 1;
                 g_autopilot = 1;
                 g_clip = 1;
+                frozen = 0;
                 if (!at->all_tracks) { ncars_active = seg_cars[seg] < g_nrc ? seg_cars[seg] : g_nrc; g_view = seg_view[seg]; }
             }
         } else {
             ncars_active = g_nrc;
         }
+        int nsim = ncars_active > 0 ? ncars_active : 1;
 
-        /* ---- simulation: player and opponents follow the centre line ---- */
-        float ax = (pad.Lx - 128) / 128.0f, ay = (pad.Ly - 128) / 128.0f;
-        if (fabsf(ax) < 0.2f) ax = 0;
-        if (fabsf(ay) < 0.2f) ay = 0;
-        for (int i = 0; i < g_nrc; i++) {
-            RaceCar *c = &g_rc[i];
-            float v = c->speed;
-            if (i == 0 && !g_autopilot && !script) v = -ay * 60.0f;
-            if (i == 0 && !script) { c->lane += ax * 6.0f * dt; if (c->lane > 6) c->lane = 6; if (c->lane < -6) c->lane = -6; }
-            c->s += v * dt / 6.0f;
-            if (c->s > g_track.npath - 40) c->s = 20.0f + (c->s - (g_track.npath - 40));
-            if (c->s < 1) c->s = 1;
+        /* ---- game: AI / player input, fixed-step physics ---- */
+        uint64_t t_sim0 = now_us();
+        if (!frozen) {
+            for (int i = 0; i < nsim; i++) {
+                if (i == 0 && !g_autopilot) player_input(&pad, &g_veh[0]);
+                else ai_drive(&g_ai[i], g_veh, i, nsim, &g_track, &g_road, dt);
+            }
+            phys_acc += dt;
+            int steps = 0;
+            while (phys_acc >= 1.0f / PHYS_HZ && steps < 12) {
+                vehicles_step(g_veh, nsim, &g_track, &g_road, 1.0f / PHYS_HZ);
+                phys_acc -= 1.0f / PHYS_HZ;
+                steps++;
+            }
+            if (steps == 12) phys_acc = 0;
+            race_time += dt;
         }
 
-        /* ---- camera: behind and above the player car ---- */
+        /* ---- camera ---- */
         float vd = g_vd_list[g_view];
-        float pm[16];
-        car_matrix(g_rc[0].s, g_rc[0].lane, pm);
-        float back[16], fpos[3];
-        car_matrix(g_rc[0].s - g_cam_dist / 6.0f, g_rc[0].lane, back);
-        fpos[0] = pm[12] + pm[8] * 8.0f; fpos[1] = pm[13] + 1.0f + pm[9] * 8.0f; fpos[2] = pm[14] + pm[10] * 8.0f;
-        float eye[3] = {back[12], back[13] + g_cam_h, back[14]};
+        float eye[3], look[3];
+        camera(&g_veh[0], dt, eye, look);
         float up[3] = {0, 1, 0}, proj[16];
         int b = frame & 1;
         SceneIn *inp = &in_buf[b];
 #define in (*inp)
         in.track = &g_track;
-        mat_lookat(in.view, eye, fpos, up);
+        mat_lookat(in.view, eye, look, up);
         mat_persp(proj, 55.0f, (float)SCR_W / SCR_H, NEAR_Z, vd);
         memcpy(in.eye, eye, sizeof(eye));
         in.kx = proj[0];
@@ -406,10 +486,22 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         in.textures = 1;
         in.ncars = ncars_active;
         for (int i = 0; i < ncars_active; i++) {
-            in.cars[i].model = &g_models[g_rc[i].model];
-            in.cars[i].clut = g_cluts[g_rc[i].model];
-            car_matrix(g_rc[i].s, g_rc[i].lane, in.cars[i].m);
+            in.cars[i].model = &g_models[i];
+            in.cars[i].clut = g_cluts[i];
+            vehicle_matrices(&g_veh[i], in.cars[i].m, in.cars[i].wm);
         }
+
+        /* ---- engine sounds ---- */
+        audio_set_voices(ncars_active > 0 ? ncars_active : 1);
+        for (int i = 0; i < (ncars_active > 0 ? ncars_active : 1); i++) {
+            const Vehicle *v = &g_veh[i];
+            float dx = v->px - eye[0], dy = v->py - eye[1], dz = v->pz - eye[2];
+            float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
+            float vol = i == 0 ? 0.55f : 0.9f / (1.0f + d / 10.0f);
+            float pan = (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
+            audio_set_voice(i, v->rpm / v->p->redline, v->throttle, frozen ? 0 : vol, pan, v->slip * 2.0f);
+        }
+        float sim_ms = (now_us() - t_sim0) * 1e-3f;
 
         /* ---- build frame k (GE still draws k-1): on the Media Engine or on the main CPU ---- */
         uint64_t t_b0 = now_us();
@@ -423,7 +515,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             cpu_ms = (now_us() - t_b0) * 1e-3f;
         }
 
-        float main_ms = (now_us() - t_now) * 1e-3f;   /* main CPU: simulation + build or post */
+        float main_ms = (now_us() - t_now) * 1e-3f;   /* main CPU: game + build or post */
 
         /* ---- wait for frame k-1 on the GE (the ME builds frame k meanwhile) ---- */
         sceGuSync(0, 0);
@@ -444,8 +536,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         snprintf(nm, sizeof(nm), "shot_%s_%d%s.bmp", g_track.name, step / 2, (step & 1) ? "_noclip" : "");
                         save_bmp(nm, prev_fb);
                         if (res) {
-                            fprintf(res, "shot %s s=%.0f tris=%d groups=%d clipped=%d/%d cars=%d binds=%d words=%d%s\n", nm,
-                                    g_rc[0].s, ps->tris, ps->groups, ps->clipped_groups, ps->clipped_tris, ps->car_tris,
+                            fprintf(res, "shot %s s=%d tris=%d groups=%d clipped=%d/%d cars=%d binds=%d words=%d%s\n", nm,
+                                    g_veh[0].path_idx, ps->tris, ps->groups, ps->clipped_groups, ps->clipped_tris, ps->car_tris,
                                     ps->tex_binds, ps->words, ps->overflow ? " OVERFLOW" : "");
                             fflush(res);
                         }
@@ -454,12 +546,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         int nshots = at->mode == 1 ? 4 : 2;
                         if (step >= nshots) {
                             if (at->mode == 1) break;
-                            step = 1;   /* -> benchmark segments */
+                            step = 1;   /* -> benchmark segments: a race from the starting grid */
                             g_autopilot = 1;
+                            frozen = 0;
                             bench_reset(&bench);
                             seg_t0 = now_us();
-                            g_rc[0].s = 20;
-                            for (int i = 1; i < g_nrc; i++) g_rc[i].s = 20.0f + (float)((i + 1) / 2) * 3.0f;
+                            place_grid(24, g_nrc);
+                            race_time = 0;
                         }
                     }
                 } else {
@@ -472,6 +565,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         if (fm > 34.2) bench.over33++;
                         bench.sum_cpu += cpu_ms; if (cpu_ms > bench.max_cpu) bench.max_cpu = cpu_ms;
                         bench.sum_main += main_ms;
+                        bench.sum_sim += sim_ms; if (sim_ms > bench.max_sim) bench.max_sim = sim_ms;
+                        bench.sum_audio += audio_cpu_ms();
                         if (use_me) { float w = me_wait_ms(); bench.sum_wait += w; if (w > bench.max_wait) bench.max_wait = w; }
                         bench.sum_ge += ge_ms; if (ge_ms > bench.max_ge) bench.max_ge = ge_ms;
                         bench.sum_tris += ps->tris; if (ps->tris > bench.max_tris) bench.max_tris = ps->tris;
@@ -479,16 +574,25 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                     int secs = at->seconds;
                     if (el > secs && bench.frames) {
                         if (res) {
+                            float kmh = 0;
+                            for (int i = 0; i < nsim; i++) kmh += fabsf(g_veh[i].speed) * 3.6f;
                             fprintf(res, "bench track=%s me=%d cars=%d view=%.0fm vsync=%s frames=%d avg_ms=%.2f (%.1f fps) max_ms=%.2f "
                                          "over16=%d over33=%d missed_vblank=%d tris_avg=%.0f tris_max=%.0f build_avg=%.2f "
-                                         "build_max=%.2f main_cpu_avg=%.2f me_wait_avg=%.2f me_wait_max=%.2f ge_avg=%.2f ge_max=%.2f\n",
+                                         "build_max=%.2f main_cpu_avg=%.2f me_wait_avg=%.2f me_wait_max=%.2f ge_avg=%.2f ge_max=%.2f "
+                                         "game_avg=%.2f game_max=%.2f audio_ms_per_11.6ms=%.2f player_slice=%d laps=%d avg_kmh=%.0f\n",
                                     g_track.name, use_me, ncars_active, g_vd_list[g_view], g_vsync_names[g_vsync_mode], bench.frames,
                                     bench.sum_ms / bench.frames, 1000.0 * bench.frames / bench.sum_ms, bench.max_ms,
                                     bench.over16, bench.over33, g_missed - bench.missed0, bench.sum_tris / bench.frames,
                                     bench.max_tris, bench.sum_cpu / bench.frames, bench.max_cpu, bench.sum_main / bench.frames,
                                     bench.sum_wait / bench.frames, bench.max_wait, bench.sum_ge / bench.frames,
-                                    bench.max_ge);
+                                    bench.max_ge, bench.sum_sim / bench.frames, bench.max_sim, bench.sum_audio / bench.frames,
+                                    g_veh[0].path_idx, g_veh[0].laps, kmh / nsim);
                             fflush(res);
+                        }
+                        {
+                            char nm[64];
+                            snprintf(nm, sizeof(nm), "shot_%s_race%d.bmp", g_track.name, step - 1);
+                            save_bmp(nm, prev_fb);
                         }
                         step++;
                         bench_reset(&bench);
@@ -497,16 +601,17 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                     }
                 }
             }
-            if (g_hud) {
+            if (g_hud == 2) {
                 text_on(prev_fb);
                 pspDebugScreenSetXY(0, 0);
-                pspDebugScreenPrintf("%s %s  %4.1f fps %4.1fms  %s %4.1f  GE %4.1f  Sync %s/%d  missed %d\n",
+                pspDebugScreenPrintf("%s %s  %4.1f fps %4.1fms  %s %4.1f  GE %4.1f  Game %4.2f Snd %4.2f  Sync %s/%d miss %d\n",
                                      g_track.name, g_models[0].name, fps_show, ms_show, use_me ? "ME[R]" : "CPU[R]",
-                                     cpu_show, ge_show,
+                                     cpu_show, ge_show, sim_show, audio_cpu_ms(),
                                      g_vsync_names[g_vsync_mode], g_interval, g_missed);
-                pspDebugScreenPrintf("Tris %5d Cars %4d Grp %4d Clip[T] %s %d/%d Tex %d View[Q] %.0f Slice %.0f/%d\n",
+                pspDebugScreenPrintf("Tris %5d Cars %4d Grp %4d Clip[<] %s %d/%d Tex %d View %.0f Slice %d/%d %s\n",
                                      ps->tris, ps->car_tris, ps->groups, g_clip ? "on" : "off", ps->clipped_groups,
-                                     ps->clipped_tris, ps->tex_binds, g_vd_list[g_view], g_rc[0].s, g_track.npath);
+                                     ps->clipped_tris, ps->tex_binds, g_vd_list[g_view], g_veh[0].path_idx, g_track.npath,
+                                     g_autopilot ? "AUTO[O]" : "");
             }
         }
 
@@ -523,6 +628,20 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)in_buf[b].view);
         sceGuFog(vd * 0.45f, vd, g_track.fog | 0xFF000000u);
         sceGuCallList(g_scene_list[b]);
+        if (g_hud) {
+            const Vehicle *pv = &g_veh[0];
+            HudInfo hi;
+            hi.speed_kmh = fabsf(pv->speed) * 3.6f;
+            hi.rpm = pv->rpm;
+            hi.redline_rpm = pv->p->redline;
+            hi.rpm01 = pv->rpm / pv->p->redline;
+            hi.gear = pv->gear;
+            hi.position = race_position(0, nsim);
+            hi.ncars = nsim;
+            hi.lap = pv->laps + 1;
+            hi.race_time = race_time;
+            hud_draw(&hi);
+        }
         sceGuFinish();
         t_submit = now_us();
 
@@ -543,17 +662,20 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         fps_frames++;
         cpu_acc += cpu_ms;
         ge_acc += ge_ms;
+        sim_acc += sim_ms;
         if (t_now - t_fps > 500000) {
             float el = (t_now - t_fps) * 1e-6f;
             fps_show = fps_frames / el;
             ms_show = el * 1000.0f / fps_frames;
             cpu_show = cpu_acc / fps_frames;
             ge_show = ge_acc / fps_frames;
-            fps_frames = 0; cpu_acc = ge_acc = 0;
+            sim_show = sim_acc / fps_frames;
+            fps_frames = 0; cpu_acc = ge_acc = sim_acc = 0;
             t_fps = t_now;
         }
     }
     sceGuSync(0, 0);
+    audio_set_voices(0);
     return script ? 1 : 0;
 }
 
@@ -581,9 +703,10 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
     }
     pspDebugScreenSetTextColor(0xFFC0C0C0);
     pspDebugScreenPrintf("\n  X = start   START = quit\n\n");
-    pspDebugScreenPrintf("  In race: analog = speed/lane, X autopilot, TRIANGLE clipping, R ME/CPU,\n");
-    pspDebugScreenPrintf("  SQUARE view distance, L frame rate (auto/60/30/off), SELECT HUD, START menu\n");
-    pspDebugScreenPrintf("\n  Free memory: %d KB\n", (int)(sceKernelTotalFreeMemSize() / 1024));
+    pspDebugScreenPrintf("  In race: analog steer, X gas, SQUARE brake/reverse, O autopilot,\n");
+    pspDebugScreenPrintf("  TRIANGLE camera, d-pad up/down view distance, left clipping, right reset car,\n");
+    pspDebugScreenPrintf("  L frame rate (auto/60/30/off), R ME/CPU, SELECT HUD, START menu\n");
+    pspDebugScreenPrintf("\n  Free heap: %d KB\n", heap_free_kb());
     if (msg && msg[0]) {
         pspDebugScreenSetTextColor(0xFF4040FF);
         pspDebugScreenPrintf("\n  %s\n", msg);
@@ -593,6 +716,9 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
 }
 
 int main(int argc, char **argv) {
+    /* no FPU traps (the compiler may hoist a guarded division into a branch delay slot); NaNs are caught by the
+       game code instead */
+    pspFpuSetEnable(0);
     scePowerSetClockFrequency(333, 333, 166);
     if (argc > 0) {
         strncpy(g_base, argv[0], sizeof(g_base) - 1);
@@ -607,6 +733,7 @@ int main(int argc, char **argv) {
     }
     scene_init();
     video_init();
+    audio_start();
     sceGuSetCallback(GU_CALLBACK_FINISH, ge_finish_cb);
     pspDebugScreenInitEx(vram_abs(0), PSP_DISPLAY_PIXEL_FORMAT_565, 0);
     pspDebugScreenEnableBackColor(0);
@@ -646,14 +773,15 @@ int main(int argc, char **argv) {
                 continue;
             }
             if (res) {
-                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs free=%dKB\n", g_track.name,
+                fprintf(res, "load track=%s groups=%d tris_total~%d tex=%d path=%d time=%.1fs heap_free=%dKB road_tris=%d road_grid=%dKB loop=%d car0=%s\n", g_track.name,
                         g_track.ngroups, g_track.nverts / 3, g_track.ntex, g_track.npath, (now_us() - t0) * 1e-6,
-                        (int)(sceKernelTotalFreeMemSize() / 1024));
+                        heap_free_kb(), g_road.ntris, g_road.bytes / 1024, g_road.loop, g_params[0].name);
                 fflush(res);
             }
             run_race(&su, &at, res);
         }
         if (res) { fprintf(res, "done\n"); fclose(res); }
+        audio_stop();
         sceKernelExitGame();
         return 0;
     }

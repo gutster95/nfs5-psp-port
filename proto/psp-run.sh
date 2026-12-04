@@ -18,7 +18,7 @@ cp "$PROJ/proto/src/nfs5proto.prx" "$HOST/"
 mkdir -p "$HOST/data/tracks" "$HOST/data/cars"
 cp -u "$PROJ/proto/data/index.txt" "$HOST/data/"
 cp -u "$PROJ"/proto/data/tracks/*.trk "$HOST/data/tracks/"
-cp -u "$PROJ"/proto/data/cars/*.car "$HOST/data/cars/"
+cp -u "$PROJ"/proto/data/cars/*.car "$PROJ"/proto/data/cars/*.sim "$HOST/data/cars/"
 rm -f "$HOST/results.txt" "$HOST"/shot_*.bmp "$HOST/track.bin" "$HOST/car.bin"
 case "$MODE" in
   bench) printf 'mode bench

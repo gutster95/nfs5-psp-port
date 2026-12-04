@@ -49,6 +49,7 @@ typedef struct {
     const CarModel *model;
     const uint32_t *clut;          /* paint palette for the paintable page (256 entries) or 0 */
     float m[16];                   /* model matrix, column major */
+    float wm[4][16];               /* wheel matrices (batch part 1..4: FL FR RL RR) */
 } CarInst;
 
 typedef struct {

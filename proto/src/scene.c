@@ -195,6 +195,7 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
     float d = __builtin_sqrtf(dx * dx + dy * dy + dz * dz);
     int lod = d < 9 ? 0 : d < 30 ? 1 : d < 70 ? 2 : 3;
     ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, ci->m);
+    int cur = 0;   /* matrix in the GE: 0 body, 1..4 wheel */
     const Batch *b = m->batches + m->lod_first[lod];
     int n = m->lod_count[lod];
     for (int pass = 0; pass < 2; pass++) {
@@ -204,6 +205,11 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
         }
         for (int i = 0; i < n; i++) {
             if (((b[i].flags & BATCH_BLEND) != 0) != pass) continue;
+            int part = b[i].part <= 4 ? b[i].part : 0;
+            if (part != cur) {
+                ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, part ? ci->wm[part - 1] : ci->m);
+                cur = part;
+            }
             const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
             bind(c, t, (t && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT)) ? ci->clut : NULL);
             ge_draw(&c->l, 3, m->verts + b[i].first, b[i].count);

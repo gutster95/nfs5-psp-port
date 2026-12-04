@@ -13,8 +13,11 @@ Target hardware: PSP-3000 with custom firmware (333 MHz, extended memory).
 - All 15 tracks and 44 cars convert and render (textures, paint colours, sky).
 - Engine: software clipping against the near/side planes, sorting by texture, CPU/GE overlap,
   scene building on the Media Engine, VSync pacing (60/30 fps auto).
-- Measured on a real PSP-3000: 60 fps on Alps with 8 cars and 500 m view distance.
-- Not yet: driving physics, AI, audio, menus and game modes.
+- Driving: 4-wheel physics on the road mesh with the original car data (mass, gears, torque curve,
+  top speed), AI opponents, car-to-car collisions, engine sound mixer (placeholder sounds), race HUD.
+- Measured on a real PSP-3000 with 8 cars racing: 55–60 fps on 13 of 15 tracks, 40 fps on the two
+  heaviest ones, never below 30 fps. Game logic and audio use about 3 ms of the main CPU per frame.
+- Not yet: the game's own sounds and music, menus and game modes, damage.
 
 ## Layout
 
@@ -22,7 +25,7 @@ Target hardware: PSP-3000 with custom firmware (333 MHz, extended memory).
 |---|---|
 | `tools/convert.py` | Converter: game folder â†’ `data/tracks/*.trk`, `data/cars/*.car` |
 | `tools/` | RefPack decompressor, CRP/FSH readers, asset statistics, car render checks |
-| `proto/src/` | PSP engine (C, PSPSDK) |
+| `proto/src/` | PSP engine (C, PSPSDK): renderer, Media Engine offload, physics, AI, audio, HUD |
 | `proto/build.sh` | Build script (pspdev toolchain) |
 | `proto/run_ppsspp_test.ps1`, `proto/psp-run.sh` | Autotests in PPSSPP and on real hardware via PSPLink |
 | `analysis/` | Asset measurements (polygon/texture budgets) |

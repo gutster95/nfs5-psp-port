@@ -371,6 +371,36 @@ def build_car(root, car, out_path, style_idx=0):
     return dict(style=st['name'], tris=tris, pages=len(recs), kb=len(blob) // 1024)
 
 
+# ------------------------------------------------------------ physics data ---
+# car model -> simulation file in GameData/Simulation/CarData (one representative variant per model;
+# traffic and other non-player cars use default.sim)
+SIM_FILES = {
+    '356_1': '356coupe13', '356a': '356Acoupe16', '356b': '356Bcoupe16', '550': '550Arace', '901': '901coupe20',
+    '914': '914coupe20', '928': '928coupeGTS54', '930': '930Tcoupe33', '935': '935race', '944': '944Tcoupe25',
+    '959': '959coupe29', '964': '964coupe36', '993': '993coupe36', '996': '996coupe34', 'boxster': 'boxster25',
+    'gt1': 'GT1race', 'gt2': 'GT2race', 'gt3': 'GT3race', 'f901': '901coupe20', 'f996': '996coupe34',
+    'fboxster': 'boxster25', 'cop356': '356coupe13', 'cop356_german': '356coupe13', 'cop930': '930Tcoupe33',
+    'cop930_german': '930Tcoupe33', 'cop993': '993coupe36', 'cop993_german': '993coupe36',
+}
+
+
+def copy_sim(root, car, out_path):
+    """Copies the car's 328-byte .sim record (read by the PSP physics: mass, wheelbase, gears, torque curve)."""
+    sdir = os.path.join(root, 'GameData', 'Simulation', 'CarData')
+    f = _find(sdir, SIM_FILES.get(car, 'default') + '.sim') or _find(sdir, 'default.sim')
+    data = load_raw(f)
+    if len(data) != 328:
+        raise ValueError('unexpected .sim size %d' % len(data))
+    with open(out_path, 'wb') as fh:
+        fh.write(data)
+    return os.path.basename(f)
+
+
+def load_raw(path):
+    with open(path, 'rb') as fh:
+        return fh.read()
+
+
 # ------------------------------------------------------------ main -----------
 def main():
     root, out = sys.argv[1], sys.argv[2]
@@ -393,6 +423,8 @@ def main():
         print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
     for c in cars:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
+    for c in cars:
+        copy_sim(root, c, os.path.join(out, 'cars', c + '.sim'))
     alltr = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'tracks')) if f.endswith('.trk'))
     allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
     with open(os.path.join(out, 'index.txt'), 'w') as f:
