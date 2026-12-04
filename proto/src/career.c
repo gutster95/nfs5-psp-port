@@ -31,7 +31,7 @@
 #define TRN_REC 0xd40
 #define PRT_REC 360
 #define MAX_OWNED 12
-#define MAX_PARTS 24
+#define MAX_PARTS 20   /* the car's part slots (+0x768) */
 #define MAX_USED 8
 #define HUD(id) fe_str(100000 + (id))
 
@@ -99,7 +99,7 @@ static int inflation(int from, int to) {   /* percent from year index `from` to 
 }
 
 /* ------------------------------------------------------------------ profile */
-typedef struct { int16_t part; int16_t damage; } PartInst;   /* damage 0..100 */
+typedef struct { int16_t part; int16_t pad; float damage; } PartInst;   /* damage 0..100 (+0x164) */
 typedef struct {
     int cat, paint, interior, price, km;
     int nparts;
@@ -172,7 +172,7 @@ static void profile_save(void) {
 static void profile_new(const char *name) {
     memset(&P, 0, sizeof(P));
     memcpy(P.magic, "NF5S", 4);
-    P.version = 1;
+    P.version = 2;
     strncpy(P.name, name, sizeof(P.name) - 1);
     P.cash = 11000;           /* PlayerInfo default */
     P.year = YEARS[0];
@@ -189,7 +189,7 @@ static int profile_load(const char *name) {
     FILE *f = fopen(p, "rb");
     if (!f) return -1;
     static Profile t;
-    int ok = fread(&t, sizeof(t), 1, f) == 1 && !memcmp(t.magic, "NF5S", 4) && t.version == 1;
+    int ok = fread(&t, sizeof(t), 1, f) == 1 && !memcmp(t.magic, "NF5S", 4) && t.version == 2;
     fclose(f);
     if (!ok) return -2;
     P = t;
@@ -901,6 +901,10 @@ int career_race_setup(CareerRace *cr) {
         cr->cat[0] = c->cat;
         cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
         memcpy(cr->zone, c->zone, sizeof(cr->zone));
+        for (int k = 0; k < c->nparts && k < 20; k++) {
+            cr->part_dmg[cr->nparts[0]] = c->part[k].damage;
+            cr->parts[0][cr->nparts[0]++] = prt(c->part[k].part);
+        }
     } else {   /* bonus race: the prize car */
         cr->cat[0] = car_by_id(rd16(trn(t) + 0x30));
         cr->paint[0] = fg_car_colour_rgb(cr->cat[0], 0);
@@ -913,12 +917,17 @@ int career_race_setup(CareerRace *cr) {
         const uint8_t *col = e + 0x38;    /* paint entry at +0x34 like the car's (+0x3e8): flags, body A R G B */
         cr->paint[p] = col[1] | col[2] << 8 | col[3] << 16;
         if (cr->cat[p] < 0) cr->cat[p] = cr->cat[0];
+        int np = rd16(e + 4);   /* the opponent's parts: u16 count + ids */
+        for (int k = 0; k < np && k < 20 && 6 + k * 2 < 0x34; k++) {
+            const uint8_t *pr = prt(prt_by_id(rd16(e + 6 + k * 2)));
+            if (pr) cr->parts[p][cr->nparts[p]++] = pr;
+        }
     }
     return 0;
 }
 
 /* a finished race: place per participant (1..n), the player's damage zones (0..100) and the distance driven */
-void career_race_done(const int *place, int n, const float zone[10], float km) {
+void career_race_done(const int *place, int n, const float zone[10], const float part_dmg[20], float km) {
     if (P.cur < 0) return;
     int t = P.cur;
     const uint8_t *rc = trn_race(t, s_rsel);
@@ -934,25 +943,12 @@ void career_race_done(const int *place, int n, const float zone[10], float km) {
     /* bonus [+0x28] for a car that came through below the race's damage threshold [+0x2c] (approx) */
     if (worst / 100.0f < f32(rc + 0x2c)) rs->money[0] += rd32(rc + 0x28);
     P.cash += rs->money[0];
-    /* the car keeps its damage: zones for the physics, part wear for repairs (approx mapping) */
+    /* the car keeps its zone damage and its parts' damage (0x493cf0) */
     if (P.cur_car >= 0 && P.cur_car < P.nowned) {
-        OwnedCar *c = &P.car[P.cur_car];
-        memcpy(c->zone, zone, sizeof(c->zone));
-        c->km += (int)km;
-        float body = 0;
-        for (int z = 0; z < 9; z++) body += zone[z];
-        body /= 9.0f;
-        for (int k = 0; k < c->nparts; k++) {
-            int pc = part_cat(c->part[k].part);
-            float add;
-            if (pc == 6 || pc == 7 || pc == 10) add = body;              /* bodywork, cosmetic */
-            else if (pc == 4 || pc == 5 || pc == 8) add = body * 0.5f;   /* suspension */
-            else if (pc == 9) add = km * 0.4f;                           /* tires */
-            else if (pc == 2) add = km * 0.2f;                           /* brakes */
-            else add = km * 0.05f + body * 0.1f;                         /* engine, transmission */
-            int d = c->part[k].damage + (int)(add + 0.5f);
-            c->part[k].damage = d > 100 ? 100 : d;
-        }
+        OwnedCar *oc = &P.car[P.cur_car];
+        memcpy(oc->zone, zone, sizeof(oc->zone));
+        oc->km += (int)km;
+        for (int k = 0; k < oc->nparts && k < 20; k++) oc->part[k].damage = part_dmg[k];
     }
     int all = 1;
     for (int k = 0; k < trn_nraces(t); k++) if (!P.race[k].done) all = 0;

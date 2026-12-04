@@ -85,9 +85,12 @@ typedef struct {
     int cat[8], driver[8];
     uint32_t paint[8];
     float zone[10];     /* the player's car damage carried over */
+    const uint8_t *parts[8][20];   /* installed parts per participant (nfs5.prt records) */
+    int nparts[8];
+    float part_dmg[20];            /* the player's part damage (0..100) */
 } CareerRace;
 int career_race_setup(CareerRace *cr);      /* -1 = no career race pending */
-void career_race_done(const int *place, int n, const float zone[10], float km);
+void career_race_done(const int *place, int n, const float zone[10], const float part_dmg[20], float km);
 int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */

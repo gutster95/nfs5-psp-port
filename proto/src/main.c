@@ -216,6 +216,9 @@ typedef struct {
     int title_sid;            /* race summary title (hud.loc) */
     int fe_track;             /* nfs5.trk index (records) */
     int carry;                /* Evolution: the player's car starts with the damage zones in `zone` */
+    const uint8_t *parts[MAX_CARS][20];   /* Evolution: installed parts (nfs5.prt records) per racer */
+    int nparts[MAX_CARS];
+    float part_dmg[20];                   /* Evolution: the player's part damage (0..100) */
     float zone[10];
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
@@ -298,6 +301,17 @@ static void place_grid(int s0, int n) {
     g_cam_valid = 0;
 }
 
+/* zone damage at the start: Evolution carries the player's car damage over; installed parts take their share
+   of it (0x493cf0) */
+static void start_damage(const Setup *su) {
+    for (int i = 0; i < g_nrc; i++) {
+        OCar *c = &g_veh[i].oc;
+        memset(c->damage, 0, sizeof(c->damage));
+        if (i == 0 && su->carry) memcpy(c->damage, su->zone, sizeof(su->zone));
+        opart_damage_begin(c, g_params[i].part_stored);
+    }
+}
+
 static int load_race(const Setup *su, char *err, int errn) {
     char p[320];
     audio_banks_free();
@@ -357,6 +371,7 @@ static int load_race(const Setup *su, char *err, int errn) {
             for (char *c = sim; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
             snprintf(p, sizeof(p), "%sdata/sims/%s.sim", g_base, sim);
             snprintf(phy, sizeof(phy), "%sdata/cars/%s.phy", g_base, g_cars[names[i]]);
+            if (i < g_nrc && su->nparts[i]) car_params_parts(su->parts[i], su->nparts[i], i == 0 ? su->part_dmg : NULL);
             car_params_load(&g_params[i], p, phy, i == 0 ? su->manual : 0);
             char bank[64];
             snprintf(bank, sizeof(bank), "%sdata/sound/%s.snd", g_base, (const char *)fg_car(cat) + 0x179);
@@ -380,9 +395,9 @@ static int load_race(const Setup *su, char *err, int errn) {
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
     vehicles_ai_setup(g_veh, g_nrc, su->difficulty, su->driver);
     g_odamage = su->damage;
-    if (su->carry) memcpy(g_veh[0].oc.damage, su->zone, sizeof(su->zone));
     place_grid(-1, g_nrc);
     place_traffic();
+    start_damage(su);
     g_view = su->view;
     return 0;
 }
@@ -398,6 +413,7 @@ static void race_restart(const Setup *su) {
     for (int i = 0; i < g_nrc + g_ntr; i++) g_veh[i].out = 0;
     place_grid(-1, g_nrc);
     place_traffic();
+    start_damage(su);
     race_begin(&g_rs, g_nrc, su->laps, g_road.loop);
     g_rs.ko_laps = su->ko_laps;
     g_rs.title_sid = su->title_sid;
@@ -1032,13 +1048,19 @@ static void fe_race_setup(Setup *su) {
     su->cat[0] = g_race.car;
     su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
     su->carry = 0;
-    CareerRace cr;
+    memset(su->nparts, 0, sizeof(su->nparts));
+    static CareerRace cr;
     if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
         trk = cr.track; dir = cr.direction; laps = cr.laps; traffic = 0;
-        for (int i = 0; i < cr.n; i++) { su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i]; }
+        for (int i = 0; i < cr.n; i++) {
+            su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i];
+            su->nparts[i] = cr.nparts[i];
+            memcpy(su->parts[i], cr.parts[i], sizeof(cr.parts[i]));
+        }
         su->opponents = cr.n - 1;
         su->carry = 1;
         memcpy(su->zone, cr.zone, sizeof(su->zone));
+        memcpy(su->part_dmg, cr.part_dmg, sizeof(su->part_dmg));
     } else if (g_race.mode == MODE_KNOCKOUT) {          /* a series: the remaining participants on this race's track */
         const KoRound *kr = &g_race.ko[g_ko.round];
         trk = kr->track; dir = kr->direction; traffic = kr->traffic; laps = kr->laps;
@@ -1086,7 +1108,9 @@ static void career_after_race(const Setup *su) {
     for (int i = 0; i < g_nrc && i < 8; i++) place[i] = race_position_of(&g_rs, g_veh, i);
     /* distance (approx): the player's race time at an average 30 m/s */
     float km = g_rs.finish[0] * 30.0f / 1000.0f;
-    career_race_done(place, g_nrc < 8 ? g_nrc : 8, su->damage ? g_veh[0].oc.damage : (float[10]){0}, km);
+    float pd[20];
+    opart_damage_end(&g_veh[0].oc, pd);
+    career_race_done(place, g_nrc < 8 ? g_nrc : 8, g_veh[0].oc.damage, pd, km);
 }
 
 static void fe_loading_screen(int fb) {

@@ -65,7 +65,78 @@ static int name_is(const char *a, const char *b) {
     }
     return *a == *b;
 }
-void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual) {
+/* the part modifiers of Sim_DeriveFields [0x49cd0d..0x49d20c]: installed nfs5.prt records (360 bytes, the game
+   keeps them unchanged in memory); stock parts are neutral, upgrades change mass, drag, torque, gearbox, brakes,
+   suspension, downforce and tyres. Not applied to the 959, 928, GT2 and GT3. */
+static float pf32(const uint8_t *p, int o) { float v; memcpy(&v, p + o, 4); return v; }
+static int16_t pi16(const uint8_t *p, int o) { int16_t v; memcpy(&v, p + o, 2); return v; }
+static int pname_is(const uint8_t *p, const char *n) { return !strcmp((const char *)p + 0x28, n); }
+static void apply_parts(OSpecs *s, const uint8_t *const *parts, int nparts) {
+    for (int k = 0; k < nparts && k < 20; k++) {
+        const uint8_t *p = parts[k];
+        int cat = p ? pi16(p, 0x26) : 0;
+        if (!cat) continue;
+        F(0x40) = pf32(p, 0x54) + F(0x40);                        /* mass */
+        F(0x90) = F(0x90) / (pf32(p, 0x58) * 0.01f + 1.0f);       /* top speed (drag) */
+        switch (cat) {
+        case 1:   /* engine: "Engine" replaces the torque curve, the others add 0.67 x theirs */
+            if (pname_is(p, "Engine")) {
+                for (int o = 0x9c; o < 0xf0; o += 4) F(o) = pf32(p, 0x74 + o);
+            } else {
+                if (pname_is(p, "Turbo")) I(0x4c) = 1;
+                else if (pname_is(p, "Supercharged")) I(0x4c) = 2;
+                for (int o = 0x9c; o < 0xf0; o += 4) F(o) = pf32(p, 0x74 + o) * 0.67f + F(o);
+            }
+            break;
+        case 2:   /* brakes */
+            F(0x104) = (pf32(p, 0xc0) + 3.0f) * 0.25f * F(0x104);
+            break;
+        case 3:   /* "Gear Box" replaces the gearbox, a shifter changes the shift time */
+            if (pname_is(p, "Gear Box")) {
+                I(0x54) = pi16(p, 0xec);
+                I(0x50) = pi16(p, 0xea) + 2;
+                F(0x80) = pf32(p, 0xc0);
+                for (int o = 0x60; o < 0x80; o += 4) F(o) = pf32(p, 0x90 + o);
+            } else I(0x54) += pi16(p, 0xec);
+            break;
+        case 4:   /* springs */
+            F(0x11c) = (pf32(p, 0xc0) + 4.0f) * F(0x11c) * 0.2f;
+            F(0x130) = (pf32(p, 0xc0) + 4.0f) * F(0x130) * 0.2f;
+            F(0xf4) = (pf32(p, 0xc0) + 15.0f) * F(0xf4) * 0.0625f;
+            F(0x12c) = F(0x12c) / ((pf32(p, 0xc0) + 3.0f) * 0.25f);
+            F(0x120) = pf32(p, 0xc4) * 0.001f;
+            break;
+        case 5:   /* shocks */
+            F(0x114) = F(0x114) / ((pf32(p, 0xc0) + 4.0f) * 0.2f);
+            F(0x118) = F(0x118) / ((pf32(p, 0xc0) + 4.0f) * 0.2f);
+            F(0xf4) = (pf32(p, 0xc0) + 11.0f) * F(0xf4) * 0.083333336f;
+            break;
+        case 8:   /* sway bars */
+            F(0x11c) = (pf32(p, 0xc0) + 4.0f) * F(0x11c) * 0.2f;
+            F(0xf4) = (pf32(p, 0xc0) + 11.0f) * F(0xf4) * 0.083333336f;
+            F(0x12c) = F(0x12c) / ((pf32(p, 0xc0) + 3.0f) * 0.25f);
+            break;
+        case 6: { /* front / rear downforce */
+            float r = pf32(p, 0xc4) * 0.005f + 1.0f;
+            F(0x10c) = (pf32(p, 0xc0) * 0.005f + 1.0f) * F(0x10c);
+            F(0x110) = r * F(0x110);
+            break;
+        }
+        case 9: { /* tyres: front / rear grip, tyre type */
+            float m3 = F(0xf4) * 3.0f;
+            float a = (m3 + pf32(p, 0xc0)) / (m3 + 1.0f);
+            float b = (m3 + pf32(p, 0xc4)) / (m3 + 1.0f) + a;
+            F(0xf4) = (b + 1.0f) * F(0xf4) * 0.33333334f;
+            F(0xf0) = ((a + a) / b + 1.0f) * 0.5f * F(0xf0);
+            { int32_t t; memcpy(&t, p + 200, 4); I(0x1c0) = t; }
+            break;
+        }
+        default: break;   /* 7 body, 10 cosmetic: mass and drag only */
+        }
+    }
+}
+
+void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual, const uint8_t *const *parts, int nparts) {
     memset(s, 0, sizeof(*s));
     memcpy(s, sim, 328);
     /* Tuning::quick_race: fe.txt defaults, tyre pressures 30, res+0xc = automatic */
@@ -86,6 +157,8 @@ void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int man
     F(0x148) = (F(0x88) * 0.02f * F(0x84) + F(0x8c) * 25.4f) * 0.0031416f;
     float tmax0 = max_torque(s), mu0 = F(0xf4);
     if (name_is(model, "959")) OS_I(s, 0xf0) = 0x3eef5c29;   /* 0.4675 */
+    if (parts && !name_is(model, "959") && !name_is(model, "928") && !name_is(model, "GT2") && !name_is(model, "GT3"))
+        apply_parts(s, parts, nparts);
     float tmax = max_torque(s);
     F(0x90) = (tmax / tmax0 + 3.0f) * 0.25f * F(0x90);
     float mu_ratio = F(0xf4) / mu0;
@@ -542,7 +615,54 @@ static void free_rev(OCar *c, float target, int misfire, int8_t gear) {
         c->rpm_db4 = v > 0 ? v : 0;
     }
 }
-static float damage_engine(const OCar *c) { return c->damage[1]; }   /* Car_DamageEngine, no parts: zone 1 */
+/* damage helpers 0x4938a0..0x493bc0: a part's damage is its stored damage plus the mean of the zones its flags
+   (+0x48, 10 bytes) select, weighted by 1.5 - 0.005 x part+0x60 */
+static int16_t part_cat(const uint8_t *p) { int16_t v; memcpy(&v, p + 0x26, 2); return v; }
+static float part_zone_share(const OCar *c, const uint8_t *p) {
+    float m = 0, k; int n = 0;
+    for (int z = 0; z < 10; z++) if (p[0x48 + z]) { m += c->damage[z]; n++; }
+    if (n > 1) m = m / (float)n;
+    memcpy(&k, p + 0x60, 4);
+    return m * (1.5f - k * 0.005f);
+}
+static float part_damage_sum(const OCar *c, int cat) {
+    float s = 0;
+    for (int i = 0; i < 20; i++)
+        if (c->part[i] && part_cat(c->part[i]) == cat) s = part_zone_share(c, c->part[i]) + c->part_dmg[i] + s;
+    return s;
+}
+void opart_damage_begin(OCar *c, const float stored[20]) {
+    for (int i = 0; i < 20; i++) {
+        int cat = c->part[i] ? part_cat(c->part[i]) : 0;
+        c->part_dmg[i] = cat > 0 && cat < 11 ? stored[i] - part_zone_share(c, c->part[i]) : 0;
+    }
+}
+void opart_damage_end(const OCar *c, float out[20]) {
+    for (int i = 0; i < 20; i++) {
+        int cat = c->part[i] ? part_cat(c->part[i]) : 0;
+        float d = cat > 0 && cat < 11 ? part_zone_share(c, c->part[i]) + c->part_dmg[i] : 0;
+        out[i] = d > 100.0f ? 100.0f : d;
+    }
+}
+static float damage_engine(const OCar *c) {   /* Car_DamageEngine 0x4938a0: zone 1 and the engine parts, averaged */
+    float s = c->damage[1];
+    int n = 1;
+    for (int i = 0; i < 20; i++)
+        if (c->part[i] && part_cat(c->part[i]) == 1) { n++; s = part_zone_share(c, c->part[i]) + c->part_dmg[i] + s; }
+    return s / (float)n;
+}
+static float damage_tyres(const OCar *c) { return part_damage_sum(c, 9); }     /* 0x493980 */
+static float damage_brakes(const OCar *c) { return part_damage_sum(c, 2); }    /* 0x493a10 */
+static float damage_gearbox(const OCar *c) { return part_damage_sum(c, 3); }   /* 0x493aa0 */
+static float damage_aero(const OCar *c) { return part_damage_sum(c, 6); }      /* 0x493b30 */
+static float alignment_noise(const OCar *c) {                                  /* 0x493bc0 */
+    float s = 0; int n = 0;
+    for (int i = 0; i < 20; i++) {
+        int cat = c->part[i] ? part_cat(c->part[i]) : 0;
+        if (cat == 4 || cat == 5 || cat == 8) { n++; s = part_zone_share(c, c->part[i]) + c->part_dmg[i] + s; }
+    }
+    return n > 1 ? s / (float)n : s;
+}
 static float engine_drive_force(OCar *c) {   /* Car_EngineDriveForce 0x49e440 */
     const OSpecs *s = c->s;
     float red = F(0x94), red8 = red * 0.125f;
@@ -599,7 +719,7 @@ static float engine_drive_force(OCar *c) {   /* Car_EngineDriveForce 0x49e440 */
     int gear = c->gear_d82;
     float f0 = torque * W(s, 0x190, gear);
     float f1 = (1.0f - damage_engine(c) * 0.0033333334f) * f0;
-    float full_force = 1.0f * f1;   /* gearbox damage: no parts */
+    float full_force = (1.0f - damage_gearbox(c) * 0.005f) * f1;
     float wheel_abs = fabs87(wheel);
     float lag = target - wheel_abs;
     if (fabs87(lag) < 125.0f && red - 300.0f > target) lag = 0;
@@ -634,7 +754,9 @@ static float engine_drive_force(OCar *c) {   /* Car_EngineDriveForce 0x49e440 */
             float f = full_force;
             if (c->limiter_548 > 0) f *= 4.0f;
             float braking = -(f * F(0x98));
-            force = 1.0f * braking;   /* gearbox damage factor, no parts */
+            float gd = damage_gearbox(c) * 0.02f + 1.0f;   /* engine braking grows with gearbox damage, up to 5x */
+            if (5.0f <= gd) gd = 5.0f;
+            force = gd * braking;
             c->rpm_db4 = delta + c->rpm_db4;
             if (!(c->rpm_db4 > target)) c->rpm_db4 = target;
         }
@@ -709,7 +831,7 @@ static void grip_limits(OCar *c) {   /* Car_WheelGripLimits 0x4a1900 */
     else { c->w[0].grip -= l; c->w[2].grip -= l; c->w[1].grip += split; c->w[3].grip += split; }
     c->field_84 = fbits(0x3f947ae1);   /* 1.16 */
     if (c->vel_g[2] > 5.0f) {
-        float aero = 1.0f;   /* Car_DamageAero: no parts */
+        float aero = 1.0f - damage_aero(c) * 0.005f;
         float front = aero * F(0x10c) * c->vel_g[2];
         c->w[0].grip += front; c->w[1].grip += front;
         float rear = aero * F(0x110) * c->vel_g[2];
@@ -718,7 +840,7 @@ static void grip_limits(OCar *c) {   /* Car_WheelGripLimits 0x4a1900 */
     }
 }
 static void locked_slide(OCar *c, OWheel *w) {
-    float g = w->grip;   /* tyre damage: no parts */
+    float g = (1.0f - damage_tyres(c) * 0.005f) * w->grip;
     float lat = fabs87(w->cancel_lat), lng = fabs87(w->cancel_long);
     float sv = lat > lng ? lng * 0.25f + lat : lat * 0.25f + lng;
     float target = g - g / SLIDE_FACTOR[OS_I(c->s, 0x1c0)];
@@ -732,7 +854,7 @@ static void locked_slide(OCar *c, OWheel *w) {
 static void friction_circle(OCar *c, OWheel *w) {
     float lng = fabs87(w->lng * 0.9f), lat = fabs87(w->lat);
     float comb = lat > lng ? lng * 0.25f + lat : lat * 0.25f + lng;
-    float g = w->grip;
+    float g = (1.0f - damage_tyres(c) * 0.005f) * w->grip;
     int front = w->is_front;
     int over = fabs87(w->lng) > g && c->gas_eff_d7f > 0x80;
     int spinning = front ? (over || c->spin_front_dbc == 2) : (over || c->spin_rear_db8 == 2);
@@ -902,14 +1024,14 @@ static void planar_dynamics(OCar *c) {   /* Car_PlanarDynamics 0x49f160 */
     }
     /* 3. controls */
     apply_controls(c);
-    /* 4. steering target: gravity drift, damage pull, alignment wobble (no parts: none) */
+    /* 4. steering target: gravity drift, damage pull, alignment wobble */
     int drift = fistp(c->gravity_local[0] * 8.0f);
     if (drift < -0x40) drift = -0x40;
     if (drift > 0x40) drift = 0x40;
     float pull = c->damage[2] * 0.25f - c->damage[0] * 0.25f;
     if (g_osched % 4 == 0) {
         uint32_t r = rnd_word();
-        float wobble = ((float)r * (1.0f / 65536.0f) - 0.5f) * 0.0f * 0.5f;   /* Car_AlignmentNoise: 0 */
+        float wobble = ((float)r * (1.0f / 65536.0f) - 0.5f) * alignment_noise(c) * 0.5f;
         if (!(speed >= 15.0f)) wobble = wobble * speed * 0.06666667f;
         pull = wobble + pull;
     }
@@ -938,7 +1060,7 @@ static void planar_dynamics(OCar *c) {   /* Car_PlanarDynamics 0x49f160 */
     }
     c->field_d2c = 0;
     /* 8. brake */
-    float brake = 1.0f * F(0x104) * c->brake;   /* brake damage: no parts */
+    float brake = (1.0f - damage_brakes(c) * 0.005f) * F(0x104) * c->brake;
     float cap = fabs87(d60) * 32.0f;
     if (brake > cap) brake = cap;
     if (d60 > 0) brake = -brake;
@@ -1206,7 +1328,7 @@ static WheelGround wheel_ground_and_attitude(OCar *c, const OWorld *wo) {   /* 0
         } else {
             vcopy(nrm, n);
             height = material_noise(c, i) + plane_at(q, n, base);
-            /* front alignment wobble: Car_AlignmentNoise 0 without parts */
+            if (i < 2) height = sin_turns(i * 0.5f + w->spin) * alignment_noise(c) * 0.00066666666f + height;   /* front wobble */
         }
         float contact[3] = {q[0], height, q[2]};
         for (int k = 0; k < 3; k++) sum[k] += contact[k];

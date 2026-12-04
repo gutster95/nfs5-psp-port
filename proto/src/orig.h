@@ -23,7 +23,8 @@ typedef struct { OWord w[0x1c4 / 4]; } OSpecs;
 #define OS_I(s, off) ((s)->w[(off) >> 2].i)
 /* model: AICarData name (GT1/GT2/GT3/935 select tyre type 2, 959 sets the front weight); manual: 1 = manual box
    (drive factors x1.05). Tuning: the Quick Race defaults (fe.txt, tyre pressures 30). */
-void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual);
+void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual,
+                   const uint8_t *const *parts, int nparts);   /* parts: installed nfs5.prt records or NULL */
 
 /* ---- collision world (tracks/<name>.col) ---- */
 typedef struct {
@@ -83,6 +84,8 @@ typedef struct OCar {
     int surface_464;
     float gnd[3][3];                           /* ground frame rows right / normal / forward +0x490 */
     float damage[10];                          /* zone damage +0x4e4 (0..100) */
+    const uint8_t *part[20];                   /* installed parts +0x768 (nfs5.prt records), NULL = empty slot */
+    float part_dmg[20];                        /* their damage +0x164 during the race (see opart_damage_begin) */
     float flip_504;
     uint8_t flags_52c, flags_52d;
     int field_540, field_544, limiter_548;
@@ -115,6 +118,10 @@ typedef struct OCar {
     float mass, inv_mass, inertia, inv_inertia, radius;   /* collision view (sim mass / 128, I = 6m) */
     int other_434;                             /* pair contact flag of the last impact */
 } OCar;
+/* part damage across a race (0x493cf0): begin subtracts the share of the current zone damage from the stored part
+   damage, end adds the share of the zone damage after the race back and returns the damage to store (0..100) */
+void opart_damage_begin(OCar *c, const float stored[20]);
+void opart_damage_end(const OCar *c, float out[20]);
 
 /* a car at rest in neutral with the body points (car frame) and box half extents; flags_52c bit 0 = racer */
 void ocar_init(OCar *c, const OSpecs *s, const float half[3], const float (*pts)[3], int npts, int racer);

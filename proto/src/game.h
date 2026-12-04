@@ -45,6 +45,8 @@ typedef struct {
     float half[3];                       /* collision box half extents (original body frame) */
     float pts[OCAR_MAX_POINTS][3];       /* body points (BndP), the first four are the wheel contacts */
     int npts;
+    const uint8_t *part[20];             /* installed parts (nfs5.prt records), NULL = empty */
+    float part_stored[20];               /* their damage before the race (0..100) */
 } CarParams;
 
 typedef struct {
@@ -93,7 +95,8 @@ typedef struct {
     int out;                             /* knocked out: no longer simulated or drawn */
 } Vehicle;
 
-void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);   /* .sim + .phy (NULL: next to the .sim) */
+void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);
+void car_params_parts(const uint8_t *const *parts, int n, const float *dmg);   /* installed parts for the next load */   /* .sim + .phy (NULL: next to the .sim) */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */

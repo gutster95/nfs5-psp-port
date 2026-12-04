@@ -90,6 +90,11 @@ void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty, const int *force
 }
 
 /* .sim (the game's record) + .phy (converter: box, body points, model name) */
+static const uint8_t *const *s_parts;
+static const float *s_pdmg;
+static int s_nparts;
+void car_params_parts(const uint8_t *const *parts, int n, const float *dmg) { s_parts = parts; s_nparts = n; s_pdmg = dmg; }
+
 void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual) {
     uint8_t d[328];
     memset(p, 0, sizeof(*p));
@@ -132,7 +137,13 @@ void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, i
         }
     }
     p->npts = np;
-    ospecs_derive(&p->os, d, p->model, manual);
+    ospecs_derive(&p->os, d, p->model, manual, s_parts, s_nparts);
+    memset(p->part, 0, sizeof(p->part));
+    memset(p->part_stored, 0, sizeof(p->part_stored));
+    for (int k = 0; k < s_nparts && k < 20; k++) { p->part[k] = s_parts[k]; p->part_stored[k] = s_pdmg ? s_pdmg[k] : 0; }
+    s_nparts = 0;
+    s_parts = NULL;
+    s_pdmg = NULL;
     /* AI corner speeds: tyre grip relative to a 993 (derived mu ~ 1.2) */
     p->grip = OS_F(&p->os, 0xf4) / 1.2f;
     if (!(p->grip > 0.6f && p->grip < 1.8f)) p->grip = 1.0f;
@@ -236,7 +247,10 @@ static int nearest_slice(const Track *t, float x, float z) {
 static void place_orig(Vehicle *v, const Track *t, const float pos[3], const float ax[3][3], int slice) {
     const CarParams *p = v->p;
     OCar *c = &v->oc;
-    if (c->s != &p->os) ocar_init(c, &p->os, p->half, (const float (*)[3])p->pts, p->npts, v->dir == 0);
+    if (c->s != &p->os) {
+        ocar_init(c, &p->os, p->half, (const float (*)[3])p->pts, p->npts, v->dir == 0);
+        memcpy(c->part, p->part, sizeof(c->part));
+    }
     ocar_reset_drive(c);
     ocar_place(c, &g_oworld, pos, ax);
     c->start_db0 = 0x40;
