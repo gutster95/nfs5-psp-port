@@ -32,7 +32,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Original vehicle model, collision, AI (racers)
 - [x] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
 - [x] Direction forward/backward/mirrored (`<t>_b.ai`, original REVERSE/MIRROR handling), traffic on/off, laps setting
-- [ ] Car settings: damage on/off, roof, traction control, ABS, transmission
+- [~] Car settings: damage on/off, traction control, ABS, transmission (ABS/traction/roof only on cars that have them, record +0x2e2/+0x2e3/+0x1bf; physics res+0x24/+0x20). Open: roof (cabrio geometry variant)
 - [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
 - [~] Track records (per track and direction, stored in the profile), record display

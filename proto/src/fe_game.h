@@ -47,6 +47,7 @@ const char *fg_car_name(int i);
 const char *fg_car_model(int i);
 const char *fg_car_sim(int i);
 int fg_car_kind(int i);
+int fg_car_has(int cat, const char *acc);   /* Car.ABS/Traction/Roof available on this car */
 int fg_car_avail(int i);
 int fg_car_year(int i);
 int fg_car_price(int i);

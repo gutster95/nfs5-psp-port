@@ -211,6 +211,7 @@ typedef struct {
     int cat[MAX_CARS];        /* front end: nfs5.car index per racer (-1: g_cars model of `car`) */
     uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
     int laps, direction;
+    int abs, traction;        /* Car.ABS / Car.Traction for the player (only when the car has them) */
     int damage;               /* Game.Damage: zone damage on handling + visible dents (default 1) */
     int driver[MAX_CARS];     /* AI racer: nfs5.per record (-1: random) */
     int part[MAX_CARS];       /* knockout: participant of each racer */
@@ -785,6 +786,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         if (session && g_rs.state == RS_DONE) g_autopilot = 1;   /* finished: the AI brings the car to a stop */
         if (!frozen && !hold) {
             g_veh[0].manual = su->manual && !g_autopilot;
+            g_veh[0].abs = su->abs;
+            g_veh[0].tcs = su->traction;
             g_air_car = &g_veh[0];
             for (int i = 0; i < nsim; i++) {
                 memcpy(g_veh[i].dmg, g_dmg[i].zone, sizeof(g_veh[i].dmg));
@@ -1228,6 +1231,8 @@ static void fe_race_setup(Setup *su) {
     su->laps = laps;
     su->direction = dir;
     su->damage = g_race.damage;
+    su->abs = g_race.abs && fg_car_has(su->cat[0], "Car.ABS");
+    su->traction = g_race.traction && fg_car_has(su->cat[0], "Car.Traction");
     su->view = g_opt_view;
     su->me = 1;
     su->car = model_index(fg_car_model(su->cat[0]));

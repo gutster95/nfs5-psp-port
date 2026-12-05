@@ -383,6 +383,8 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         /* Car_ReadInputs: the 32 Hz queue reads the latest input word */
         c->ai_da8 = e->ai;
         c->auto_box = e->manual ? 0 : 1;
+        c->res_24 = e->abs;
+        c->res_20 = e->tcs;
         c->in_gas = pedal(e->throttle);
         c->in_brake = pedal(e->brake);
         c->in_handbrake = e->handbrake > 0.5f;

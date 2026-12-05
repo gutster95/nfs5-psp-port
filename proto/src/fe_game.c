@@ -231,9 +231,9 @@ int fg_text(const char *acc, char *o, int n) {
     }
     if (acc_is(acc, "GenericCar.Colour")) { snprintf(o, n, "%d", g_race.colour + 1); return 1; }
     if (acc_is(acc, "Game.Damage")) { snprintf(o, n, "%s", fe_str(1500 + g_race.damage)); return 1; }
-    if (acc_is(acc, "Car.Traction")) { snprintf(o, n, "%s", fe_str(1500 + g_race.traction)); return 1; }
-    if (acc_is(acc, "Car.ABS")) { snprintf(o, n, "%s", fe_str(1500 + g_race.abs)); return 1; }
-    if (acc_is(acc, "Car.Roof")) { snprintf(o, n, "%s", fe_str(1509 + g_race.roof)); return 1; }
+    if (acc_is(acc, "Car.Traction")) { snprintf(o, n, "%s", fe_str(1500 + (g_race.traction && fg_car_has(g_race.car, acc)))); return 1; }
+    if (acc_is(acc, "Car.ABS")) { snprintf(o, n, "%s", fe_str(1500 + (g_race.abs && fg_car_has(g_race.car, acc)))); return 1; }
+    if (acc_is(acc, "Car.Roof")) { snprintf(o, n, "%s", fe_str(1509 + (g_race.roof && fg_car_has(g_race.car, acc)))); return 1; }
     if (acc_is(acc, "Car.Transmission")) { snprintf(o, n, "%s", fe_str(g_race.manual ? 560 : 561)); return 1; }
     return 0;
 }
@@ -276,6 +276,7 @@ int fg_step(const char *acc, int d) {
     if (acc_is(acc, "OpponentCar.Car")) { g_race.opp_mode = wrap(g_race.opp_mode, d, 5); return 1; }
     if (acc_is(acc, "GenericCar.Colour")) { g_race.colour = wrap(g_race.colour, d, fg_car_colours(g_race.car)); return 1; }
     if (acc_is(acc, "Game.Damage")) { g_race.damage ^= 1; return 1; }
+    if (!fg_car_has(g_race.car, acc)) return 1;
     if (acc_is(acc, "Car.Traction")) { g_race.traction ^= 1; return 1; }
     if (acc_is(acc, "Car.ABS")) { g_race.abs ^= 1; return 1; }
     if (acc_is(acc, "Car.Roof")) { g_race.roof ^= 1; return 1; }
@@ -305,7 +306,19 @@ float fg_value(const char *acc) {
     return v >= 0 ? v : career_value(acc);
 }
 
+/* Car.ABS / Car.Traction / Car.Roof exist only when the car has them (record +0x2e2 / +0x2e3 / +0x1bf, the
+   accessors' enable callbacks 0x4f1da0 / 0x4f1df0 / 0x4f1e40 force the value off otherwise) */
+int fg_car_has(int cat, const char *acc) {
+    const uint8_t *r = fg_car(cat);
+    if (!r) return 0;
+    if (acc_is(acc, "Car.ABS")) return r[0x2e2] != 0;
+    if (acc_is(acc, "Car.Traction")) return r[0x2e3] != 0;
+    if (acc_is(acc, "Car.Roof")) return r[0x1bf] != 0;
+    return 1;
+}
+
 int fg_enabled(const FeCtl *c) {
+    if (!fg_car_has(g_race.car, c->acc)) return 0;
     /* multiplayer is not part of the port */
     if (!strcmp(c->cb, "SETTYPEMULTIPLAYER")) return 0;
     { int e = chronicle_enabled(c); if (e >= 0) return e; }

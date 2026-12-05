@@ -58,6 +58,7 @@ typedef struct {
     /* inputs */
     float steer_in, throttle, brake;     /* steer -1..1 (+ = left) */
     float handbrake;                     /* 0..1, locks the rear wheels */
+    int abs, tcs;                        /* driver aids: OCar res+0x24 (ABS), res+0x20 (rear traction) */
     int manual, shift_req;               /* manual gearbox: shift request +1 up, -1 down */
     float dmg[4];                        /* damage zones 0..1 (front, rear, left, right): handling effects */
     float air_time;                      /* seconds without ground contact */
