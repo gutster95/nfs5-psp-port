@@ -22,4 +22,5 @@ void factory_limits(int *time_limit_s, int *cone_limit, int *cone_penalty_s);
 /* the mission is over: finished = the player reached the end (or the finish line), place 1.., time in s,
    cones knocked, zone damage (0..100) */
 void factory_race_done(int finished, int place, float t, int cones, const float zone[10]);
+const char *factory_last_result(void);
 #endif

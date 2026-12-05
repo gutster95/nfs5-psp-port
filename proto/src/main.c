@@ -1435,6 +1435,7 @@ int main(int argc, char **argv) {
                 if (g_race.mode == MODE_FACTORY && su.mission > 0)
                     factory_race_done(g_rs.finish[0] > 0, race_position_of(&g_rs, g_veh, 0), g_rs.finish[0], g_ms.cones,
                                       g_veh[0].oc.damage);
+                if (fres && g_race.mode == MODE_FACTORY) { fprintf(fres, "%s screen=%s\n", factory_last_result(), fe_screen()); fflush(fres); }
                 if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents); fflush(fres); }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
             } else fe_message(msg);

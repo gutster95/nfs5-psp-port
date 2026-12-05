@@ -36,6 +36,8 @@ static int s_auto;             /* entering factorydriver opens its popup */
 static int s_profile;          /* Factory.ProfileNum */
 static int s_running = -1;     /* mission of the race in progress */
 static FeImg s_pic;
+static char s_result[160];   /* the last result, for the autotest log */
+const char *factory_last_result(void) { return s_result; }
 static int s_pic_for = -1;
 
 static int rd16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
@@ -136,7 +138,8 @@ int factory_callback(const char *cb) {
     }
     if (!strcmp(cb, "GOBACK") && !strcmp(scr, "levelvictory")) { fe_back(1); fe_goto("levelbadge"); return -1; }
     if (!strcmp(cb, "GOBACK") && (!strcmp(scr, "missionmap") || !strcmp(scr, "teamprofile"))) { fe_back(1); return -1; }
-    if (!strcmp(cb, "FDMSGGOBACK") || !strcmp(cb, "ACCEPTPRIZECAR") || !strcmp(cb, "FACTORYDRIVERDONECONFIRM")) {
+    if (!strcmp(cb, "FDMSGGOBACK")) { fe_back(1); return -1; }   /* levelbadge: back to factoryvictory or the menu */
+    if (!strcmp(cb, "ACCEPTPRIZECAR") || !strcmp(cb, "FACTORYDRIVERDONECONFIRM")) {
         back_to_fd();
         return -1;
     }
@@ -247,6 +250,12 @@ void factory_race_done(int finished, int place, float t, int cones, const float 
     char msg[512];
     if (nid) fmt_name(msg, sizeof(msg), fe_str(HUD_STR + ids[rand() % nid]));
     else snprintf(msg, sizeof(msg), "%s", pass ? "Mission passed." : "Mission failed.");
+    {
+        int s = 0;
+        for (int k = 0; k < 10; k++) s += (int)zone[k];
+        snprintf(s_result, sizeof(s_result), "factory mission=%d pass=%d place=%d t=%.2f cones=%d damage=%d", m, pass, place,
+                 t, cones, s / 10);
+    }
     int prev_level = rd16(r + 8);
     if (pass) {
         int16_t *d = career_fac_done();

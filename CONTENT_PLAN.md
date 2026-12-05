@@ -36,7 +36,8 @@ Status: [ ] open, [~] partial, [x] done.
 - [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
 - [~] Track records (per track and direction, stored in the profile), record display
-- [ ] Cameras (original set incl. cockpit/interior view), HUD options (map, opponent list, speedo units ...)
+- [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent
+      list, splits, damage, place digits and the Display.* options (rear view mirror open)
 - [ ] Replays (save/load/play)
 - [ ] All 109 car variants from `nfs5.car` (models, sims, colours, trim packages, interior colour)
 
@@ -48,8 +49,10 @@ Status: [ ] open, [~] partial, [x] done.
       parts (`nfs5.prt`, original part modifiers on the physics), repair, paint shop (paint/interior option),
       prize cars (bonus race), end of era. Open: car setup screen, advanced repair per part, victory room /
       end-of-era screens, used car market rules (approx), stripe packages, test drives
-- [ ] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios), briefings, maps, team profiles,
-      levels/badges, prize cars
+- [~] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios: props, start pose, trigger sequence with
+      the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).
+      Open: cops, weather, night lighting, prize cars (FDPrizeCars), course map drawing, original cone
+      physics (cones tip over as an approximation), prop collision
 
 ### Extras
 - [ ] Porsche Chronicle (timeline, pictures, texts, movies)
