@@ -1209,7 +1209,7 @@ static void fe_race_setup(Setup *su) {
     su->laps = laps;
     su->direction = dir;
     su->damage = g_race.damage;
-    su->view = 1;
+    su->view = g_opt_view;
     su->me = 1;
     su->car = model_index(fg_car_model(su->cat[0]));
     if (su->car < 0) su->car = 0;
@@ -1306,7 +1306,7 @@ int main(int argc, char **argv) {
         make_path(p, sizeof(p), "data/sound/sfx.snd");
         audio_sfx_load(p);
     }
-    music_set_volume(0.55f);
+    options_apply();
     sceGuSetCallback(GU_CALLBACK_FINISH, ge_finish_cb);
     pspDebugScreenInitEx(vram_abs(0), PSP_DISPLAY_PIXEL_FORMAT_565, 0);
     pspDebugScreenEnableBackColor(0);

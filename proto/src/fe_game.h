@@ -96,4 +96,13 @@ int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */
 void record_submit(int trk, int direction, int t64);
+/* options.c */
+void options_init(const char *base);
+void options_apply(void);
+void options_save(void);
+int options_text(const char *acc, char *o, int n);
+int options_step(const char *acc, int d);
+float options_value(const char *acc);
+int options_callback(const char *cb);
+extern int g_opt_view;
 #endif

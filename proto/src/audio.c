@@ -136,6 +136,9 @@ int audio_sfx_load(const char *path) {
 }
 
 /* one-shot impact: strength 0..1 picks a harder sample and the pitch, vol/pan from the listener */
+/* option levels (Audio.EngineLevel / SfxLevel, 0..127 -> 0..1), read by the mixer */
+volatile float g_audio_engine = 1.0f, g_audio_sfx = 1.0f;
+
 void audio_sfx_impact(float strength, float vol, float pan) {
     if (!s_fx_blob || !s_fx_count[FX_IMPACT] || vol < 0.02f) return;
     int slot = -1;
@@ -149,7 +152,7 @@ void audio_sfx_impact(float strength, float vol, float pan) {
     if (vol > 1) vol = 1;
     if (pan < -1) pan = -1;
     if (pan > 1) pan = 1;
-    float g = vol * (0.35f + 0.65f * (strength > 1 ? 1 : strength));
+    float g = vol * g_audio_sfx * (0.35f + 0.65f * (strength > 1 ? 1 : strength));
     Shot *s = &s_shot[slot];
     s->pos = 0;
     s->step = (uint32_t)((float)r->rate / RATE * pitch * (1 << FRAC));
@@ -182,7 +185,7 @@ static void mix_shots(void) {
 /* looped effect (skid/scrape) of a voice into s_mono; returns 1 if it played */
 static int mix_fx_loop(Voice *vo, int k, int ev, float amount, float pitch) {
     int g1 = 0;
-    if (s_fx_blob && s_fx_count[ev]) g1 = (int)((amount > 1 ? 1 : amount) * 0.5f * 32767.0f);
+    if (s_fx_blob && s_fx_count[ev]) g1 = (int)((amount > 1 ? 1 : amount) * 0.5f * g_audio_sfx * 32767.0f);
     int g0 = vo->fx_gain[k];
     vo->fx_gain[k] = g1;
     if (g0 < 64 && g1 < 64) { vo->fx_pos[k] = 0; return 0; }
@@ -255,7 +258,7 @@ static void mix_voice(Voice *vo, int maxslot) {
                 gs[k] = 0;
                 if (k < nslot && si >= 0 && si < b->nsamp) {
                     float v = (tab->vol[k][i0] + (tab->vol[k][i1] - tab->vol[k][i0]) * fr) * (1.0f / 127.0f);
-                    gs[k] = (int)(v * w * scale * 32767.0f);
+                    gs[k] = (int)(v * w * scale * g_audio_engine * 32767.0f);
                 }
             }
             if (maxslot < nslot) {

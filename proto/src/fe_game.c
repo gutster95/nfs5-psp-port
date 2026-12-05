@@ -108,6 +108,7 @@ int fg_init(const char *base) {
     if (!s_ncars || !s_ntrks) return -1;
     career_init(base);
     factory_init();
+    options_init(base);
     build_lists();
     memset(&g_race, 0, sizeof(g_race));
     g_race.opponents = 4;
@@ -168,6 +169,7 @@ int fg_text(const char *acc, char *o, int n) {
     { int k = disp_find(acc); if (k >= 0) { snprintf(o, n, "%s", fe_str(s_dispopt[k].sid[g_disp[k]])); return 1; } }
     const char *prm = acc_param(acc);
     if (factory_text(acc, o, n)) return 1;
+    if (options_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
         int t = g_race.track;
@@ -233,7 +235,8 @@ int fg_text(const char *acc, char *o, int n) {
 }
 
 int fg_step(const char *acc, int d) {
-    { int k = disp_find(acc); if (k >= 0) { g_disp[k] = (g_disp[k] + d + s_dispopt[k].n) % s_dispopt[k].n; return 1; } }
+    { int k = disp_find(acc); if (k >= 0) { g_disp[k] = (g_disp[k] + d + s_dispopt[k].n) % s_dispopt[k].n; options_save(); return 1; } }
+    if (options_step(acc, d)) return 1;
     if (career_step(acc, d)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
         int i = find_idx(s_qtrk, s_nqtrk, g_race.track);
@@ -290,7 +293,7 @@ int fg_list_sel(const char *acc, int set) {
     return career_list_sel(acc, set);
 }
 
-float fg_value(const char *acc) { return career_value(acc); }
+float fg_value(const char *acc) { float v = options_value(acc); return v >= 0 ? v : career_value(acc); }
 
 int fg_enabled(const FeCtl *c) {
     /* multiplayer is not part of the port */
@@ -312,6 +315,9 @@ int fg_callback(const char *cb, const char *dest) {
     if (!cb[0]) return dest[0] ? career_goto(dest) : FE_NONE;
     int r = factory_callback(cb);
     if (r != CB_UNKNOWN) return r;
+    r = options_callback(cb);
+    if (r != CB_UNKNOWN) return r;
+    if (!strcmp(cb, "OPTIONS")) { if (strncmp(fe_screen(), "opt_", 4)) fe_goto("opt_audioreal"); return -1; }
     r = career_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strcmp(cb, "SETTYPEQUICKRACE")) { g_race.mode = MODE_QUICK; return 0; }

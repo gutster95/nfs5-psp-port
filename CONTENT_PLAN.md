@@ -44,11 +44,11 @@ Status: [ ] open, [~] partial, [x] done.
 ### Modes
 - [x] Quick race (single race)
 - [x] Knockout, quick knockout
-- [ ] Test drive (dealer, used car, practice run)
+- [x] Test drive (dealer, used car, owned car: location list, drive alone, no career effects)
 - [~] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
       parts (`nfs5.prt`, original part modifiers on the physics), repair, paint shop (paint/interior option),
       prize cars (bonus race), end of era. Open: car setup screen, advanced repair per part, victory room /
-      end-of-era screens, used car market rules (approx), stripe packages, test drives
+      end-of-era screens, used car market rules (approx), stripe packages
 - [~] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios: props, start pose, trigger sequence with
       the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).
       Open: cops, weather, night lighting, prize cars (FDPrizeCars), course map drawing, original cone
@@ -57,7 +57,9 @@ Status: [ ] open, [~] partial, [x] done.
 ### Extras
 - [ ] Porsche Chronicle (timeline, pictures, texts, movies)
 - [ ] Showcase (per-car pictures and texts)
-- [ ] Options: audio (volumes, CD player playlist), display/HUD, controls, cameras, credits
+- [~] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);
+      audio levels drive the mixer/music, Display.* HUD options, view distance, PSP button map; saved in
+      `save/options.cfg`. Open: camera slot selection (CAMERASELECT semantics), CD player playlist, credits
 - [ ] Movies (`FEData/Movies/*.mad`, EA MAD) — needs a converter path
 
 ## Not planned

@@ -305,9 +305,10 @@ def color_u32(v, default):
     return r | g << 8 | b << 16 | a << 24   # GE ABGR
 
 
-def compile_layout(root, name, art, out_dir):
+def compile_layout(root, name, art, out_dir, secs=None):
     ldir = find(root, 'FEData', 'Layouts')
-    secs = read_lay(find(ldir, name + '.lay'))
+    if secs is None:
+        secs = read_lay(find(ldir, name + '.lay'))
     if not secs:
         return
     h = secs[0]
@@ -461,6 +462,69 @@ def build_fe(root, out):
     for fn in sorted(os.listdir(ldir)):
         if fn.lower().endswith('.lay'):
             compile_layout(root, fn[:-4], art, os.path.join(out, 'lay'))
+            n += 1
+    n += compile_option_screens(root, art, os.path.join(out, 'lay'))
+    return n
+
+
+# The options screen (Options.lay) is a stack of panels: the tab strip optiontabs plus one panel per tab, some of
+# which hold a second tab strip and more panels (graphics, controllers, audio). On the PSP every leaf panel becomes
+# a screen opt_<leaf> = Options header + the tab strips above it + the leaf's controls; tab buttons go to the
+# screen of their panel (its first leaf).
+def compile_option_screens(root, art, out_dir):
+    ldir = find(root, 'FEData', 'Layouts')
+
+    def lay(name):
+        p = find(ldir, name + '.lay')
+        return read_lay(p) if p else []
+
+    def panels(name):
+        return [(c['name'], c.get('filename', '')) for c in lay(name)[1:] if c.get('id') == 'NFS5.PANEL']
+
+    def strips(name):
+        return [c.get('filename', '') for c in lay(name)[1:] if c.get('id') == 'NFS5.RADIOGROUP' or
+                (c.get('id') == 'NFS5.PANEL' and 'tabs' in c.get('filename', '').lower())]
+
+    leaves = {}   # panel id -> [(leaf file, [tab strips])]
+
+    def walk(file, strip_list):
+        ps = [(pid, fn) for pid, fn in panels(file) if 'tabs' not in fn.lower()]
+        mine = strip_list + strips(file)
+        if not ps:
+            return [(file, mine)]
+        out = []
+        for pid, fn in ps:
+            sub = walk(fn, mine)
+            leaves[pid.lower()] = sub
+            out += sub
+        return out
+
+    walk('Options', [])
+    first = {pid: 'opt_' + sub[0][0].lower() for pid, sub in leaves.items() if sub}
+    # a panel with its own tab strip opens on the strip's leftmost tab
+    for pid, sub in leaves.items():
+        tabs = sorted((ints(c.get('pos', '0,0'))[0], c['panel'].lower()) for s in (sub[0][1][-1:] if sub else [])
+                      for c in lay(s)[1:] if c.get('panel'))
+        inner = [p for _, p in tabs if p in leaves and len(leaves[p]) == 1 and leaves[p][0] in sub]
+        if len(sub) > 1 and inner:
+            first[pid] = 'opt_' + leaves[inner[0]][0][0].lower()
+    head = lay('Options')[0]
+    n = 0
+    done = set()
+    for pid, sub in leaves.items():
+        for leaf, strip_list in sub:
+            if leaf.lower() in done:
+                continue
+            done.add(leaf.lower())
+            secs = [dict(head)]
+            for s in strip_list:
+                for c in lay(s)[1:]:
+                    c = dict(c)
+                    if c.get('panel'):
+                        c['destination'] = first.get(c['panel'].lower(), '')
+                    secs.append(c)
+            secs += [c for c in lay(leaf)[1:] if c.get('id') not in ('NFS5.PANEL', 'NFS5.RADIOGROUP')]
+            compile_layout(root, 'opt_' + leaf.lower(), art, out_dir, secs)
             n += 1
     return n
 

@@ -155,6 +155,7 @@ int audio_banks_bytes(void);
 void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
                      float squeal);
 void audio_set_voices(int n);
+extern volatile float g_audio_engine, g_audio_sfx;   /* option levels 0..1 */
 void audio_set_scrape(int i, float scrape);                  /* wall scrape loop 0..1 */
 int audio_sfx_load(const char *path);                        /* data/sound/sfx.snd; returns samples or < 0 */
 void audio_sfx_impact(float strength, float vol, float pan); /* one-shot crash sound */

@@ -41,7 +41,7 @@ void *fe_load_file(const char *rel, int *size) { return load_file(rel, size); }
 static uint8_t *s_str;
 static int s_nstr;
 const char *fe_str(int id) {
-    if (!s_str || id < 0) return "";
+    if (!s_str || id <= 0) return "";   /* 0 = "Hello, World!" placeholder */
     const uint32_t *tab = (const uint32_t *)(s_str + 8);
     int lo = 0, hi = s_nstr - 1;
     while (lo <= hi) {
@@ -277,6 +277,8 @@ static int focusable(const FeCtl *c) {
     case CT_GOTO: case CT_COMBO: case CT_COLORBOX: case CT_LIST: case CT_BOTTOMBTN: case CT_CHECK: case CT_TAB:
     case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CHRONICON: case CT_CHRONSLIDER:
         return fg_enabled(c);
+    case CT_BAR:   /* level bars of the options (left/right change them) */
+        return fg_value(c->acc) >= 0 && !strncmp(c->acc, "Audio.", 6);
     default:
         return 0;
     }
@@ -318,6 +320,9 @@ static int load_screen(Screen *s, const char *name) {
             int k = s->c[i].y * 4 + s->c[i].x;
             if (k < best) { best = k; s->focus = i; }
         }
+    /* option pages: focus stays on the open tab */
+    for (int i = 0; i < s->n; i++)
+        if (s->c[i].type == CT_TAB && !strcmp(s->c[i].dest, s->name)) s->focus = i;
     return 0;
 }
 
@@ -386,6 +391,7 @@ static void draw_ctl(const FeCtl *c, int focused) {
         break;
     case CT_GOTO: case CT_TAB: {
         uint32_t bg = !en ? c->c2 : focused ? c->c1 : c->c0;
+        if (c->type == CT_TAB && !focused && c->dest[0] && !strcmp(c->dest, s_cur.name)) bg = 0xFF606060;   /* open tab */
         fe_rect(c->x, c->y, c->w, c->h, bg);
         if (c->ex[0] > 0) fe_rect(c->x, c->y - c->ex[0] * 272 / 480, 1, c->ex[0] * 272 / 480, 0xFF000000);
         if (c->ex[1] > 0) fe_rect(c->x + c->w - 1, c->y - c->ex[1] * 272 / 480, 1, c->ex[1] * 272 / 480, 0xFF000000);
@@ -420,6 +426,9 @@ static void draw_ctl(const FeCtl *c, int focused) {
     case CT_WATCH:
         if (fg_text(c->acc, buf, sizeof(buf))) fe_text(c->font, c->x, c->y, buf, c->c0, c->align);
         break;
+    case CT_CTRLSETUP:   /* key binding box: the PSP button of the action */
+        if (fg_text(c->acc, buf, sizeof(buf))) fe_text(F7, c->x + c->w / 2, c->y + 1, buf, 0xFFFFFFFF, 1);
+        break;
     case CT_WRAPWATCH:
         if (fg_text(c->acc, buf, sizeof(buf))) fe_wrap(c->font, c->x, c->y, c->w, c->h, buf, c->c0);
         break;
@@ -450,6 +459,7 @@ static void draw_ctl(const FeCtl *c, int focused) {
         fe_rect(c->x, c->y, c->w, c->h, 0x40000000);
         uint32_t col = v > 0.66f ? 0xFF00C000 : v > 0.33f ? 0xFF00C0FF : 0xFF0000FF;
         fe_rect(c->x, c->y, (int)(c->w * v + 0.5f), c->h, col);
+        if (focused) outline(c->x - 2, c->y - 2, c->w + 4, c->h + 4, 0xFF00BBFF);
         break;
     }
     case CT_BOTTOMBTN: {
@@ -583,7 +593,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (lr) { fg_step(c->acc, 2 * lr); lr = 0; }
         if (pressed & PSP_CTRL_CROSS) { move_focus(0, 1); return FE_NONE; }   /* X: on to the buttons below */
     }
-    if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER ||
+    if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_BAR ||
                     c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
     if (ud && !move_focus(0, ud)) cycle_focus(ud);
@@ -596,7 +606,12 @@ int fe_update(unsigned buttons, unsigned pressed) {
         strcpy(dest, c->dest);
         int r = fg_callback(c->cb, dest);
         if (r > 0) return r;
-        if (r == 0 && dest[0]) fe_goto(dest);
+        if (r == 0 && dest[0]) {
+            /* option tabs switch the page in place, so O leaves the options in one step */
+            if (c->type == CT_TAB && !strncmp(s_cur.name, "opt_", 4) && !strncmp(dest, "opt_", 4)) {
+                if (strcmp(dest, s_cur.name)) { fe_back(1); fe_goto(dest); }
+            } else fe_goto(dest);
+        }
         return FE_NONE;
     }
     if (pressed & PSP_CTRL_CIRCLE) {
@@ -605,6 +620,8 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (r == 0) fe_back(1);
         return FE_NONE;
     }
+    /* TRIANGLE: the options (the PC's bottom bar OPTIONS button) */
+    if ((pressed & PSP_CTRL_TRIANGLE) && strncmp(s_cur.name, "opt_", 4)) { fg_callback("OPTIONS", ""); return FE_NONE; }
     if ((pressed & PSP_CTRL_START) && (s_cur.flags & 2) && fg_can_race(s_cur.name)) return fg_callback("PLAYGAME", "") > 0 ? FE_RACE : FE_NONE;
     return FE_NONE;
 }
