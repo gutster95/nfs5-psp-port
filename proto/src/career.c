@@ -133,6 +133,8 @@ typedef struct {
        4 .. end-of-level texts shown per level 1..3 (bit 2 + level)) */
     int16_t fac_done[40];
     int fac_flags;
+    /* v4: car setup per owned car (tune.c order) as the FE car record +0x6d0, and the SAVESETTINGS copy (+0x714) */
+    float tune[MAX_OWNED][2 * TUNE_N];
 } Profile;
 
 static Profile P;
@@ -180,7 +182,7 @@ static void profile_save(void) {
 static void profile_new(const char *name) {
     memset(&P, 0, sizeof(P));
     memcpy(P.magic, "NF5S", 4);
-    P.version = 3;
+    P.version = 4;
     strncpy(P.name, name, sizeof(P.name) - 1);
     P.cash = 11000;           /* PlayerInfo default */
     P.year = YEARS[0];
@@ -199,9 +201,14 @@ static int profile_load(const char *name) {
     static Profile t;
     memset(&t, 0, sizeof(t));
     int got = fread(&t, 1, sizeof(t), f);
-    int v2 = (int)(sizeof(t) - sizeof(t.fac_done) - sizeof(t.fac_flags));
-    int ok = !memcmp(t.magic, "NF5S", 4) && ((t.version == 3 && got == (int)sizeof(t)) || (t.version == 2 && got >= v2));
+    int v3 = (int)(sizeof(t) - sizeof(t.tune)), v2 = v3 - (int)(sizeof(t.fac_done) + sizeof(t.fac_flags));
+    int ok = !memcmp(t.magic, "NF5S", 4) && ((t.version == 4 && got == (int)sizeof(t)) || (t.version == 3 && got >= v3) ||
+                                            (t.version == 2 && got >= v2));
     if (ok && t.version == 2) { memset(t.fac_done, 0, sizeof(t.fac_done)); t.fac_flags = 0; t.version = 3; }
+    if (ok && t.version == 3) {
+        for (int i = 0; i < MAX_OWNED; i++) { tune_default(t.tune[i]); tune_default(t.tune[i] + TUNE_N); }
+        t.version = 4;
+    }
     fclose(f);
     if (!ok) return -2;
     P = t;
@@ -213,6 +220,8 @@ static int profile_load(const char *name) {
 int16_t *career_fac_done(void) { return s_have_profile ? P.fac_done : NULL; }
 int *career_fac_flags(void) { return s_have_profile ? &P.fac_flags : NULL; }
 void career_save(void) { profile_save(); }
+float *career_tune(void) { return s_have_profile && P.nowned ? P.tune[P.sel] : NULL; }
+
 int career_has_profile(void) { return s_have_profile; }
 void career_pick_profile(void) { profiles_scan(); fe_goto("selectname"); }
 
@@ -330,6 +339,8 @@ static void used_build(void) {
 static int add_car(const OwnedCar *c) {
     if (P.nowned >= MAX_OWNED) return -1;
     P.car[P.nowned] = *c;
+    tune_default(P.tune[P.nowned]);
+    tune_default(P.tune[P.nowned] + TUNE_N);
     P.sel = P.nowned++;
     return 0;
 }
@@ -808,7 +819,7 @@ int career_callback(const char *cb) {
         if (P.cur >= 0 && P.cur_car == P.sel) { fe_message("This car is entered in a tournament."); return -1; }
         int v = car_value(&P.car[P.sel]);
         P.cash += v;
-        for (int i = P.sel; i < P.nowned - 1; i++) P.car[i] = P.car[i + 1];
+        for (int i = P.sel; i < P.nowned - 1; i++) { P.car[i] = P.car[i + 1]; memcpy(P.tune[i], P.tune[i + 1], sizeof(P.tune[i])); }
         P.nowned--;
         if (P.cur_car > P.sel) P.cur_car--;
         if (P.sel >= P.nowned) P.sel = P.nowned ? P.nowned - 1 : 0;
@@ -1063,6 +1074,7 @@ int career_testdrive_setup(CareerRace *cr) {
     if (td == 2 && P.nused) c = &P.used[s_usel];
     if (td == 3 && P.nowned) c = &P.car[P.sel];
     if (!c) return -1;
+    if (td == 3) cr->tune = P.tune[P.sel];
     cr->cat[0] = c->cat;
     cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
     memcpy(cr->zone, c->zone, sizeof(cr->zone));
@@ -1086,6 +1098,7 @@ int career_race_setup(CareerRace *cr) {
     cr->n = trn_nopp(t) + 1;
     if (P.cur_car >= 0 && P.cur_car < P.nowned) {
         const OwnedCar *c = &P.car[P.cur_car];
+        cr->tune = P.tune[P.cur_car];
         cr->cat[0] = c->cat;
         cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
         memcpy(cr->zone, c->zone, sizeof(cr->zone));

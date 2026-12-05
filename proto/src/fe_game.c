@@ -172,6 +172,7 @@ int fg_text(const char *acc, char *o, int n) {
     if (factory_text(acc, o, n)) return 1;
     if (showcase_text(acc, o, n)) return 1;
     if (compare_text(acc, o, n)) return 1;
+    if (tune_text(acc, o, n)) return 1;
     if (chronicle_text(acc, o, n)) return 1;
     if (options_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
@@ -243,6 +244,7 @@ int fg_step(const char *acc, int d) {
     if (options_step(acc, d)) return 1;
     if (chronicle_step(acc, d)) return 1;
     if (compare_step(acc, d)) return 1;
+    if (tune_step(acc, d)) return 1;
     if (career_step(acc, d)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
         int i = find_idx(s_qtrk, s_nqtrk, g_race.track);
@@ -303,6 +305,7 @@ int fg_list_sel(const char *acc, int set) {
 float fg_value(const char *acc) {
     float v = options_value(acc);
     if (v < 0) v = compare_value(acc);
+    if (v < 0) v = tune_value(acc);
     return v >= 0 ? v : career_value(acc);
 }
 
@@ -340,6 +343,8 @@ int fg_callback(const char *cb, const char *dest) {
     int r = factory_callback(cb);
     if (r != CB_UNKNOWN) return r;
     r = options_callback(cb);
+    if (r != CB_UNKNOWN) return r;
+    r = tune_callback(cb);
     if (r != CB_UNKNOWN) return r;
     r = chronicle_callback(cb);
     if (r != CB_UNKNOWN) return r;

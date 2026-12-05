@@ -462,6 +462,17 @@ static void draw_ctl(const FeCtl *c, int focused) {
         if (focused) outline(c->x - 2, c->y - 2, c->w + 4, c->h + 4, 0xFF00BBFF);
         break;
     }
+    case CT_SETSLIDER: {   /* car setup slider: track with the value's knob and the value text */
+        float v = fg_value(c->acc);
+        if (v < 0) break;
+        char vb[24];
+        int y = c->y + c->h / 2;
+        fe_rect(c->x + 2, y - 1, c->w - 4, 2, 0xFF606060);
+        int kx = c->x + 2 + (int)((c->w - 8) * v + 0.5f);
+        fe_rect(kx, c->y + 1, 4, c->h - 2, focused ? 0xFF00BBFF : 0xFFFFFFFF);
+        if (fg_text(c->acc, vb, sizeof(vb))) fe_text(F7, c->x + c->w / 2, c->y + 3, vb, 0xFF000000, 1);
+        break;
+    }
     case CT_BOTTOMBTN: {
         const char *s = c->sid > 0 ? fe_str(c->sid) : "";   /* string 0 is "Hello World!" */
         fe_text(F7, c->x, c->y, s[0] ? s : (strstr(c->cb, "INC") ? ">>" : "<<"), !en ? 0xFF808080 : focused ? 0xFF00BBFF : 0xFFFFFFFF, 0);
@@ -594,7 +605,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (pressed & PSP_CTRL_CROSS) { move_focus(0, 1); return FE_NONE; }   /* X: on to the buttons below */
     }
     if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
-    if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_BAR ||
+    if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_SETBTN || c->type == CT_BAR ||
                     c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
     if (ud && !move_focus(0, ud)) cycle_focus(ud);

@@ -211,6 +211,8 @@ typedef struct {
     int cat[MAX_CARS];        /* front end: nfs5.car index per racer (-1: g_cars model of `car`) */
     uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
     int laps, direction;
+    float tune[17];           /* car setup (tune.c order, TUNE_N) */
+    int has_tune;
     int abs, traction;        /* Car.ABS / Car.Traction for the player (only when the car has them) */
     int damage;               /* Game.Damage: zone damage on handling + visible dents (default 1) */
     int driver[MAX_CARS];     /* AI racer: nfs5.per record (-1: random) */
@@ -410,14 +412,14 @@ static int load_race(const Setup *su, char *err, int errn) {
             snprintf(p, sizeof(p), "%sdata/sims/%s.sim", g_base, sim);
             snprintf(phy, sizeof(phy), "%sdata/cars/%s.phy", g_base, g_cars[names[i]]);
             if (i < g_nrc && su->nparts[i]) car_params_parts(su->parts[i], su->nparts[i], i == 0 ? su->part_dmg : NULL);
-            car_params_load(&g_params[i], p, phy, i == 0 ? su->manual : 0);
+            car_params_load(&g_params[i], p, phy, i == 0 ? su->manual : 0, i == 0 && su->has_tune ? su->tune : NULL);
             char bank[64];
             snprintf(bank, sizeof(bank), "%sdata/sound/%s.snd", g_base, (const char *)fg_car(cat) + 0x179);
             g_bank[i] = audio_bank_load(bank, (const char *)fg_car(cat) + 0x179);
             if (g_bank[i] < 0) g_bank[i] = load_car_sound(g_cars[names[i]]);
         } else {
             snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
-            car_params_load(&g_params[i], p, NULL, i == 0 ? su->manual : 0);
+            car_params_load(&g_params[i], p, NULL, i == 0 ? su->manual : 0, i == 0 && su->has_tune ? su->tune : NULL);
             g_bank[i] = load_car_sound(g_cars[names[i]]);
         }
         memset(&g_veh[i], 0, sizeof(g_veh[i]));
@@ -1187,6 +1189,7 @@ static void fe_race_setup(Setup *su) {
         memcpy(su->zone, cr.zone, sizeof(su->zone));
         memcpy(su->part_dmg, cr.part_dmg, sizeof(su->part_dmg));
         su->testdrive = 1;
+        if (cr.tune) { memcpy(su->tune, cr.tune, sizeof(su->tune)); su->has_tune = 1; }
     } else if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
         trk = cr.track; dir = cr.direction; laps = cr.laps; traffic = 0;
         for (int i = 0; i < cr.n; i++) {
@@ -1196,6 +1199,7 @@ static void fe_race_setup(Setup *su) {
         }
         su->opponents = cr.n - 1;
         su->carry = 1;
+        if (cr.tune) { memcpy(su->tune, cr.tune, sizeof(su->tune)); su->has_tune = 1; }
         memcpy(su->zone, cr.zone, sizeof(su->zone));
         memcpy(su->part_dmg, cr.part_dmg, sizeof(su->part_dmg));
     } else if (g_race.mode == MODE_KNOCKOUT) {          /* a series: the remaining participants on this race's track */

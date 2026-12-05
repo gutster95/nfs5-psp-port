@@ -95,7 +95,7 @@ static const float *s_pdmg;
 static int s_nparts;
 void car_params_parts(const uint8_t *const *parts, int n, const float *dmg) { s_parts = parts; s_nparts = n; s_pdmg = dmg; }
 
-void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual) {
+void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual, const float *tune) {
     uint8_t d[328];
     memset(p, 0, sizeof(*p));
     FILE *f = fopen(sim_path, "rb");
@@ -137,7 +137,7 @@ void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, i
         }
     }
     p->npts = np;
-    ospecs_derive(&p->os, d, p->model, manual, s_parts, s_nparts);
+    ospecs_derive(&p->os, d, p->model, manual, s_parts, s_nparts, tune);
     memset(p->part, 0, sizeof(p->part));
     memset(p->part_stored, 0, sizeof(p->part_stored));
     for (int k = 0; k < s_nparts && k < 20; k++) { p->part[k] = s_parts[k]; p->part_stored[k] = s_pdmg ? s_pdmg[k] : 0; }

@@ -136,7 +136,8 @@ static void apply_parts(OSpecs *s, const uint8_t *const *parts, int nparts) {
     }
 }
 
-void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual, const uint8_t *const *parts, int nparts) {
+void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual, const uint8_t *const *parts, int nparts,
+                   const float *tune) {
     memset(s, 0, sizeof(*s));
     memcpy(s, sim, 328);
     /* Tuning::quick_race: fe.txt defaults, tyre pressures 30, res+0xc = automatic */
@@ -144,6 +145,27 @@ void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int man
     float t_front_df = 3276800 * fx, t_rear_df = 3276800 * fx, t_brake_bias = (3276800 / 100) * fx;
     float t_ride = 0, t_travel = 0, t_toe = 0, t_stiff = 65536 * fx, t_pf = 30.0f, t_pr = 30.0f, t_final = 0;
     int flag_c = manual ? 0 : 1;
+    /* the player's car setup (tune.c: FE float accessors 0x4f29a0 -> 16.16 tuning words; brake bias is divided by
+       100 as an integer, as in the original) */
+    if (tune) {
+        t_front_df = tune[0];
+        t_rear_df = tune[1];
+        t_brake_bias = (float)((int)(tune[2] * 65536.0f) / 100) * fx;
+        t_ride = tune[3];
+        t_travel = tune[4];
+        t_toe = tune[5];
+        t_stiff = tune[6];
+        t_pf = tune[7];
+        t_pr = tune[8];
+    }
+    /* gear ratio offsets: REVERSERATIO res+0xf4, FIRST..SIXTHRATIO res+0xfc..0x110, FINALRATIO res+0xf0
+       (config key table 0x5d37a8..); added to sim+0x60.. except neutral (0x64), as Sim_DeriveFields */
+    float t_gear[8] = {0};
+    if (tune) {
+        t_gear[0] = tune[9];
+        for (int g = 1; g <= 6; g++) t_gear[g + 1] = tune[9 + g];
+        t_final = tune[16];
+    }
     /* Sim_Load 0x49c82f: unit scaling */
     I(0x50) += 2;
     F(0x90) *= 0.44642857f;
@@ -168,6 +190,7 @@ void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int man
     F(0x10c) = front_df * F(0x10c);
     F(0x110) = rear_df * F(0x110);
     F(0x80) = t_final + F(0x80);
+    for (int g = 0; g < 8; g++) if (g != 1) F(0x60 + 4 * g) = t_gear[g] + F(0x60 + 4 * g);
     F(0x108) = (t_brake_bias - 0.5f) * 0.5f + F(0x108);
     F(0x100) = t_toe + F(0x100);
     F(0x11c) = (t_stiff + 2.0f) * F(0x11c) * 0.33333334f;

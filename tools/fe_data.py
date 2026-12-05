@@ -319,10 +319,34 @@ def fill_bar(rec, recs):
     return CTL.pack(*f)
 
 
+def inline_panels(ldir, secs):
+    """A visible PANEL that is not a tab container (e.g. carsetup's gearratio.lay) shows its layout's controls
+    in place, offset by the panel position; its colour is only an editor marker."""
+    if not secs:
+        return secs
+    out = [secs[0]]
+    for c in secs[1:]:
+        f = c.get('filename', '')
+        if c.get('id') == 'NFS5.PANEL' and f.lower().endswith('.lay') and 'tab' not in f.lower():
+            if c.get('state', 'normal') == 'hidden':
+                continue
+            sub = read_lay(find(ldir, f))
+            if sub:
+                px, py = ints(c.get('pos', '0,0'))
+                for d in sub[1:]:
+                    d = dict(d)
+                    x, y = ints(d.get('pos', '0,0'))
+                    d['pos'] = '%d,%d' % (x + px, y + py)
+                    out.append(d)
+                continue
+        out.append(c)
+    return out
+
+
 def compile_layout(root, name, art, out_dir, secs=None, page=False):
     ldir = find(root, 'FEData', 'Layouts')
     if secs is None:
-        secs = read_lay(find(ldir, name + '.lay'))
+        secs = inline_panels(ldir, read_lay(find(ldir, name + '.lay')))
     if not secs:
         return
     h = secs[0]

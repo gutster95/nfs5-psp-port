@@ -24,7 +24,7 @@ typedef struct { OWord w[0x1c4 / 4]; } OSpecs;
 /* model: AICarData name (GT1/GT2/GT3/935 select tyre type 2, 959 sets the front weight); manual: 1 = manual box
    (drive factors x1.05). Tuning: the Quick Race defaults (fe.txt, tyre pressures 30). */
 void ospecs_derive(OSpecs *s, const uint8_t sim[328], const char *model, int manual,
-                   const uint8_t *const *parts, int nparts);   /* parts: installed nfs5.prt records or NULL */
+                   const uint8_t *const *parts, int nparts, const float *tune);   /* parts: installed nfs5.prt records or NULL */
 
 /* ---- collision world (tracks/<name>.col) ---- */
 typedef struct {

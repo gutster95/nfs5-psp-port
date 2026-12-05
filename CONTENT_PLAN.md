@@ -33,7 +33,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
 - [x] Direction forward/backward/mirrored (`<t>_b.ai`, original REVERSE/MIRROR handling), traffic on/off, laps setting
 - [~] Car settings: damage on/off, traction control, ABS, transmission (ABS/traction/roof only on cars that have them, record +0x2e2/+0x2e3/+0x1bf; physics res+0x24/+0x20). Open: roof (cabrio geometry variant)
-- [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
+- [x] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce (carsetup.lay + gearratio.lay panel; FE record +0x6d0 17 floats, save/load copy +0x714; config keys 0x227..0x238 -> res+0xf0..0x140; profile NF5S v4 per owned car)
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
 - [~] Track records (per track and direction, stored in the profile), record display
 - [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent

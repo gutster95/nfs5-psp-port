@@ -96,7 +96,7 @@ typedef struct {
     int out;                             /* knocked out: no longer simulated or drawn */
 } Vehicle;
 
-void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual);
+void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual, const float *tune);
 void car_params_parts(const uint8_t *const *parts, int n, const float *dmg);   /* installed parts for the next load */   /* .sim + .phy (NULL: next to the .sim) */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */

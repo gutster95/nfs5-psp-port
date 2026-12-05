@@ -89,6 +89,7 @@ typedef struct {
     const uint8_t *parts[8][20];   /* installed parts per participant (nfs5.prt records) */
     int nparts[8];
     float part_dmg[20];            /* the player's part damage (0..100) */
+    const float *tune;             /* the player's car setup (tune.c order), NULL = defaults */
 } CareerRace;
 int career_race_setup(CareerRace *cr);
 int career_testdrive_setup(CareerRace *cr);   /* -1 = no test drive pending */      /* -1 = no career race pending */
@@ -107,6 +108,16 @@ int compare_text(const char *acc, char *o, int n);   /* car compare (showcase.c)
 float compare_value(const char *acc);
 int compare_step(const char *acc, int d);
 const char *compare_car3d(const char *acc);
+/* tune.c: car setup values (FDownForce, RDownForce, BrakeBias, RideHeight, Suspension, SteeringToe, ShockRate,
+   FTirePressure, RTirePressure) */
+#define TUNE_N 17   /* + Gear0..Gear7 */
+void tune_default(float *t);
+int tune_text(const char *acc, char *o, int n);
+float tune_value(const char *acc);
+int tune_step(const char *acc, int d);
+int tune_callback(const char *cb);
+float *career_tune(void);   /* the selected owned car's setup, NULL without one */
+void career_save(void);
 /* chronicle.c */
 int chronicle_text(const char *acc, char *o, int n);
 int chronicle_step(const char *acc, int d);
