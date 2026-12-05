@@ -983,6 +983,26 @@ const char *career_car3d(const char *acc) {
     if (acc_is(acc, "UsedCar.Car")) return P.nused ? fg_car_name(P.used[s_usel].cat) : "";
     return NULL;
 }
+/* catalogue index and body colour (GE order) of the car a 3D-car control shows; -2 = not a career control */
+int career_car3d_cat(const char *acc, uint32_t *paint) {
+    if (!evo()) return -2;
+    if (acc_is(acc, "OwnedCars.Car")) {
+        if (!P.nowned) return -1;
+        *paint = fg_car_colour_rgb(P.car[P.sel].cat, P.car[P.sel].paint);
+        return P.car[P.sel].cat;
+    }
+    if (acc_is(acc, "DealerCar.Car")) {
+        if (!s_ndealer) return -1;
+        *paint = fg_car_colour_rgb(s_dealer[s_dsel], s_dcol);
+        return s_dealer[s_dsel];
+    }
+    if (acc_is(acc, "UsedCar.Car")) {
+        if (!P.nused) return -1;
+        *paint = fg_car_colour_rgb(P.used[s_usel].cat, P.used[s_usel].paint);
+        return P.used[s_usel].cat;
+    }
+    return -2;
+}
 /* colour of a colour box (GE order); 0 = not a career control */
 int career_colour(const char *acc, uint32_t *rgb) {
     if (!evo()) return 0;

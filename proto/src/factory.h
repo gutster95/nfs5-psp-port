@@ -12,6 +12,7 @@ int factory_callback(const char *cb);                    /* CB_UNKNOWN if not ou
 void factory_enter(const char *screen);
 int factory_can_race(const char *screen);
 const char *factory_car3d(const char *acc);
+int factory_car3d_cat(const char *acc, uint32_t *paint);   /* -2 = not this control */
 int factory_draw_ctl(const FeCtl *c);                    /* 1 = drawn */
 
 /* the current mission as a race: track (nfs5.trk index), laps, scenario number (0 = plain race), the player's

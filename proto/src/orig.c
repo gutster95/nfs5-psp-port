@@ -638,6 +638,23 @@ static void free_rev(OCar *c, float target, int misfire, int8_t gear) {
         c->rpm_db4 = v > 0 ? v : 0;
     }
 }
+/* countdown: the engine revs in neutral while the car is held. The neutral branch of the drive step
+   (0x49xxxx above: target = (redline + 250) x throttle, limiter at the redline) with free_rev; called at the
+   dynamics rate (32 Hz). An idle floor of 800 rpm stands in for the running engine. */
+void ocar_countdown_rev(OCar *c, float throttle) {
+    float red = OS_F(c->s, 0x94), base = red + 250.0f;
+    float target = base * throttle;
+    if (target > base) target = base;
+    if (c->rpm_db4 >= red && red + 250.0f > c->rpm_db4) {
+        c->rpm_db4 = red + 50.0f;
+        c->limiter_548 = ((int32_t)(rnd_word() * 20) >> 16) + 10;
+    }
+    if (c->limiter_548 > 0) { target = 0; c->limiter_548--; }
+    c->shift_timer_d84 = 0;
+    free_rev(c, target, 0, 1);
+    if (c->rpm_db4 < 800.0f) c->rpm_db4 = 800.0f;
+}
+
 /* damage helpers 0x4938a0..0x493bc0: a part's damage is its stored damage plus the mean of the zones its flags
    (+0x48, 10 bytes) select, weighted by 1.5 - 0.005 x part+0x60 */
 static int16_t part_cat(const uint8_t *p) { int16_t v; memcpy(&v, p + 0x26, 2); return v; }

@@ -11,6 +11,7 @@ int sceIoRemove(const char *file);
 #include "fe.h"
 #include "game.h"
 #include "fe_game.h"
+#include "car3d.h"
 #include "factory.h"
 #include "replay.h"
 
@@ -547,11 +548,17 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     (void)focused;
     char buf[96];
     switch (c->type) {
-    case CT_CAR3D: {
-        const char *nm = factory_car3d(c->acc);
-        if (!nm) nm = compare_car3d(c->acc);
-        if (!nm) nm = career_car3d(c->acc);
-        fe_text(4, c->x + c->w / 2, c->y + c->h / 2, nm ? nm : fg_car_name(g_race.car), 0xFFFFFFFF, 1);
+    case CT_CAR3D: {   /* the selected car turning in its paint (car3d.c) */
+        uint32_t paint = 0;
+        int cat = factory_car3d_cat(c->acc, &paint);
+        if (cat == -2) { cat = compare_car3d_cat(c->acc); if (cat >= 0) paint = fg_car_colour_rgb(cat, 0); }
+        if (cat == -2) cat = career_car3d_cat(c->acc, &paint);
+        if (cat == -2) { cat = g_race.car; paint = fg_car_colour_rgb(g_race.car, g_race.colour); }
+        if (cat >= 0) {
+            static int frame;
+            car3d_draw(s_base, fg_car_model(cat), fg_car_style(cat), paint, c->x, c->y, c->w, c->h,
+                       (frame++ % 720) * (3.14159265f / 360.0f));
+        }
         break;
     }
     case CT_COLORBOX:

@@ -100,6 +100,17 @@ const char *factory_car3d(const char *acc) {
     return r ? fg_car_name(career_car_by_id(rd16(r + 0x70))) : NULL;
 }
 
+int factory_car3d_cat(const char *acc, uint32_t *paint) {
+    if (strcmp(acc, "FactoryDriver.Car")) return -2;
+    const uint8_t *r = fac(current());
+    if (!r) return -1;
+    int cat = career_car_by_id(rd16(r + 0x70));
+    const uint8_t *col = r + 0xa0;
+    *paint = col[1] | col[2] << 8 | col[3] << 16;
+    if (!(col[0] | col[1] | col[2] | col[3])) *paint = fg_car_colour_rgb(cat, 0);
+    return cat;
+}
+
 int factory_can_race(const char *screen) {
     return factory_mode() && career_has_profile() && !all_done() && !strcmp(screen, "factorydriver");
 }

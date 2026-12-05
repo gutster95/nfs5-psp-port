@@ -78,6 +78,7 @@ void career_draw_ctl(const FeCtl *c, int focused);
 void career_draw_screen(const char *screen);
 int career_goto(const char *dest);
 const char *career_car3d(const char *acc);
+int career_car3d_cat(const char *acc, uint32_t *paint);   /* -2 = not this control */
 int career_colour(const char *acc, uint32_t *rgb);          /* a goto button without callback; -1 = stay */
 const char *career_player_name(void);
 int career_driver_sid(int idx);
@@ -110,6 +111,7 @@ int compare_text(const char *acc, char *o, int n);   /* car compare (showcase.c)
 float compare_value(const char *acc);
 int compare_step(const char *acc, int d);
 const char *compare_car3d(const char *acc);
+int compare_car3d_cat(const char *acc);
 /* tune.c: car setup values (FDownForce, RDownForce, BrakeBias, RideHeight, Suspension, SteeringToe, ShockRate,
    FTirePressure, RTirePressure) */
 #define TUNE_N 17   /* + Gear0..Gear7 */

@@ -39,6 +39,7 @@
 #include "race.h"
 #include "mission.h"
 #include "replay.h"
+#include "car3d.h"
 #include "factory.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
@@ -379,6 +380,7 @@ static void start_damage(const Setup *su) {
 }
 
 static int load_race(const Setup *su, char *err, int errn) {
+    car3d_free();   /* the front end's preview car */
     char p[320];
     audio_banks_free();
     road_free(&g_road);
@@ -976,6 +978,16 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         uint64_t t_sim0 = now_us();
         int hold = session && race_frozen(&g_rs);   /* countdown, pause */
         if (session && g_rs.state == RS_DONE) g_autopilot = 1;   /* finished: the AI brings the car to a stop */
+        if (!frozen && hold && g_rs.state == RS_COUNTDOWN) {   /* the player revs the engine on the grid */
+            player_input(&pad, &g_veh[0]);
+            g_veh[0].steer_in = 0;
+            phys_acc += dt;
+            while (phys_acc >= 1.0f / 32) {
+                ocar_countdown_rev(&g_veh[0].oc, g_veh[0].throttle);
+                phys_acc -= 1.0f / 32;
+            }
+            g_veh[0].rpm = g_veh[0].oc.rpm_db4;
+        }
         if (!frozen && !hold) {
             g_veh[0].manual = su->manual && !g_autopilot;
             g_veh[0].abs = su->abs;

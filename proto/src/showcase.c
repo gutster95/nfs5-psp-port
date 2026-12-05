@@ -116,6 +116,11 @@ int compare_step(const char *acc, int d) {
     return 1;
 }
 
+int compare_car3d_cat(const char *acc) {
+    if (!strncmp(acc, "GenericCar2.Car", 15) || !strncmp(acc, "CarCompare.Data", 15)) return cmp_car(acc);
+    return -2;
+}
+
 const char *compare_car3d(const char *acc) {
     if (!strncmp(acc, "GenericCar2.Car", 15) || !strncmp(acc, "CarCompare.Data", 15)) return fg_car_name(cmp_car(acc));
     return NULL;

@@ -139,6 +139,7 @@ uint32_t orig_rand(void);     /* one draw of the original LCG */
 extern void (*g_oinput_hook)(OCar **cars, int n);   /* called after the track locate of an input step */
 /* race start: the scheduler at the green light (0x1c0), every car's start counter running */
 void orig_race_start(OCar **cars, int n);
+void ocar_countdown_rev(OCar *c, float throttle);   /* engine in neutral while the grid is held */
 /* one 64 Hz scheduler step for all cars (cars[0..n)) */
 void orig_step(OCar **cars, int n, const OWorld *w);
 
