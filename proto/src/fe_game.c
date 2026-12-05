@@ -171,6 +171,7 @@ int fg_text(const char *acc, char *o, int n) {
     const char *prm = acc_param(acc);
     if (factory_text(acc, o, n)) return 1;
     if (showcase_text(acc, o, n)) return 1;
+    if (compare_text(acc, o, n)) return 1;
     if (chronicle_text(acc, o, n)) return 1;
     if (options_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
@@ -241,6 +242,7 @@ int fg_step(const char *acc, int d) {
     { int k = disp_find(acc); if (k >= 0) { g_disp[k] = (g_disp[k] + d + s_dispopt[k].n) % s_dispopt[k].n; options_save(); return 1; } }
     if (options_step(acc, d)) return 1;
     if (chronicle_step(acc, d)) return 1;
+    if (compare_step(acc, d)) return 1;
     if (career_step(acc, d)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
         int i = find_idx(s_qtrk, s_nqtrk, g_race.track);
@@ -297,7 +299,11 @@ int fg_list_sel(const char *acc, int set) {
     return career_list_sel(acc, set);
 }
 
-float fg_value(const char *acc) { float v = options_value(acc); return v >= 0 ? v : career_value(acc); }
+float fg_value(const char *acc) {
+    float v = options_value(acc);
+    if (v < 0) v = compare_value(acc);
+    return v >= 0 ? v : career_value(acc);
+}
 
 int fg_enabled(const FeCtl *c) {
     /* multiplayer is not part of the port */
@@ -364,6 +370,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     switch (c->type) {
     case CT_CAR3D: {
         const char *nm = factory_car3d(c->acc);
+        if (!nm) nm = compare_car3d(c->acc);
         if (!nm) nm = career_car3d(c->acc);
         fe_text(4, c->x + c->w / 2, c->y + c->h / 2, nm ? nm : fg_car_name(g_race.car), 0xFFFFFFFF, 1);
         break;

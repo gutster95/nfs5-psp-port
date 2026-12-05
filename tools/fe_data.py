@@ -305,6 +305,20 @@ def color_u32(v, default):
     return r | g << 8 | b << 16 | a << 24   # GE ABGR
 
 
+def fill_bar(rec, recs):
+    f = list(CTL.unpack(rec))
+    if f[0] != 13 or f[-3].rstrip(b'\0'):
+        return rec
+    best, bd = None, 1 << 30
+    for o in recs:
+        g = CTL.unpack(o)
+        if g[0] == 7 and abs(g[5] - f[5]) <= 4 and g[-3].rstrip(b'\0') and abs(g[4] - f[4]) < bd:
+            best, bd = g[-3], abs(g[4] - f[4])
+    if best is not None:
+        f[-3] = best
+    return CTL.pack(*f)
+
+
 def compile_layout(root, name, art, out_dir, secs=None, page=False):
     ldir = find(root, 'FEData', 'Layouts')
     if secs is None:
@@ -376,6 +390,8 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
         recs.append(CTL.pack(t, font, align, flags, round(x * SX), round(y * SY), round(w * SX), round(hh * SY),
                              sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], c.get('callback', '').encode('latin-1')[:31],
                              c.get('destination', '').replace('.lay', '').encode('latin-1')[:23]))
+    # indicator bars without an accessor (car compare) show the value of the watch on their row
+    recs = [fill_bar(r, recs) for r in recs]
     music = h.get('musicfile', '')
     flags = (1 if a[..., 3].any() else 0) | (2 if h.get('canplaygame', '0') not in ('', '0') else 0) | (4 if page else 0)
     hdr = struct.pack('<4sHH16s16s24s', b'NF5Y', len(recs), flags,
