@@ -573,6 +573,11 @@ int fe_update(unsigned buttons, unsigned pressed) {
         int n = fg_list(c->acc, -1, NULL, 0), sel = fg_list_sel(c->acc, -1);
         if (sel + ud >= 0 && sel + ud < n) { fg_list_sel(c->acc, sel + ud); ud = 0; }
     }
+    /* X in a list without an action: on to the buttons below (keeps the selection) */
+    if (c && c->type == CT_LIST && !c->cb[0] && !c->dest[0] && (pressed & PSP_CTRL_CROSS)) {
+        if (!move_focus(0, 1)) cycle_focus(1);
+        return FE_NONE;
+    }
     if (c && c->type == CT_INPUT) {   /* name entry: up/down change the letter, left/right move the cursor */
         if (ud) { fg_step(c->acc, -ud); ud = 0; }
         if (lr) { fg_step(c->acc, 2 * lr); lr = 0; }

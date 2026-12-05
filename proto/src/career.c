@@ -303,6 +303,7 @@ static void dealer_build(void) {
 static uint32_t s_rnd = 1;
 static int rnd(int n) { s_rnd = s_rnd * 1103515245u + 12345u; return n > 0 ? (int)((s_rnd >> 16) % (uint32_t)n) : 0; }
 static int s_usel;
+static int s_td;   /* test drive requested (career_testdrive_setup) */
 static void used_build(void) {
     if (P.used_year == P.year) return;
     P.used_year = P.year;
@@ -938,7 +939,20 @@ int career_callback(const char *cb) {
         }
         return -1;
     }
-    if (!strcmp(cb, "TESTDRIVE")) { fe_message("Test drives are not in the PSP port yet."); return -1; }
+    /* test drives: the location screen of the room, then a drive alone on the chosen track */
+    if (!strcmp(cb, "TESTDRIVE")) {
+        const char *s = fe_screen();
+        if (!strcmp(s, "dealership")) { if (s_ndealer) fe_goto("testdriveoval"); return -1; }
+        if (!strcmp(s, "usedcars")) { if (P.nused) fe_goto("testdrivesquare"); return -1; }
+        if (!P.nowned) { fe_message("You need a car: visit the dealer or the used car market in the garage."); return -1; }
+        fe_goto("testdrivecarsetup");
+        return -1;
+    }
+    if (!strcmp(cb, "TESTDRIVENEW") || !strcmp(cb, "TESTDRIVEUSED") || !strcmp(cb, "TESTDRIVECARSETUP")) {
+        s_td = cb[9] == 'N' ? 1 : cb[9] == 'U' ? 2 : 3;
+        fe_back(1);
+        return FE_RACE;
+    }
     if (!strcmp(cb, "PLAYGAME")) return P.cur >= 0 && !strcmp(fe_screen(), "prerace") ? FE_RACE : -1;
     return CB_UNKNOWN;
 }
@@ -1019,6 +1033,36 @@ void career_draw_screen(const char *screen) {
         snprintf(b, sizeof(b), "%d / %d", done, trn_nraces(t));
         fe_text(4, 460, y + 4, b, 0xFFC0C0C0, 2);
     }
+}
+
+/* ------------------------------------------------------------------ test drives */
+/* pending test drive: 1 dealer car, 2 used car, 3 the selected owned car; the drive changes nothing in the career */
+int career_testdrive_setup(CareerRace *cr) {
+    int td = s_td;
+    s_td = 0;
+    if (!td || !s_have_profile) return -1;
+    memset(cr, 0, sizeof(*cr));
+    cr->track = g_race.track;
+    cr->laps = 1;
+    cr->n = 1;
+    cr->driver[0] = -1;
+    const OwnedCar *c = NULL;
+    if (td == 1 && s_ndealer) {
+        cr->cat[0] = s_dealer[s_dsel];
+        cr->paint[0] = fg_car_colour_rgb(cr->cat[0], s_dcol);
+        return 0;
+    }
+    if (td == 2 && P.nused) c = &P.used[s_usel];
+    if (td == 3 && P.nowned) c = &P.car[P.sel];
+    if (!c) return -1;
+    cr->cat[0] = c->cat;
+    cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
+    memcpy(cr->zone, c->zone, sizeof(cr->zone));
+    for (int k = 0; k < c->nparts && k < 20; k++) {
+        cr->part_dmg[cr->nparts[0]] = c->part[k].damage;
+        cr->parts[0][cr->nparts[0]++] = prt(c->part[k].part);
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ races of the career */

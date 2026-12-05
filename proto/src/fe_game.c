@@ -274,8 +274,21 @@ int fg_step(const char *acc, int d) {
     return 0;
 }
 
-int fg_list(const char *acc, int i, char *o, int n) { return career_list(acc, i, o, n); }
-int fg_list_sel(const char *acc, int set) { return career_list_sel(acc, set); }
+/* list boxes: test drive locations (Track1.Track as a ListBox: the quick race tracks) */
+int fg_list(const char *acc, int i, char *o, int n) {
+    if (acc_is(acc, "Track1.Track")) {
+        if (i >= 0 && i < s_nqtrk) snprintf(o, n, "%s", fe_str(fg_trk_title(s_qtrk[i])));
+        return s_nqtrk;
+    }
+    return career_list(acc, i, o, n);
+}
+int fg_list_sel(const char *acc, int set) {
+    if (acc_is(acc, "Track1.Track")) {
+        if (set >= 0 && set < s_nqtrk) g_race.track = s_qtrk[set];
+        return find_idx(s_qtrk, s_nqtrk, g_race.track);
+    }
+    return career_list_sel(acc, set);
+}
 
 float fg_value(const char *acc) { return career_value(acc); }
 

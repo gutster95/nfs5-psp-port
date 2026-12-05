@@ -224,6 +224,7 @@ typedef struct {
     float zone[10];
     int scene;                /* Factory Driver: scenario <track>_st<scene>.scn, 0 = none */
     int mission;              /* Factory Driver: nfs5.fac record + 1, 0 = not a mission */
+    int testdrive;            /* Evolution test drive: no career effects, no record */
 } Setup;
 static const float g_vd_list[] = {300, 500, 800, 1200};
 
@@ -826,7 +827,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 unsigned ended = mission_update(&g_ms, &g_track, g_veh, g_nrc, dt);
                 for (int i = 0; i < g_nrc; i++) if (ended & (1u << i)) race_finish_car(&g_rs, g_veh, i);
             }
-            if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0) {
+            if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0 && !su->testdrive) {
                 g_rs.recorded = 1;
                 record_submit(su->fe_track, su->direction, (int)(g_rs.finish[0] * 64.0f));
             }
@@ -1143,6 +1144,7 @@ static void fe_race_setup(Setup *su) {
     (void)night;   /* night lighting is not implemented */
     su->scene = 0;
     su->mission = 0;
+    su->testdrive = 0;
     if (g_race.mode == MODE_FACTORY && (su->mission = factory_race_setup(&cr, &scene, &night) + 1) > 0) {
         trk = cr.track; dir = 0; laps = cr.laps; traffic = 0;
         for (int i = 0; i < cr.n; i++) {
@@ -1153,6 +1155,16 @@ static void fe_race_setup(Setup *su) {
         su->opponents = cr.n - 1;
         su->scene = scene;
         su->title_sid = 18129;
+    } else if (g_race.mode == MODE_EVOLUTION && career_testdrive_setup(&cr) == 0) {   /* a test drive: alone */
+        trk = cr.track; dir = 0; laps = 1; traffic = 0;
+        su->cat[0] = cr.cat[0]; su->paint[0] = cr.paint[0];
+        su->nparts[0] = cr.nparts[0];
+        memcpy(su->parts[0], cr.parts[0], sizeof(cr.parts[0]));
+        su->opponents = 0;
+        su->carry = 1;
+        memcpy(su->zone, cr.zone, sizeof(su->zone));
+        memcpy(su->part_dmg, cr.part_dmg, sizeof(su->part_dmg));
+        su->testdrive = 1;
     } else if (g_race.mode == MODE_EVOLUTION && career_race_setup(&cr) == 0) {   /* a tournament race */
         trk = cr.track; dir = cr.direction; laps = cr.laps; traffic = 0;
         for (int i = 0; i < cr.n; i++) {
@@ -1431,7 +1443,7 @@ int main(int argc, char **argv) {
                 if (keys) { g_fe_auto_frames = at.seconds * 60; g_fe_force = at.feforce; free_run.music = 1; }
                 run_race(&su, &free_run, NULL);
                 if (g_race.mode == MODE_KNOCKOUT && g_ko.active) ko_after_race(&su);
-                if (g_race.mode == MODE_EVOLUTION) career_after_race(&su);
+                if (g_race.mode == MODE_EVOLUTION && !su.testdrive) career_after_race(&su);
                 if (g_race.mode == MODE_FACTORY && su.mission > 0)
                     factory_race_done(g_rs.finish[0] > 0, race_position_of(&g_rs, g_veh, 0), g_rs.finish[0], g_ms.cones,
                                       g_veh[0].oc.damage);

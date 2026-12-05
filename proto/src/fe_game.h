@@ -89,7 +89,8 @@ typedef struct {
     int nparts[8];
     float part_dmg[20];            /* the player's part damage (0..100) */
 } CareerRace;
-int career_race_setup(CareerRace *cr);      /* -1 = no career race pending */
+int career_race_setup(CareerRace *cr);
+int career_testdrive_setup(CareerRace *cr);   /* -1 = no test drive pending */      /* -1 = no career race pending */
 void career_race_done(const int *place, int n, const float zone[10], const float part_dmg[20], float km);
 int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
