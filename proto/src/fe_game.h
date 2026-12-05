@@ -98,7 +98,8 @@ void career_race_done(const int *place, int n, const float zone[10], const float
 int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */
-void record_submit(int trk, int direction, int t64);
+void record_submit(int trk, int direction, int t64, const char *name, const char *car);
+int record_entry(int trk, int direction, int k, char *name, char *car);   /* k 0..7, returns the time */
 /* showcase.c */
 void showcase_set(int cat);
 int showcase_text(const char *acc, char *o, int n);

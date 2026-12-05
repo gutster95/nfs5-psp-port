@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+int sceIoMkdir(const char *dir, int mode);   /* pspiofilemgr.h clashes with the s16/s32 helpers */
+int sceIoRemove(const char *file);
 #include "fe.h"
 #include "game.h"
 #include "fe_game.h"
@@ -99,6 +101,86 @@ static int find_idx(const int *list, int n, int v) {
 
 static int wrap(int v, int d, int n) { return n > 0 ? ((v + d) % n + n) % n : 0; }
 
+/* ------------------------------------------------------------------ track records */
+/* As the original (0x4fae20 / 0x4fafc0 / 0x4fb1a0): the records live in a copy of nfs5.trk in the save folder,
+   8 entries per track at +0x1b0 (0x4c bytes: name[0x14], car[0x34], time u32 1/64 s), sorted. RESETRECORDS copies
+   the original file back. */
+#define REC_OFS 0x1b0
+#define REC_SIZE 0x4c
+
+static void records_path(char *p, int n) { snprintf(p, n, "%ssave/nfs5.trk", s_base); }
+
+static void records_load(void) {
+    char p[320];
+    records_path(p, sizeof(p));
+    FILE *f = fopen(p, "rb");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    int n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n == s_ntrks * TRK_REC) {
+        uint8_t *b = malloc(n);
+        if (b && fread(b, 1, n, f) == (size_t)n)
+            for (int i = 0; i < s_ntrks; i++)
+                memcpy(s_trks + i * TRK_REC + REC_OFS, b + i * TRK_REC + REC_OFS, 8 * REC_SIZE);
+        free(b);
+    }
+    fclose(f);
+}
+
+static void records_save(void) {
+    char p[320];
+    snprintf(p, sizeof(p), "%ssave", s_base);
+    sceIoMkdir(p, 0777);
+    records_path(p, sizeof(p));
+    FILE *f = fopen(p, "wb");
+    if (!f) return;
+    fwrite(s_trks, TRK_REC, s_ntrks, f);
+    fclose(f);
+}
+
+static void records_reset(void) {
+    int n;
+    uint8_t *orig = load("nfs5.trk", &n);
+    if (!orig) return;
+    if (n == s_ntrks * TRK_REC) memcpy(s_trks, orig, n);
+    free(orig);
+    char p[320];
+    records_path(p, sizeof(p));
+    sceIoRemove(p);
+}
+
+/* entry k of track trk: time (1/64 s, 0 = none), name and car */
+int record_entry(int trk, int direction, int k, char *name, char *car) {
+    (void)direction;   /* one table per track, as the original */
+    const uint8_t *r = fg_trk(trk);
+    if (!r || k < 0 || k > 7) { name[0] = car[0] = 0; return 0; }
+    const uint8_t *e = r + REC_OFS + k * REC_SIZE;
+    snprintf(name, 21, "%.20s", (const char *)e);
+    snprintf(car, 53, "%.52s", (const char *)e + 0x14);
+    return s32(e + 0x48);
+}
+
+int record_time(int trk, int direction) { char a[24], b[56]; return record_entry(trk, direction, 0, a, b); }
+
+/* 0x4fafc0: the first entry slower than t moves down; equal or faster entries stay ahead */
+void record_submit(int trk, int direction, int t64, const char *name, const char *car) {
+    (void)direction;
+    uint8_t *r = (uint8_t *)fg_trk(trk);
+    if (!r || t64 <= 0) return;
+    int k = 0;
+    while (s32(r + REC_OFS + k * REC_SIZE + 0x48) <= t64)
+        if (++k > 7) return;
+    uint8_t *base = r + REC_OFS;
+    memmove(base + (k + 1) * REC_SIZE, base + k * REC_SIZE, (7 - k) * REC_SIZE);
+    uint8_t *e = base + k * REC_SIZE;
+    memset(e, 0, REC_SIZE);
+    snprintf((char *)e, 0x14, "%s", name);
+    snprintf((char *)e + 0x14, 0x34, "%s", car);
+    memcpy(e + 0x48, &t64, 4);
+    records_save();
+}
+
 /* ------------------------------------------------------------------ init */
 int fg_init(const char *base) {
     strncpy(s_base, base, sizeof(s_base) - 1);
@@ -108,6 +190,7 @@ int fg_init(const char *base) {
     s_trks = load("nfs5.trk", &n);
     s_ntrks = s_trks ? n / TRK_REC : 0;
     if (!s_ncars || !s_ntrks) return -1;
+    records_load();
     career_init(base);
     factory_init();
     options_init(base);
@@ -288,7 +371,22 @@ int fg_step(const char *acc, int d) {
 }
 
 /* list boxes: test drive locations (Track1.Track as a ListBox: the quick race tracks) */
+float fg_list_col(const char *acc, int k) {
+    /* Track.Records: the trackrecords.lay column labels PLAYER / CAR / TIME (x 236 / 343 / 434 of the list 177..465) */
+    if (acc_is(acc, "Track.Records")) { static const float c[3] = {0.205f, 0.576f, 0.892f}; return c[k % 3]; }
+    return (k + 0.5f) / 3.0f;
+}
+
 int fg_list(const char *acc, int i, char *o, int n) {
+    if (acc_is(acc, "Track.Records")) {   /* the selected track's 8 records in its direction */
+        if (i < 0 || i >= 8) return 8;
+        char nm[24], car[56];
+        int t = record_entry(g_race.track, g_race.direction, i, nm, car);
+        char tb[16];
+        if (t > 0) fmt_time(tb, sizeof(tb), t); else snprintf(tb, sizeof(tb), "--:--.--");
+        snprintf(o, n, "%s	%s	%s", nm, car, tb);
+        return 8;
+    }
     if (acc_is(acc, "Track1.Track")) {
         if (i >= 0 && i < s_nqtrk) snprintf(o, n, "%s", fe_str(fg_trk_title(s_qtrk[i])));
         return s_nqtrk;
@@ -347,9 +445,12 @@ int fg_callback(const char *cb, const char *dest) {
     if (r != CB_UNKNOWN) return r;
     r = tune_callback(cb);
     if (r != CB_UNKNOWN) return r;
+    if (!strcmp(cb, "RESETRECORDS")) { records_reset(); return -1; }
     r = chronicle_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strncmp(cb, "SHOWCASE.", 9)) { showcase_set(career_showcase_cat(cb + 9)); return 0; }
+    /* CARCOMPARE.MERGEDCAR (quick race screens): the selected quick race / owned car */
+    if (!strncmp(cb, "CARCOMPARE.", 11)) { showcase_set(g_race.car); return 0; }
     if (!strcmp(cb, "OPTIONS")) { if (strncmp(fe_screen(), "opt_", 4)) fe_goto("opt_audioreal"); return -1; }
     r = career_callback(cb);
     if (r != CB_UNKNOWN) return r;

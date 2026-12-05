@@ -449,7 +449,16 @@ static void draw_ctl(const FeCtl *c, int focused) {
             fg_list(c->acc, top + i, buf, sizeof(buf));
             int y = c->y + i * lh;
             if (top + i == sel) fe_rect(c->x, y, c->w, lh, focused ? 0xC000BBFF : 0x80BC0000 | 0);
-            fe_text(c->font, c->x + 2, y, buf, top + i == sel && focused ? 0xFF000000 : c->c0, 0);
+            uint32_t tc = top + i == sel && focused ? 0xFF000000 : c->c0;
+            if (!strchr(buf, '	')) { fe_text(c->font, c->x + 2, y, buf, tc, 0); continue; }
+            /* columns: tab-separated, centred on the list's column positions */
+            char *p = buf;
+            for (int k = 0; p; k++) {
+                char *t = strchr(p, '	');
+                if (t) *t = 0;
+                fe_text(c->font, c->x + (int)(c->w * fg_list_col(c->acc, k)), y, p, tc, 1);
+                p = t ? t + 1 : NULL;
+            }
         }
         break;
     }

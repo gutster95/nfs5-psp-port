@@ -609,6 +609,17 @@ static void camera(const Vehicle *v, float dt, float *eye, float *at) {
 
 /* One race session. Returns 0 = back to menu, 1 = quit. Autotest: script runs and returns 1. */
 static FILE *g_felog;          /* front-end autotest log (results.txt) */
+/* track records (0x4fb100 / 0x4fafc0): not in Evolution or Factory Driver; circuits enter the best lap,
+   point-to-point tracks the race time */
+static void submit_record(const Setup *su) {
+    if (g_rs.recorded || su->cat[0] < 0 || su->testdrive || g_race.mode == MODE_EVOLUTION || g_race.mode == MODE_FACTORY)
+        return;
+    g_rs.recorded = 1;
+    float t = fg_trk_circuit(su->fe_track) ? g_rs.best[0] : g_rs.finish[0];
+    const uint8_t *cr = fg_car(su->cat[0]);
+    record_submit(su->fe_track, su->direction, (int)(t * 64.0f), career_player_name(), cr ? (const char *)cr + 0x34 : "");   /* short model name */
+}
+
 static int g_fe_force;         /* autotest feforce */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 /* knockout series: drivers stay with their participant; the last of the race is out */
@@ -726,6 +737,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                 g_rs.fin_order[g_rs.nfin++] = i;
                             }
                     if (g_felog) { fprintf(g_felog, "forced finish, player place %d%c", pos[0], 10); fflush(g_felog); }
+                    submit_record(su);
                 }
                 break;
             }
@@ -856,10 +868,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 unsigned ended = mission_update(&g_ms, &g_track, g_veh, g_nrc, dt);
                 for (int i = 0; i < g_nrc; i++) if (ended & (1u << i)) race_finish_car(&g_rs, g_veh, i);
             }
-            if (g_rs.state == RS_DONE && !g_rs.recorded && su->cat[0] >= 0 && !su->testdrive) {
-                g_rs.recorded = 1;
-                record_submit(su->fe_track, su->direction, (int)(g_rs.finish[0] * 64.0f));
-            }
+            /* track records (0x4fb100 / 0x4fafc0): not in Evolution or Factory Driver; circuits enter the best lap,
+               point-to-point tracks the race time */
+            if (g_rs.state == RS_DONE) submit_record(su);
         }
 
         /* ---- camera ---- */

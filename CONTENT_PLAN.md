@@ -35,7 +35,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [~] Car settings: damage on/off, traction control, ABS, transmission (ABS/traction/roof only on cars that have them, record +0x2e2/+0x2e3/+0x1bf; physics res+0x24/+0x20). Open: roof (cabrio geometry variant)
 - [x] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce (carsetup.lay + gearratio.lay panel; FE record +0x6d0 17 floats, save/load copy +0x714; config keys 0x227..0x238 -> res+0xf0..0x140; profile NF5S v4 per owned car)
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
-- [~] Track records (per track and direction, stored in the profile), record display
+- [x] Track records as the original: 8 per track in a copy of nfs5.trk in save/ (+0x1b0, 0x4c-byte entries), best lap on circuits / race time point-to-point, not in Evolution/Factory, trackrecords screen + reset (0x4fae20/0x4fafc0/0x4fb1a0)
 - [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent
       list, splits, damage, place digits and the Display.* options (rear view mirror open)
 - [ ] Replays (save/load/play)

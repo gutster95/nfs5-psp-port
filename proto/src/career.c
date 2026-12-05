@@ -439,18 +439,6 @@ void career_init(const char *base) {
     P.cur = -1;
 }
 
-int record_time(int trk, int direction) {
-    if (trk < 0 || trk >= 16) return 0;
-    int r = s_have_profile ? P.records[trk][direction & 3] : 0;
-    if (r > 0) return r;
-    return direction == 0 ? fg_trk_record(trk) : 0;
-}
-void record_submit(int trk, int direction, int t64) {
-    if (trk < 0 || trk >= 16 || t64 <= 0 || !s_have_profile) return;
-    int old = record_time(trk, direction);
-    if (old <= 0 || t64 < old) { P.records[trk][direction & 3] = t64; profile_save(); }
-}
-
 int fg_car_owned(int car) {
     if (!s_have_profile) return 0;
     for (int i = 0; i < P.nowned; i++) if (P.car[i].cat == car) return 1;

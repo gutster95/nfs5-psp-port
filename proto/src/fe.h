@@ -56,7 +56,8 @@ int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t abgr);
 int fe_font_line(int font);
 
 /* bindings, implemented by fe_game.c */
-int fg_text(const char *acc, char *out, int n);         /* accessor value as text; 0 if unknown */
+int fg_text(const char *acc, char *out, int n);
+float fg_list_col(const char *acc, int k);              /* centre of column k of a tab-separated list row (0..1) */         /* accessor value as text; 0 if unknown */
 int fg_step(const char *acc, int d);                    /* change a value; 1 if handled */
 int fg_list(const char *acc, int i, char *out, int n);  /* list item text; returns the item count */
 int fg_list_sel(const char *acc, int set);              /* selected list item (set >= 0 sets it) */
