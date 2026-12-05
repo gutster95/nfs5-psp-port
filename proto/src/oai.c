@@ -7,6 +7,7 @@
 
 int g_oai_skill;
 int g_oai_mode;
+int g_oai_reverse;   /* [0x657430]: backward direction (set by oai_load from the .ai flags) */
 #define NO_J 0xff
 #define NEAR_R2 (90.0f * 90.0f)
 #define DEG 57.290000915527344f
@@ -40,6 +41,7 @@ int oai_load(OaTrack *t, const char *path) {
     t->blob = b;
     t->nnodes = h[2]; t->nsections = h[3]; t->njunctions = h[4]; t->nmodels = h[5];
     t->start = h[6]; t->finish = h[7]; t->lap_nodes = h[8]; t->lap_end = h[9]; t->has_start = h[10] & 1;
+    g_oai_reverse = (h[10] & 2) != 0;
     size_t o = 64;
     t->node = (OaNode *)(b + o); o += sizeof(OaNode) * t->nnodes;
     t->near_j = b + o; t->end_j = b + o + t->nnodes; o += (2 * t->nnodes + 3) & ~3;
@@ -79,6 +81,8 @@ int oai_load(OaTrack *t, const char *path) {
     for (int s = 0; s < t->nsections; s++)
         for (int k = t->section[s].ends[0].node; k <= t->section[s].ends[1].node && k < t->nnodes; k++)
             if (k >= 0 && t->section_of[k] < 0) t->section_of[k] = (int16_t)s;
+    /* backward circuits (no start scene): the grid starts `start` nodes behind node 0 (0x410580) */
+    if (g_oai_reverse && !t->has_start) t->start = oai_step(t, 0, -t->start, -1);
     return 0;
 }
 void oai_free(OaTrack *t) {
@@ -250,6 +254,12 @@ float oai_fraction(const OaTrack *t, int node) {   /* 0x481b70 interpolation */
 }
 
 /* --------------------------------------------------------------------------------------------- planner -- */
+/* the lap fraction in the race direction (0x416310: reverse = 1 - f; on circuits exactly 1 -> 0) */
+static float race_fraction(const OaTrack *t, int node) {
+    float f = oai_fraction(t, node);
+    if (g_oai_reverse) { f = 1.0f - f; if (!t->has_start && f == 1.0f) f = 0.0f; }   /* circuits (not LINEAR_TRACK) */
+    return f;
+}
 void oai_car_init(OaCar *a, const OaTrack *t, const OSpecs *s, const OaModel *m, const float pos[3], int racer) {
     float sk[8];
     memcpy(sk, a->skill154, sizeof(sk));
@@ -262,12 +272,12 @@ void oai_car_init(OaCar *a, const OaTrack *t, const OSpecs *s, const OaModel *m,
     a->racer = racer;
     a->look_140 = OS_F(s, 0x140) * (m ? m->look : 1.0f);
     a->node = t->nnodes ? oai_locate(t, pos, 0) : 0;
-    a->last_fraction = oai_fraction(t, a->node);
+    a->last_fraction = race_fraction(t, a->node);
 }
 void oai_track_locate(OaCar *a, const OaTrack *t, const OCar *c) {
     if (!t->nnodes) return;
     a->node = locator_update(t, a->node, a->section, c->pos);
-    float f = oai_fraction(t, a->node);
+    float f = race_fraction(t, a->node);
     if (f < a->last_fraction - 0.5f) a->laps++;
     else if (f > a->last_fraction + 0.5f) a->laps--;
     a->last_fraction = f;
@@ -303,11 +313,11 @@ static void target_speed(OaCar *a, const OCar *c, const OaTrack *t, float player
     if (li > 23) li = 23;
     int ahead = fistp(m->look_ahead[li]);
     /* junction choice */
-    int j = junction_ahead(t, node, ahead);
+    int j = junction_ahead(t, node, g_oai_reverse ? -ahead : ahead);
     if (j >= 0 && a->junction != j) {
         float r = rand_unit();
         const OaJunction *J = &t->junction[j];
-        int dir = 0, skill = g_oai_skill, matching = 0;
+        int dir = g_oai_reverse, skill = g_oai_skill, matching = 0;
         if (skill < 2)
             for (int k = 0; k < J->nends; k++) {
                 const OaEnd *e = &t->section[J->slot[k][0]].ends[J->slot[k][1]];
@@ -335,7 +345,7 @@ static void target_speed(OaCar *a, const OCar *c, const OaTrack *t, float player
     /* corner angle within the look-ahead */
     float left = 0, right = 0;
     for (int k = 2; k <= ahead; k++) {
-        int n = oai_step(t, node, k, a->branch);
+        int n = oai_step(t, node, g_oai_reverse ? -k : k, a->branch);
         if (n < 0) n = 0;
         if (n > t->nnodes - 1) n = t->nnodes - 1;
         const OaNode *rec = &t->node[n];
@@ -421,7 +431,7 @@ static void drive(OaCar *a, OCar *c, OaCar **ai, OCar **cars, int n, const OaTra
     const float *pos = c->pos;
     float sum[3] = {0, 0, 0};
     for (int i = 0; i < 4; i++) {
-        int nn = oai_step(t, node, i + look, a->branch);
+        int nn = oai_step(t, node, g_oai_reverse ? -(i + look) : i + look, a->branch);
         if (nn < 0) nn = 0;
         if (nn > last) nn = last;
         sum[0] += t->line[nn][0];
@@ -489,7 +499,7 @@ static void drive(OaCar *a, OCar *c, OaCar **ai, OCar **cars, int n, const OaTra
     if (a->event == 5) a->event = 0;
     if (c->start_db0 == 0) { a->event = 5; return; }   /* hit_1100 < 0x40: no other hit timer here */
     float along = dot3(c->ax[2], t->node[node].fwd);
-    if (along < -0.707f && c->speed_35c < 10.0f) { a->event = 5; return; }
+    if ((g_oai_reverse ? along > 0.707f : along < -0.707f) && c->speed_35c < 10.0f) { a->event = 5; return; }   /* wrong way */
     if (a->stuck >= 0xa0) { a->stuck = 0; a->event = 5; }
 }
 
@@ -503,11 +513,12 @@ void oai_plan(OaCar **ai, OCar **cars, int n, int me, int player, const OaTrack 
 /* ------------------------------------------------------------------------------------------ start grid -- */
 void oai_grid_slot(const OaTrack *t, int start, int racers, int g, float pos[3], float ax[3][3], int *node_out) {
     int ahead = racers > 2 ? (racers - g) * 3 + 1 : 1;
-    int node = oai_step(t, start, ahead, -1);
+    int node = oai_step(t, start, g_oai_reverse ? -ahead : ahead, -1);
     if (node < 0) node = 0;
     if (node >= t->nnodes) node = t->nnodes - 1;
     const OaNode *n = &t->node[node];
     int right = g & 1;
+    if (g_oai_reverse) right = 1 - right;   /* car direction (0xeac = -1) x track side: the other lane */
     float lateral;
     if (t->nnodes > 1 && t->node[1].lanes[0] == 0) {
         float l = (float)n->lanes[0], r = (float)n->lanes[1], wl = n->lane_width[0], wr = n->lane_width[1];
@@ -525,6 +536,7 @@ void oai_grid_slot(const OaTrack *t, int start, int racers, int g, float pos[3],
     normalize3(la);
     float fw[3] = {la[1] * up[2] - la[2] * up[1], la[2] * up[0] - la[0] * up[2], la[0] * up[1] - la[1] * up[0]};
     normalize3(fw);
+    if (g_oai_reverse) for (int k = 0; k < 3; k++) { la[k] = -la[k]; fw[k] = -fw[k]; }   /* 0x417260/0x417310 */
     for (int k = 0; k < 3; k++) { ax[0][k] = la[k]; ax[1][k] = up[k]; ax[2][k] = fw[k]; }
     if (node_out) *node_out = node;
 }

@@ -145,6 +145,8 @@ static void gauge(const Gauge *g, float value, float *cx, float *cy, float *size
 
 /* circular map at layout item 8 (bottom left, 128x128 at 640x480): the centre line around the player, heading up,
    the other cars as dots. The range is an assumption (the original's scale is not recovered). */
+int g_hud_mirror;   /* MIRROR: the map is mirrored too (0x4a4a70) */
+
 static void draw_map(const HudInfo *h) {
     if (!h->path_xyz || h->npath < 2 || h->nmap < 1) return;
     float S = SCR_H / 480.0f, d = 128.0f * S, r = d * 0.5f;
@@ -157,7 +159,8 @@ static void draw_map(const HudInfo *h) {
     float yaw = g_disp[DISP_MAP] == 2 ? 0.0f : h->yaw;   /* static: world z up */
     float sy = sinf(yaw), cyw = cosf(yaw), px = h->map_x[0], pz = h->map_z[0];
     /* world -> map: forward (sin yaw, cos yaw) is up, right (-cos yaw, sin yaw) is right */
-#define MAPX(wx, wz) (cx + (((wx) - px) * -cyw + ((wz) - pz) * sy) * k)
+    float mir = g_hud_mirror ? -1.0f : 1.0f;
+#define MAPX(wx, wz) (cx + mir * (((wx) - px) * -cyw + ((wz) - pz) * sy) * k)
 #define MAPY(wx, wz) (cy - (((wx) - px) * sy + ((wz) - pz) * cyw) * k)
     /* the centre line as 2x2 dots every slice (6 m) */
     float r2 = (r - 3) * (r - 3);
@@ -179,7 +182,7 @@ static void draw_map(const HudInfo *h) {
         if (yaw == h->yaw)
             fe_img_draw(&s_car, (int)cx - cw / 2, (int)cy - ch / 2, cw, ch, 0xFFFFFFFF);
         else {   /* static map: the car icon turns with the heading */
-            float fx = -sinf(h->yaw - yaw) , fy = -cosf(h->yaw - yaw), ex = -fy, ey = fx;
+            float fx = -sinf(h->yaw - yaw) * mir, fy = -cosf(h->yaw - yaw), ex = -fy, ey = fx;
             float hw = cw * 0.5f, hh = ch * 0.5f;
             float q[8] = {cx + fx * hh - ex * hw, cy + fy * hh - ey * hw, cx + fx * hh + ex * hw, cy + fy * hh + ey * hw,
                           cx - fx * hh + ex * hw, cy - fy * hh + ey * hw, cx - fx * hh - ex * hw, cy - fy * hh - ey * hw};

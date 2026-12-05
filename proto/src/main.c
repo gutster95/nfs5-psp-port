@@ -292,6 +292,8 @@ static int heap_free_kb(void) {
     return n * 256;
 }
 
+static int g_mirror;   /* MIRROR, see player_input */
+
 /* starting grid: the original grid (oai_grid_slot) from the start node (s0 < 0) or from the graph node at
    centre-line slice s0 (bench spots); the player stands last, as in the original */
 static void place_grid(int s0, int n) {
@@ -362,7 +364,8 @@ static int load_race(const Setup *su, char *err, int errn) {
     if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
     {
         char per[320];
-        snprintf(p, sizeof(p), "%sdata/tracks/%s.ai", g_base, g_tracks[su->track]);
+        g_mirror = g_hud_mirror = (su->direction & 2) != 0;
+        snprintf(p, sizeof(p), "%sdata/tracks/%s%s.ai", g_base, g_tracks[su->track], (su->direction & 1) ? "_b" : "");
         snprintf(per, sizeof(per), "%sdata/ai/drivers.per", g_base);
         e = physics_load_ai(p, per);
         if (e) { snprintf(err, errn, "Track %s: AI data error %d", g_tracks[su->track], e); return -1; }
@@ -479,6 +482,7 @@ typedef struct {
     char car[32];
     int seconds;
     int traffic;        /* traffic cars (default 0) */
+    int direction;      /* 0 forward, 1 backward (2/3 mirrored) */
     int music;          /* play music during the race (default 1) */
     int difficulty;
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
@@ -507,6 +511,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "me ", 3)) a->me = atoi(line + 3);
         else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
         else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
+        else if (!strncmp(line, "direction ", 10)) a->direction = atoi(line + 10);
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
@@ -533,12 +538,16 @@ static int race_position(int i, int n) {
     return pos;
 }
 
+/* MIRROR (config key 0x22, [0x65742c]): a presentation mirror as the original's (projection x negated 0x433440,
+   steering wheel 0x438440, sound panning); the simulation runs on the unmirrored track. The player's steering is
+   mirrored so that left on screen stays left. */
+
 /* player input -> vehicle 0 (or the AI when the autopilot drives) */
 static void player_input(const SceCtrlData *pad, Vehicle *v) {
     float ax = (pad->Lx - 128) / 128.0f, ay = (pad->Ly - 128) / 128.0f;
     if (fabsf(ax) < 0.15f) ax = 0;
     if (fabsf(ay) < 0.25f) ay = 0;
-    v->steer_in = -ax;
+    v->steer_in = g_mirror ? ax : -ax;
     float gas = (pad->Buttons & PSP_CTRL_CROSS) ? 1.0f : ay < 0 ? -ay : 0;
     float brk = (pad->Buttons & PSP_CTRL_SQUARE) ? 1.0f : ay > 0 ? ay : 0;
     /* reverse: the original's automatic box engages it when braking at a standstill and swaps the pedals */
@@ -747,7 +756,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 int spot = step / 2;
                 if (at->mode == 2) spot = 0;
                 g_autopilot = 0;
-                if (step_frames == 0) place_grid(20 + (int)(spots[spot] * (g_track.npath - 60)) + 4, g_nrc);
+                if (step_frames == 0) {
+                    int sl = 20 + (int)(spots[spot] * (g_track.npath - 60)) + 4;
+                    if (g_oai_reverse) sl = g_track.npath - 1 - sl;   /* backward races: the same distance from their start */
+                    place_grid(sl, g_nrc);
+                }
                 frozen = 1;
                 g_clip = (step & 1) ? 0 : 1;
             } else {
@@ -868,6 +881,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
             float vol = i == 0 ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
             float pan = i == 0 ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
+            if (g_mirror) pan = -pan;
             int mode = i ? 1 : g_cam_mode == 2 ? 2 : 0;
             audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen || v->out ? 0 : vol, pan,
                             v->slip * 2.0f);
@@ -1038,7 +1052,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         sceGuClearColor(g_track.sky_horizon | 0xFF000000u);
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
-        sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
+        {
+            float pm[16];
+            memcpy(pm, proj, sizeof(pm));
+            if (g_mirror) { pm[0] = -pm[0]; pm[4] = -pm[4]; pm[8] = -pm[8]; pm[12] = -pm[12]; }
+            sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)pm);
+        }
         sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)in_buf[b].view);
         sceGuFog(vd * 0.45f, vd, g_track.fog | 0xFF000000u);
         sceGuCallList(g_scene_list[b]);
@@ -1347,6 +1366,7 @@ int main(int argc, char **argv) {
             su.opponents = 7;
             su.view = 1;
             su.traffic = at.traffic;
+            su.direction = at.direction;
             uint64_t t0 = now_us();
             if (load_race(&su, msg, sizeof(msg))) {
                 if (res) fprintf(res, "error %s\n", msg);

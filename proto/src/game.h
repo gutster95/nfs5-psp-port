@@ -109,6 +109,7 @@ void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose betwe
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);
 extern int g_free_roam;
+extern int g_hud_mirror;   /* hud.c: mirrored map (MIRROR races) */
 void vehicle_place_at(Vehicle *v, const Track *t, const float pos[3], const float fwd[3]);   /* original world pose */
 /* one 64 Hz scheduler step of the original model for all cars, then laps and resets */
 extern int g_upshifts, g_downshifts, g_hunts;   /* gearbox statistics (bench) */

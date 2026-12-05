@@ -31,7 +31,7 @@ Status: [ ] open, [~] partial, [x] done.
 ### Racing
 - [x] Original vehicle model, collision, AI (racers)
 - [x] Race session rules: countdown, laps, finish, results screen, pause menu (restart/quit)
-- [ ] Direction forward/reverse, traffic on/off, laps setting
+- [x] Direction forward/backward/mirrored (`<t>_b.ai`, original REVERSE/MIRROR handling), traffic on/off, laps setting
 - [ ] Car settings: damage on/off, roof, traction control, ABS, transmission
 - [ ] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)

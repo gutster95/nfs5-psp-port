@@ -71,6 +71,7 @@ typedef struct {
 
 /* global AI options */
 extern int g_oai_skill;          /* SKILL [0x6573f4]: 0 beginner, 1 advanced, 2 expert */
+extern int g_oai_reverse;        /* [0x657430] backward direction */
 extern int g_oai_mode;           /* [0x6573e8]: 3 disables the catch-up */
 
 void oai_car_init(OaCar *a, const OaTrack *t, const OSpecs *s, const OaModel *m, const float pos[3], int racer);

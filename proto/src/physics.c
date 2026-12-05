@@ -289,7 +289,7 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     if (l < 1e-3f) { fx = 0; fz = 1; l = 1; }
     fx /= l; fz /= l;
     float rx = a->x + fz * lat, rz = a->z - fx * lat;   /* render space */
-    if (v->dir < 0) { fx = -fx; fz = -fz; }
+    if (v->dir < 0 || (v->dir == 0 && g_oai_reverse)) { fx = -fx; fz = -fz; }   /* oncoming traffic, backward races */
     /* original world: x negated; axes R, U, F (left-handed: R = U x F) */
     float F[3] = {-fx, 0, fz};
     float ax[3][3] = {{F[2], 0, -F[0]}, {0, 1, 0}, {F[0], F[1], F[2]}};
@@ -439,6 +439,9 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         } else if (g->loop && prev >= np - 3 && c->path_idx >= np - 2 && c->path_frac >= 1.0f) {
             c->path_idx = 0;
             c->laps++;
+        } else if (g_oai_reverse && c->dir == 0) {
+            /* backward: point-to-point races end at the start of the centre line */
+            if (!g->loop && c->path_idx <= 3 && !c->finished && !g_free_roam && c->laps == 0) c->laps++;
         } else if (!g->loop && c->path_idx >= np - 4 && !c->finished && !g_free_roam) {
             c->laps++;
             float lat = c->lat;

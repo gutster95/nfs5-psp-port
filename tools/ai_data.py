@@ -13,7 +13,7 @@ Floating point: the original computes on the x87 at 53-bit precision and stores 
 
 File format (little endian):
   'NF5A', u32 version 1, u32 nnodes, nsections, njunctions, nmodels, start node (i32), finish node (i32),
-  lap_nodes, lap_end, u32 flags (1 = start scene present), 5 reserved (64 bytes)
+  lap_nodes, lap_end, u32 flags (1 = start scene present, 2 = backward direction), 5 reserved (64 bytes)
   nodes:     pos[3] up[3] fwd[3] lat[3] f32, u32 flags, i32 lanes[2], f32 half_width[2], f32 lane_width[2]
   near_j:    u8 per node, end_j: u8 per node, padded to 4
   sections:  2 x (i32 node, i32 section, f32 weight, i32 end), i32 junction_start, i32 junction_end
@@ -400,8 +400,9 @@ AI_MODELS = ['356', '356A', '356B', '550A', '901', '914', '928', '930T', '935', 
              '993T', '996', '996T', 'BOXSTER', 'GT1', 'GT2', 'GT3', 'default']
 
 
-def write_track_ai(root, track, crp, out_path):
-    """crp: decompressed track CRP bytes."""
+def write_track_ai(root, track, crp, out_path, reverse=False):
+    """crp: decompressed track CRP bytes. reverse: the backward direction (racing line <track>1.lsp, start
+    and finish from <track>_bstart.scn, the reverse AI corner/look factors); header flag 2."""
     tdir = os.path.join(root, 'GameData', 'Track')
     sc = sim_chunks(crp)
     if not sc:
@@ -410,13 +411,13 @@ def write_track_ai(root, track, crp, out_path):
     jnc = open(jp, 'rb').read() if os.path.exists(jp) else None
     g = Graph(sc[0], sc[1], jnc)
     n = len(g.nodes)
-    lp = os.path.join(tdir, 'racer', 'work', track + '0.lsp')
+    lp = os.path.join(tdir, 'racer', 'work', track + ('1' if reverse else '0') + '.lsp')
     lsp = open(lp, 'rb').read() if os.path.exists(lp) else b''
     line = [struct.unpack_from('<2f', lsp, 4 + 8 * i) if 4 + 8 * i + 8 <= len(lsp) else (0.0, 0.0)
             for i in range(n)]
     start = finish = -1
-    flags = 0
-    sp = os.path.join(tdir, track + '_fstart.scn')
+    flags = 2 if reverse else 0
+    sp = os.path.join(tdir, track + ('_bstart' if reverse else '_fstart') + '.scn')
     if os.path.exists(sp):
         text = open(sp, encoding='latin1').read()
         s, f = scn_trigger(text, 2), scn_trigger(text, 1)
@@ -426,7 +427,7 @@ def write_track_ai(root, track, crp, out_path):
         if f:
             finish = g.locate(f, 1)
     if start < 0:
-        start = 1   # FUN_00410730: circuits start at node 1
+        start = 1   # FUN_00410730: circuits start at node 1 (reverse: the runtime steps back from node 0)
     adir = os.path.join(root, 'GameData', 'Simulation', 'AICarData')
     files = {fn.lower(): fn for fn in os.listdir(adir)}
     models = []
@@ -434,7 +435,7 @@ def write_track_ai(root, track, crp, out_path):
         fn = files.get(m.lower() + '.ais')
         if not fn:
             continue
-        raw, look, t = load_ais(open(os.path.join(adir, fn), 'rb').read(), m, track)
+        raw, look, t = load_ais(open(os.path.join(adir, fn), 'rb').read(), m, track, reverse)
         models.append((m, raw, look, t))
     b = bytearray()
     b += struct.pack('<4sIIIIIiiiiI20x', b'NF5A', 1, n, len(g.sections), len(g.junctions), len(models), start,

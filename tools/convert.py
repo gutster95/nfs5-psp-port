@@ -462,6 +462,7 @@ def build_collision(root, track, animdefs, out_path):
     edges = coll.track_edges(load_raw(os.path.join(root, 'GameData', 'Track', track + '.edg')))
     n = coll.write_track_col(out_path, polys, edges)
     ai = ai_data.write_track_ai(root, track, d, out_path[:-4] + '.ai')
+    ai_data.write_track_ai(root, track, d, out_path[:-4] + '_b.ai', reverse=True)
     return dict(support=n, edges=len(edges), skipped_special=st['special'], ai=ai)
 
 
