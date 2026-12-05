@@ -198,8 +198,14 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
     int cur = 0;   /* matrix in the GE: 0 body, 1..4 wheel */
     const Batch *b = m->batches + m->lod_first[lod];
     int n = m->lod_count[lod];
+    /* opaque pass: the page alpha is a reflectivity mask, so the alpha test is on only for cut-out batches
+       (rims); the blended pass keeps the global test */
+    int ate = 0;
+    ge_put(&c->l, GE(GE_ATE, 0));
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 1) {
+            if (!ate) ge_put(&c->l, GE(GE_ATE, 1));
+            ate = 1;
             ge_put(&c->l, GE(GE_ABE, 1));
             ge_put(&c->l, GE(GE_ZMSK, 1));
         }
@@ -209,6 +215,10 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
             if (part != cur) {
                 ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, part ? ci->wm[part - 1] : ci->m);
                 cur = part;
+            }
+            if (pass == 0 && ((b[i].flags & BATCH_CUTOUT) != 0) != ate) {
+                ate ^= 1;
+                ge_put(&c->l, GE(GE_ATE, ate));
             }
             const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
             bind(c, t, (t && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT)) ? ci->clut : NULL);

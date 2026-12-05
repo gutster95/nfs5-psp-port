@@ -76,6 +76,9 @@ def render(pages, batches, verts, sel, yaw, pitch, W=360, H=240, scale=70):
         px = np.stack([W / 2 + tri[..., 0] * scale, H / 2 - tri[..., 1] * scale], -1)
         shade = v['c'][:, 0].reshape(-1, 3).mean(1) / 255.0
         tex = (pages[page]['rgba'] if flags & 4 else pages[page]['plain']) if page >= 0 else None
+        if tex is not None and not flags & (2 | 8):   # as the engine: alpha test only for cut-out batches (rims)
+            tex = tex.copy()
+            tex[..., 3] = 255
         uv = np.stack([v['u'], v['v']], 1).reshape(-1, 3, 2)
         raster(px, tri[..., 2], uv, [tex] * len(tri), shade, W, H, img, zbuf)
     return img.astype(np.uint8)

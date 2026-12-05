@@ -30,7 +30,7 @@ typedef struct {
 } Track;
 
 typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t part, pad[3]; float px, py, pz; uint32_t pad2; } Batch;
-enum { BATCH_BLEND = 2, BATCH_PAINT = 4 };   /* PAINT: material uses a CarExt* shader -> paint CLUT */
+enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8 };   /* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT */
 
 typedef struct {
     uint8_t *blob;

@@ -29,7 +29,7 @@ car.car (version 3)
           u32 off_damage (v3), pad (to 112 bytes)
   damage (v3): per vertex i8 dx, dy, dz, pad: displacement of the fully dented car in 1/256 m (game data)
   batches (32 bytes): u32 first_vert, u32 nverts, i16 page, u16 flags, u8 part, u8 pad[3], f32 pivot x,y,z, u32 pad
-          flags: 2 = blended; part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
+          flags: 2 = blended, 4 = paint, 8 = cut-out (rims: alpha test); part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
   verts (24 bytes): f32 u,v; u32 colour (baked light); f32 x,y,z  (right-handed, front = +z, ground y = 0)
 """
 import configparser
@@ -68,8 +68,8 @@ def _pow2(n, lo, hi):
     return 1 << (n - 1).bit_length()
 
 
-def _prep(arr, maxsize, paint_mask=None, force_opaque=False):
-    """resize to power-of-two <= maxsize; returns (RGBA array, paint mask)"""
+def _prep(arr, maxsize, paint_mask=None, force_opaque=False, cutout=False):
+    """resize to power-of-two <= maxsize; returns (RGBA array, paint mask). cutout: alpha becomes 0/255"""
     img = Image.fromarray(arr, 'RGBA')
     w, h = img.size
     while w > maxsize or h > maxsize:
@@ -78,6 +78,8 @@ def _prep(arr, maxsize, paint_mask=None, force_opaque=False):
     a = np.asarray(img.resize((w, h), Image.LANCZOS)).copy()
     if force_opaque:
         a[..., 3] = 255
+    elif cutout:
+        a[..., 3] = np.where(a[..., 3] >= 64, 255, 0)
     if paint_mask is not None:
         pm = np.asarray(Image.fromarray(paint_mask.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 127
     else:
@@ -329,6 +331,9 @@ def build_car(root, car, out_path, style_idx=0):
         # an empty shell; it also saves blending work on the GE
         if shader.startswith('CarExt'):
             paint_pages.add(page)
+    # rims: their image's alpha marks the wheel disc (0 around it); kept as a cut-out on the pages CarWheel
+    # materials use (the page alpha elsewhere is a reflectivity mask, so the cut-out is enabled per batch)
+    cutout_pages = {page for page, shader in mats.values() if shader.startswith('CarWheel')}
     for name, ents in arts:
         if name.startswith('WheelShadow'):
             for p in m.mesh(d, ents, m.lods(ents)[0] if m.lods(ents) else 1):
@@ -338,6 +343,7 @@ def build_car(root, car, out_path, style_idx=0):
     mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
     blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
     paint_pages = {copy_of.get(pg, pg) for pg in paint_pages}
+    cutout_pages = {copy_of.get(pg, pg) for pg in cutout_pages} - blended_pages
     used = {mats.get(p['mat'], (-1,))[0] for pcs in lod_pieces.values() for p in pcs}
     page_ids = sorted(k for k in pages if k in used)
     page_index = {k: i for i, k in enumerate(page_ids)}
@@ -351,7 +357,8 @@ def build_car(root, car, out_path, style_idx=0):
             # material's shader (CarExt*), so rims/interior on a shared page keep their colours
             a = arr.astype(np.int32)
             pm = ((a[..., :3].max(-1) - a[..., :3].min(-1)) < 24) & (a[..., :3].min(-1) > 60)
-        prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, pm, force_opaque=k not in blended_pages)
+        prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, pm,
+                           force_opaque=k not in blended_pages and k not in cutout_pages, cutout=k in cutout_pages)
     paint_ids = [k for k in page_ids if prepped[k][1].any()]
     shared = _palette([prepped[k] for k in paint_ids], 64) if paint_ids else None
     recs = []
@@ -404,7 +411,7 @@ def build_car(root, car, out_path, style_idx=0):
                 if p['part'].startswith(key):
                     part = left if pos[:, 0].mean() > 0 else right
             pivot = pos.mean(0) if part else np.zeros(3)
-            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0)
+            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0)
             batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, part, *pivot, 0))
             nvert += n
             tris[L] += n // 3
