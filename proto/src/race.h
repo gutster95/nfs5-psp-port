@@ -7,8 +7,8 @@
 #define HUD_STR 100000
 
 enum { RS_COUNTDOWN = 0, RS_RACE, RS_DONE };          /* RS_DONE: the player has finished */
-enum { RUI_NONE = 0, RUI_PAUSE, RUI_CONFIRM, RUI_SUMMARY };
-enum { RACT_NONE = 0, RACT_RESUME, RACT_RESTART, RACT_QUIT };
+enum { RUI_NONE = 0, RUI_PAUSE, RUI_CONFIRM, RUI_SUMMARY, RUI_REPLAY };
+enum { RACT_NONE = 0, RACT_RESUME, RACT_RESTART, RACT_QUIT, RACT_REPLAY, RACT_SAVEREPLAY, RACT_REPLAYEND };
 
 typedef struct {
     int state, ui, sel;
@@ -27,7 +27,12 @@ typedef struct {
     int nout;
     int scenario;            /* Factory Driver course: no laps, cars finish at the End trigger (race_finish_car) */
     int title_sid;           /* summary title (hud.loc): 18129 single race, 18175 quick knockout, 18169 knockout */
+    /* replay viewer (replay.c): watched car, camera (0 TV, 1 chase, 2 far, 3 bumper), pause, speed index */
+    int rp_watch, rp_cam, rp_pause, rp_speed, rp_only;   /* rp_only: a loaded replay (exit = leave) */
+    float rp_t, rp_len;
+    const char *rp_msg;      /* summary: result of "save replay" */
 } Race;
+extern const float g_rp_speeds[4];
 
 void race_begin(Race *r, int ncars, int nlaps, int loop);
 /* call every frame; returns 1 while the cars must stand still (countdown) */

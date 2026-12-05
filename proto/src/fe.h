@@ -35,6 +35,7 @@ int fe_update(unsigned buttons, unsigned pressed);   /* input, returns an FE_ ac
 void fe_draw(void);                            /* GE commands, between sceGuStart and sceGuFinish */
 const char *fe_str(int id);                    /* festrings text ("" if missing) */
 void fe_message(const char *text);             /* a popup message, closed with X */
+void fe_confirm(const char *text, const char *cb);   /* yes/no popup: X runs the callback cb */
 const char *fe_music(void);
 const char *fe_focus_info(void);               /* the focused control, for the autotest log */                    /* music file pattern of the current screen ("menu*") */
 

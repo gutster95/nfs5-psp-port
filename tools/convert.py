@@ -646,9 +646,10 @@ def main():
         if not coll_only:
             print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
         print('  collision', build_collision(root, t, animdefs, os.path.join(out, 'tracks', t + '.col')), flush=True)
-        # Factory Driver scenarios (<track>_st<n>.scn, text): read at run time by mission.c
+        # Factory Driver scenarios (<track>_st<n>.scn, text): read at run time by mission.c,
         for f in os.listdir(tdir):
-            if f.lower().startswith(t.lower() + '_st') and f.lower().endswith('.scn'):
+            # and the replay TV cameras (<track>_cameras.scn): replay.c
+            if (f.lower().startswith(t.lower() + '_st') or f.lower() == t.lower() + '_cameras.scn') and f.lower().endswith('.scn'):
                 shutil.copyfile(os.path.join(tdir, f), os.path.join(out, 'tracks', f.lower()))
     used = body_styles(root)
     for c in cars if not coll_only else []:

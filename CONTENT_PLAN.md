@@ -38,7 +38,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Track records as the original: 8 per track in a copy of nfs5.trk in save/ (+0x1b0, 0x4c-byte entries), best lap on circuits / race time point-to-point, not in Evolution/Factory, trackrecords screen + reset (0x4fae20/0x4fafc0/0x4fb1a0)
 - [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent
       list, splits, damage, place digits and the Display.* options (rear view mirror open)
-- [ ] Replays (save/load/play)
+- [x] Replays: recorded every race (pose samples at 20 Hz instead of the original's input log + re-simulation), "view replay" / "save replay" in the race summary, load replay screen (list, load, delete with confirmation), viewer with the tracks' TV cameras (<track>_cameras.scn, trigger -> camera as 0x413b80/0x413960), chase/far/bumper cameras, pause, speed x0.25..x2, observe next/previous car
 - [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Open: trim/stripe packages, interior colour, roof down (CABRIODOWN)
 
 ### Modes

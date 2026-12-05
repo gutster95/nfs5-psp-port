@@ -270,6 +270,7 @@ static char s_stack[STACK][32];
 static int s_depth;
 static Screen s_cur;
 static char s_msg[512];
+static char s_confirm[24];   /* a yes/no popup: callback run on X */
 static int s_frame;
 
 static int focusable(const FeCtl *c) {
@@ -353,7 +354,8 @@ void fe_back(int n) {
 void fe_reset(const char *screen) { s_depth = 0; fe_goto(screen); }
 const char *fe_screen(void) { return s_cur.name; }
 const char *fe_music(void) { return s_cur.music; }
-void fe_message(const char *t) { strncpy(s_msg, t, sizeof(s_msg) - 1); }
+void fe_message(const char *t) { strncpy(s_msg, t, sizeof(s_msg) - 1); s_confirm[0] = 0; }
+void fe_confirm(const char *t, const char *cb) { fe_message(t); snprintf(s_confirm, sizeof(s_confirm), "%s", cb); }
 
 int fe_init(const char *base) {
     strncpy(s_base, base, sizeof(s_base) - 1);
@@ -541,7 +543,11 @@ void fe_draw(void) {
         fe_rect(60, 80, 360, 112, 0xE0000000);
         outline(60, 80, 360, 112, 0xFF00BBFF);
         fe_wrap(F8, 70, 88, 340, 80, s_msg, 0xFFFFFFFF);
-        fe_text(F7, 240, 178, "X", 0xFF00BBFF, 1);
+        if (s_confirm[0]) {   /* yes / no (hud.loc 18141 / 18142) */
+            char yn[64];
+            snprintf(yn, sizeof(yn), "X %s      O %s", fe_str(100000 + 18141), fe_str(100000 + 18142));
+            fe_text(F7, 240, 178, yn, 0xFF00BBFF, 1);
+        } else fe_text(F7, 240, 178, "X", 0xFF00BBFF, 1);
     }
     fe_end2d();
 }
@@ -588,7 +594,17 @@ static void cycle_focus(int d) {
 int fe_update(unsigned buttons, unsigned pressed) {
     (void)buttons;
     if (s_msg[0]) {
-        if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_START)) s_msg[0] = 0;
+        if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_START)) {
+            s_msg[0] = 0;
+            if (s_confirm[0] && (pressed & PSP_CTRL_CROSS)) {
+                char cb[24];
+                strcpy(cb, s_confirm);
+                s_confirm[0] = 0;
+                int r = fg_callback(cb, "");
+                if (r > 0) return r;
+            }
+            s_confirm[0] = 0;
+        }
         return FE_NONE;
     }
     if (s_cur.focus >= 0 && !focusable(&s_cur.c[s_cur.focus])) {

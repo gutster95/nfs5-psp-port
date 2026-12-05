@@ -38,6 +38,7 @@
 #include "fe_game.h"
 #include "race.h"
 #include "mission.h"
+#include "replay.h"
 #include "factory.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
@@ -363,6 +364,8 @@ static int load_race(const Setup *su, char *err, int errn) {
         e = mission_load(&g_ms, &g_track, p);
         if (e) { snprintf(err, errn, "Scenario %s: error %d", p, e); return -1; }
     }
+    snprintf(p, sizeof(p), "%sdata/tracks/%s_cameras.scn", g_base, g_tracks[su->track]);
+    tvcam_load(p);   /* replay TV cameras (none: chase camera) */
     snprintf(p, sizeof(p), "%sdata/tracks/%s.col", g_base, g_tracks[su->track]);
     e = physics_load_track(p, !strcmp(g_tracks[su->track], "autobahn"));
     if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
@@ -501,6 +504,7 @@ typedef struct {
     int difficulty;
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
+    int fereplay;       /* mode fe: after a forced finish, view the replay (screenshots) and save it */
     int feforce;        /* mode fe: a race still running when its time is up is finished in the current order */
     char keys[256];     /* mode fe: key script (U D L R X O S=start, P screenshot, W wait) */
 } AutoCfg;
@@ -531,6 +535,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
+        else if (!strncmp(line, "fereplay ", 9)) a->fereplay = atoi(line + 9);
         else if (!strncmp(line, "keys ", 5)) strncpy(a->keys, line + 5, sizeof(a->keys) - 1);
         else if (!strncmp(line, "seconds ", 8)) a->seconds = atoi(line + 8);
         else if (!strncmp(line, "tracks ", 7)) {
@@ -620,7 +625,69 @@ static void submit_record(const Setup *su) {
     record_submit(su->fe_track, su->direction, (int)(t * 64.0f), career_player_name(), cr ? (const char *)cr + 0x34 : "");   /* short model name */
 }
 
+/* replays (replay.c): the header saved in front of the samples, enough to load the race again for viewing */
+typedef struct {
+    Setup su;                         /* parts pointers cleared */
+    int mode, ncars;                  /* g_race.mode, racers + traffic */
+    char track[32];
+    char name[MAX_CARS][24], car[MAX_CARS][40];
+    float len;
+} RpHeader;
+
+static RpHeader g_rph;   /* the loaded replay's header (load replay screen) */
+static int g_rp_only;     /* run_race shows the loaded replay only */
+
+static void replay_enter(void) {
+    g_rs.ui = RUI_REPLAY;
+    g_rs.rp_t = 0;
+    g_rs.rp_len = replay_length();
+    g_rs.rp_watch = 0;
+    g_rs.rp_cam = 0;
+    g_rs.rp_pause = 0;
+    g_rs.rp_speed = 2;
+    g_rs.rp_msg = NULL;
+    tvcam_reset();
+    g_cam_valid = 0;
+}
+
+static const char *replay_store(const Setup *su) {
+    static char msg[64];
+    static RpHeader h;
+    char dir[320], p[352];
+    memset(&h, 0, sizeof(h));
+    h.su = *su;
+    memset(h.su.parts, 0, sizeof(h.su.parts));
+    h.mode = g_race.mode;
+    h.ncars = replay_ncars();
+    snprintf(h.track, sizeof(h.track), "%s", g_tracks[su->track]);
+    for (int i = 0; i < g_rs.ncars && i < MAX_CARS; i++) {
+        snprintf(h.name[i], sizeof(h.name[i]), "%s", g_rs.name[i] ? g_rs.name[i] : "");
+        snprintf(h.car[i], sizeof(h.car[i]), "%s", g_rs.car[i] ? g_rs.car[i] : "");
+    }
+    h.len = replay_length();
+    snprintf(dir, sizeof(dir), "%ssave", g_base);
+    sceIoMkdir(dir, 0777);
+    snprintf(dir, sizeof(dir), "%ssave/replay", g_base);
+    sceIoMkdir(dir, 0777);
+    for (int k = 1; k < 100; k++) {
+        snprintf(p, sizeof(p), "%s/replay%02d.rpl", dir, k);
+        FILE *f = fopen(p, "rb");
+        if (f) { fclose(f); continue; }
+        ReplayInfo info;
+        memset(&info, 0, sizeof(info));
+        snprintf(info.track, sizeof(info.track), "%s", su->fe_track >= 0 ? fe_str(fg_trk_title(su->fe_track)) : h.track);
+        snprintf(info.desc, sizeof(info.desc), "%s", h.car[0]);
+        info.len = h.len;
+        int e = replay_save(p, &info, &h, sizeof(h));
+        if (e) snprintf(msg, sizeof(msg), "Replay could not be saved (%d).", e);
+        else snprintf(msg, sizeof(msg), "Saved as replay%02d.", k);
+        return msg;
+    }
+    return "No free replay slot (99 replays).";
+}
+
 static int g_fe_force;         /* autotest feforce */
+static int g_fe_replay;        /* autotest fereplay */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 /* knockout series: drivers stay with their participant; the last of the race is out */
 static void ko_after_race(const Setup *su) {
@@ -673,7 +740,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
     double cpu_acc = 0, ge_acc = 0, sim_acc = 0;
     unsigned int old = 0;
     float avg_frame_ms = 16.0f;
-    float phys_acc = 0, race_time = 0;
+    float phys_acc = 0, race_time = 0, rec_t = 0;   /* rec_t: replay clock (runs with the simulation) */
+    int rp_watch = -1;
     /* autotest script */
     int script = at->mode ? 1 : 0, step = 0, step_frames = 0;
     Bench bench;
@@ -693,6 +761,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         g_rs.title_sid = su->title_sid;
         g_rs.scenario = g_ms.active && g_ms.start >= 0;
         race_names(su);
+        if (g_rp_only) {   /* a saved replay: straight into the viewer; leaving it ends the session */
+            for (int i = 0; i < g_nrc; i++) { g_rs.name[i] = g_rph.name[i]; g_rs.car[i] = g_rph.car[i]; }
+            replay_enter();
+            g_rs.rp_only = 1;
+        } else replay_begin(g_nrc + g_ntr);
         if (g_felog && g_ms.active) {
             fprintf(g_felog, "mission inst=%d trig=%d start=%d groups=%d pos=%.1f %.1f %.1f%c", g_ms.ninst, g_ms.ntrig,
                     g_ms.start, g_track.ngroups, g_veh[0].oc.pos[0], g_veh[0].oc.pos[1], g_veh[0].oc.pos[2], 10);
@@ -724,7 +797,30 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             if (g_fe_auto_frames % 900 == 0 && prev_fb >= 0) {
                 char nm[32]; snprintf(nm, sizeof(nm), "shot_fe_race%03d.bmp", g_fe_auto_frames / 900); save_bmp(nm, prev_fb);
             }
-            if (g_rs.ui == RUI_SUMMARY && g_rs.t > 6.0f) { save_bmp("shot_fe_summary.bmp", prev_fb); break; }
+            if (g_fe_replay == 1 && g_rs.ui == RUI_SUMMARY && g_rs.t > 4.0f) {   /* test: view and save the replay */
+                save_bmp("shot_fe_summary.bmp", prev_fb);
+                replay_enter();
+                g_fe_replay = 2;
+                g_fe_auto_frames = 1200;
+                if (g_felog) { fprintf(g_felog, "replay len=%.1f cars=%d%c", g_rs.rp_len, replay_ncars(), 10); fflush(g_felog); }
+            }
+            if (g_fe_replay == 2 && g_rs.ui == RUI_REPLAY) {
+                int k = 1200 - g_fe_auto_frames;
+                if (k == 1) g_rs.rp_speed = 3;                     /* x2: the whole race */
+                if (k == 900) g_rs.rp_watch = g_nrc > 1 ? 1 : 0;   /* observe another car */
+                if (k == 1000) g_rs.rp_cam = 1;                    /* chase camera */
+                if (k % 100 == 50 && prev_fb >= 0) {
+                    char nm[32]; snprintf(nm, sizeof(nm), "shot_fe_replay%02d.bmp", k / 100); save_bmp(nm, prev_fb);
+                    if (g_felog) { fprintf(g_felog, "replay t=%.1f watch=%d cam=%d%c", g_rs.rp_t, g_rs.rp_watch, g_rs.rp_cam, 10); fflush(g_felog); }
+                }
+                if (k == 1100) {
+                    g_rs.ui = RUI_SUMMARY;
+                    const char *m = replay_store(su);
+                    if (g_felog) { fprintf(g_felog, "replay save: %s%c", m, 10); fflush(g_felog); }
+                    g_fe_replay = 3;
+                }
+            }
+            if (g_rs.ui == RUI_SUMMARY && g_rs.t > 6.0f && g_fe_replay != 1) { save_bmp("shot_fe_summary.bmp", prev_fb); break; }
             if (--g_fe_auto_frames == 0) {
                 save_bmp("shot_fe_race.bmp", prev_fb);
                 if (g_fe_force && g_rs.finish[0] <= 0) {   /* test hook: everyone finishes in the current order */
@@ -738,6 +834,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                             }
                     if (g_felog) { fprintf(g_felog, "forced finish, player place %d%c", pos[0], 10); fflush(g_felog); }
                     submit_record(su);
+                    if (g_fe_replay == 1) {   /* on to the summary and the replay */
+                        g_rs.state = RS_DONE;
+                        g_rs.t = 3.0f;
+                        g_fe_auto_frames = 1200;
+                        continue;
+                    }
                 }
                 break;
             }
@@ -747,9 +849,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         if (ract == RACT_RESTART) {
             race_restart(su);
             race_names(su);
+            replay_begin(g_nrc + g_ntr);
+            rec_t = 0;
             g_autopilot = 0;
             continue;
         }
+        if (ract == RACT_REPLAY) replay_enter();
+        if (ract == RACT_SAVEREPLAY) g_rs.rp_msg = replay_store(su);
         if (session && g_rs.ui != RUI_NONE) pressed = 0;   /* menus take the buttons */
         if (!script) {
             if (!session && (pressed & PSP_CTRL_START)) break;
@@ -861,7 +967,22 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             }
             dmg_ms = (now_us() - t_d0) * 1e-3f;
             race_time += dt;
+            if (session) { rec_t += dt; replay_record(g_veh, g_dmg, rec_t); }
         }
+        /* replay viewer: poses (and damage zones) from the recording at the replay clock */
+        int replaying = session && g_rs.ui == RUI_REPLAY;
+        float rp_prev[3] = {0, 0, 0};
+        if (replaying) {
+            int w = g_rs.rp_watch;
+            memcpy(rp_prev, g_veh[w].rpos, sizeof(rp_prev));
+            if (w != rp_watch) { tvcam_reset(); g_cam_valid = 0; rp_watch = w; }
+            if (!g_rs.rp_pause && g_rs.rp_t >= g_rs.rp_len) { g_rs.rp_t = 0; tvcam_reset(); g_cam_valid = 0; }
+            if (!g_rs.rp_pause) g_rs.rp_t += dt * g_rp_speeds[g_rs.rp_speed & 3];
+            if (g_rs.rp_t >= g_rs.rp_len) { g_rs.rp_t = g_rs.rp_len; g_rs.rp_pause = 1; }
+            replay_apply(g_veh, g_dmg, g_rs.rp_t);
+            int budget = DMG_VERTS_PER_FRAME;
+            for (int i = 0; i < nsim; i++) budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
+        } else rp_watch = -1;
         if (session) {
             race_update(&g_rs, g_veh, dt);
             if (g_ms.active && g_rs.state != RS_COUNTDOWN && g_rs.ui == RUI_NONE) {
@@ -875,15 +996,28 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
 
         /* ---- camera ---- */
         float vd = g_vd_list[g_view];
-        float eye[3], look[3];
-        camera(&g_veh[0], dt, eye, look);
+        float eye[3], look[3], fovy = 55.0f;
+        if (replaying) {
+            const Vehicle *wv = &g_veh[g_rs.rp_watch];
+            float hfov;
+            if (g_rs.rp_cam == 0 && tvcam_update(rp_prev, wv->rpos, NULL, eye, look, &hfov)) {
+                /* the camera's field of view, taken as horizontal */
+                fovy = 2.0f * atanf(tanf(hfov * 0.5f * 3.14159265f / 180.0f) * SCR_H / SCR_W) * 180.0f / 3.14159265f;
+                g_cam_valid = 0;
+            } else {
+                int cm = g_cam_mode;
+                g_cam_mode = g_rs.rp_cam ? g_rs.rp_cam - 1 : 0;
+                camera(wv, g_rs.rp_pause ? 0 : dt, eye, look);
+                g_cam_mode = cm;
+            }
+        } else camera(&g_veh[0], dt, eye, look);
         float up[3] = {0, 1, 0}, proj[16];
         int b = frame & 1;
         SceneIn *inp = &in_buf[b];
 #define in (*inp)
         in.track = &g_track;
         mat_lookat(in.view, eye, look, up);
-        mat_persp(proj, 55.0f, (float)SCR_W / SCR_H, NEAR_Z, vd);
+        mat_persp(proj, fovy, (float)SCR_W / SCR_H, NEAR_Z, vd);
         memcpy(in.eye, eye, sizeof(eye));
         in.kx = proj[0];
         in.ky = proj[5];
@@ -906,10 +1040,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             const Vehicle *v = &g_veh[i];
             float dx = v->px - eye[0], dy = v->py - eye[1], dz = v->pz - eye[2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
-            float vol = i == 0 ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
-            float pan = i == 0 ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
+            int near = i == 0 && !replaying;   /* the player's car is heard from inside, except in the replay */
+            float vol = near ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
+            float pan = near ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             if (g_mirror) pan = -pan;
-            int mode = i ? 1 : g_cam_mode == 2 ? 2 : 0;
+            int mode = i ? 1 : g_cam_mode == 2 && !replaying ? 2 : 0;
             audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen || v->out ? 0 : vol, pan,
                             v->slip * 2.0f);
             float sc = v->wall_time > 0 ? fabsf(v->speed) / 20.0f : 0;
@@ -1125,7 +1260,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 if (g_nrc == 1) hi.place_done = 0;   /* alone on the course: no finishing place */
             }
             for (int i = 0; i < nsim && i < MAX_CARS; i++) { hi.map_x[i] = g_veh[i].px; hi.map_z[i] = g_veh[i].pz; }
-            if (!session || g_rs.ui != RUI_SUMMARY) hud_draw(&hi);
+            if (!session || (g_rs.ui != RUI_SUMMARY && g_rs.ui != RUI_REPLAY)) hud_draw(&hi);
         }
         if (session) race_draw(&g_rs, g_veh);
         sceGuFinish();
@@ -1475,6 +1610,34 @@ int main(int argc, char **argv) {
         int act = fe_update(pad.Buttons, pressed);
         if (fres && pressed) { fprintf(fres, "key %x screen %s act %d focus %s\n", pressed, fe_screen(), act, fe_focus_info()); fflush(fres); }
         if (act == FE_QUIT) break;
+        if (act == FE_REPLAY) {   /* load replay: the race's setup from the file, then the viewer */
+            extern char g_replay_path[];
+            fe_loading_screen(fb ^= 1);
+            int e = replay_load(g_replay_path, &g_rph, sizeof(g_rph));
+            if (e) snprintf(msg, sizeof(msg), "The replay could not be loaded (%d).", e);
+            else {
+                su = g_rph.su;
+                su.me = keys ? at.me : 1;
+                e = load_race(&su, msg, sizeof(msg));
+                if (!e && g_nrc + g_ntr != replay_ncars()) { snprintf(msg, sizeof(msg), "The replay does not match its race."); e = -1; }
+                if (!e) {
+                    if (su.me && !me_active() && me_start() <= 0) su.me = 0;
+                    AutoCfg free_run;
+                    memset(&free_run, 0, sizeof(free_run));
+                    g_felog = fres;
+                    g_rp_only = 1;
+                    if (keys) { g_fe_auto_frames = at.seconds * 60; g_fe_force = 0; free_run.music = 1; }
+                    run_race(&su, &free_run, NULL);
+                    g_rp_only = 0;
+                    replay_free();
+                    if (fres) { fprintf(fres, "replay viewed %s%c", g_replay_path, 10); fflush(fres); }
+                }
+            }
+            if (e) fe_message(msg);
+            music_play("menu");
+            old = 0xFFFFFFFF;
+            continue;
+        }
         if (act == FE_RACE) {
             if (g_race.mode == MODE_KNOCKOUT && !g_ko.active) {   /* a new knockout series */
                 int cars[8], paints[8];
@@ -1502,8 +1665,9 @@ int main(int argc, char **argv) {
                 AutoCfg free_run;
                 memset(&free_run, 0, sizeof(free_run));
                 g_felog = fres;
-                if (keys) { g_fe_auto_frames = at.seconds * 60; g_fe_force = at.feforce; free_run.music = 1; }
+                if (keys) { g_fe_auto_frames = at.seconds * 60; g_fe_force = at.feforce; g_fe_replay = at.fereplay; free_run.music = 1; }
                 run_race(&su, &free_run, NULL);
+                replay_free();   /* the recording ends with the session ("save replay" is in the summary) */
                 if (g_race.mode == MODE_KNOCKOUT && g_ko.active) ko_after_race(&su);
                 if (g_race.mode == MODE_EVOLUTION && !su.testdrive) career_after_race(&su);
                 if (g_race.mode == MODE_FACTORY && su.mission > 0)

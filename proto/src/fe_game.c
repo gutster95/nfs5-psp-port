@@ -12,6 +12,7 @@ int sceIoRemove(const char *file);
 #include "game.h"
 #include "fe_game.h"
 #include "factory.h"
+#include "replay.h"
 
 FeRace g_race;
 static char s_base[256];
@@ -377,7 +378,57 @@ float fg_list_col(const char *acc, int k) {
     return (k + 0.5f) / 3.0f;
 }
 
+/* ------------------------------------------------------------------ saved replays (loadreplay screen) */
+#define MAX_RPL 99
+static char s_rpl[MAX_RPL][16];
+static int s_nrpl = -1, s_rpl_sel;
+char g_replay_path[320];   /* STARTREPLAY: the file main.c plays */
+
+static void rpl_path(char *o, int n, int k) { snprintf(o, n, "%ssave/replay/%s.rpl", s_base, s_rpl[k]); }
+static void rpl_scan(void) {
+    char d[300];
+    snprintf(d, sizeof(d), "%ssave/replay", s_base);
+    s_nrpl = replay_list(d, s_rpl, MAX_RPL);
+    if (s_rpl_sel >= s_nrpl) s_rpl_sel = s_nrpl ? s_nrpl - 1 : 0;
+}
+
+static int replay_callback(const char *cb) {
+    if (!strcmp(cb, "STARTREPLAY")) {
+        if (s_nrpl < 0) rpl_scan();
+        if (!s_nrpl) return -1;
+        rpl_path(g_replay_path, sizeof(g_replay_path), s_rpl_sel);
+        return FE_REPLAY;
+    }
+    if (!strcmp(cb, "KILLREPLAY")) {   /* asks first (string 808), as the original */
+        if (s_nrpl < 0) rpl_scan();
+        if (s_nrpl) fe_confirm(fe_str(808), "KILLREPLAY!");
+        return -1;
+    }
+    if (!strcmp(cb, "KILLREPLAY!")) {
+        char p[320];
+        rpl_path(p, sizeof(p), s_rpl_sel);
+        remove(p);
+        rpl_scan();
+        return -1;
+    }
+    return CB_UNKNOWN;
+}
+
 int fg_list(const char *acc, int i, char *o, int n) {
+    if (acc_is(acc, "Replay.List")) {   /* file, track, length */
+        if (s_nrpl < 0) rpl_scan();
+        if (i >= 0 && i < s_nrpl) {
+            char p[320];
+            ReplayInfo in;
+            rpl_path(p, sizeof(p), i);
+            if (replay_peek(p, &in) == 0) {
+                char tb[16];
+                fmt_time(tb, sizeof(tb), (int)(in.len * 64.0f));
+                snprintf(o, n, "%s	%s	%s", s_rpl[i], in.track, tb);
+            } else snprintf(o, n, "%s", s_rpl[i]);
+        }
+        return s_nrpl;
+    }
     if (acc_is(acc, "Track.Records")) {   /* the selected track's 8 records in its direction */
         if (i < 0 || i >= 8) return 8;
         char nm[24], car[56];
@@ -394,6 +445,11 @@ int fg_list(const char *acc, int i, char *o, int n) {
     return career_list(acc, i, o, n);
 }
 int fg_list_sel(const char *acc, int set) {
+    if (acc_is(acc, "Replay.List")) {
+        if (s_nrpl < 0) rpl_scan();
+        if (set >= 0 && set < s_nrpl) s_rpl_sel = set;
+        return s_rpl_sel;
+    }
     if (acc_is(acc, "Track1.Track")) {
         if (set >= 0 && set < s_nqtrk) g_race.track = s_qtrk[set];
         return find_idx(s_qtrk, s_nqtrk, g_race.track);
@@ -431,6 +487,7 @@ void fg_enter(const char *screen, const char *cblist) {
     (void)cblist;
     build_lists();
     if (!strcmp(screen, "knockout")) g_ko.active = 0;   /* back at the setup: the series is over */
+    if (!strcmp(screen, "loadreplay")) rpl_scan();
     career_enter(screen);
     factory_enter(screen);
 }
@@ -446,6 +503,8 @@ int fg_callback(const char *cb, const char *dest) {
     r = tune_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strcmp(cb, "RESETRECORDS")) { records_reset(); return -1; }
+    r = replay_callback(cb);
+    if (r != CB_UNKNOWN) return r;
     r = chronicle_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strncmp(cb, "SHOWCASE.", 9)) { showcase_set(career_showcase_cat(cb + 9)); return 0; }
