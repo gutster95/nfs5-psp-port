@@ -102,6 +102,12 @@ int showcase_text(const char *acc, char *o, int n);
 int showcase_draw_ctl(const FeCtl *c);
 int career_showcase_cat(const char *which);   /* DEALERCAR / USEDCAR / OWNEDCAR -> nfs5.car index, -1 */
 void *fg_load(const char *rel, int *n);       /* data/fe/<rel>, malloc'd */
+/* chronicle.c */
+int chronicle_text(const char *acc, char *o, int n);
+int chronicle_step(const char *acc, int d);
+int chronicle_callback(const char *cb);
+int chronicle_draw_ctl(const FeCtl *c, int focused);
+int chronicle_enabled(const FeCtl *c);   /* -1 = not ours */
 /* options.c */
 void options_init(const char *base);
 void options_apply(void);

@@ -362,6 +362,9 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
                   for k in ('nonselindex', 'selindex', 'seldownindex', 'step')]
         if t in (22, 23, 24, 25, 26, 33, 40):
             ex[0] = int(c.get('shapeindex', '0') or 0) if (c.get('shapeindex', '0') or '0').isdigit() else 0
+        if t == 26:   # chronicle picture icon: its item number
+            v = c.get('number', '')
+            ex[0] = int(v) if v.isdigit() else 0
         if t == 24:   # showcase picture: shape number of the car's showcase FSH (-1 = the animated one)
             v = c.get('number', '')
             ex[0] = int(v) if v.isdigit() else -1
@@ -469,7 +472,49 @@ def build_fe(root, out):
     n += compile_panel_screens(root, art, os.path.join(out, 'lay'), 'Options', 'opt_')
     n += compile_panel_screens(root, art, os.path.join(out, 'lay'), 'showcase', 'sc_', alias='showcase')
     build_showcase(root, out)
+    build_chronicle(root, out)
     return n
+
+
+# Porsche Chronicle (FEData/Chron): <t><F><yy><n><p>.fsh with t = p (beauty shot) / m (print media), F = family
+# "CBADE"[race, 911, 356, 924, 914] (0x5074a0), n = 1.., p = a.. . Shapes 0/1 are the 41x25 icons, the rest come in
+# rows of four tiles stacked top to bottom (458x286 photos, taller posters). -> chron/<name>.img (fitted into
+# 360x272), chron/<name>_i.img (icon), chron/index.txt (lower-case names)
+def build_chronicle(root, out):
+    od = os.path.join(out, 'chron')
+    os.makedirs(od, exist_ok=True)
+    cdir = find(root, 'FEData', 'Chron')
+    names = []
+    for fn in sorted(os.listdir(cdir)):
+        nm = fn[:-4].lower()
+        if not fn.lower().endswith('.fsh') or nm[:1] not in 'pm' or len(nm) != 6:
+            continue
+        d = open(os.path.join(cdir, fn), 'rb').read()
+        if d[:4] != b'SHPI':
+            d = decompress(d)
+        sh = [im for _, im in fsh_shapes(d)]
+        tiles = [t for t in sh[2:] if t is not None]
+        if not tiles or sh[0] is None:
+            continue
+        rows = [tiles[i:i + 4] for i in range(0, len(tiles), 4)]
+        w = max(sum(t.size[0] for t in r) for r in rows)
+        h = sum(max(t.size[1] for t in r) for r in rows)
+        img = Image.new('RGBA', (w, h))
+        y = 0
+        for r in rows:
+            x = 0
+            for t in r:
+                img.paste(t.convert('RGBA'), (x, y))
+                x += t.size[0]
+            y += max(t.size[1] for t in r)
+        s = min(360 / w, 272 / h, 1.0)
+        img = img.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
+        img.putalpha(255)
+        write_image(np.asarray(img), os.path.join(od, nm + '.img'))
+        write_image(np.asarray(sh[0].convert('RGBA')), os.path.join(od, nm + '_i.img'))
+        names.append(nm)
+    with open(os.path.join(od, 'index.txt'), 'w') as f:
+        f.write('\n'.join(names) + '\n')
 
 
 # Showcase (FEData/Showcase/<code>.fsh: 8 photos of 128x90, two 2x2 pictures; the car record names the file at

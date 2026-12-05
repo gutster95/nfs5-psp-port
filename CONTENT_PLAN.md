@@ -55,7 +55,8 @@ Status: [ ] open, [~] partial, [x] done.
       physics (cones tip over as an approximation), prop collision
 
 ### Extras
-- [ ] Porsche Chronicle (timeline, pictures, texts, movies)
+- [~] Porsche Chronicle: timeline per family (year slider, 356/911/914/924/race buttons), beauty shots and print
+      media (`FEData/Chron/<p|m><CBADE><yy><n><a..>.fsh`, 0x5074a0) in the box and the viewer. Open: videos (MAD)
 - [x] Showcase (per-car photos `FEData/Showcase/<+0xe3>.fsh`, stats `FEData/Locale/<+0x4d>.loc`; tabbed pages
       sc_<leaf>; from dealer, used cars and garage). Open: car compare screen
 - [~] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);

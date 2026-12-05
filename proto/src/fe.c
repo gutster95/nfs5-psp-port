@@ -275,7 +275,7 @@ static int s_frame;
 static int focusable(const FeCtl *c) {
     switch (c->type) {
     case CT_GOTO: case CT_COMBO: case CT_COLORBOX: case CT_LIST: case CT_BOTTOMBTN: case CT_CHECK: case CT_TAB:
-    case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CHRONICON: case CT_CHRONSLIDER:
+    case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CHRONICON: case CT_CHRONSLIDER: case CT_CHRONBOX:
         return fg_enabled(c);
     case CT_BAR:   /* level bars of the options (left/right change them) */
         return fg_value(c->acc) >= 0 && !strncmp(c->acc, "Audio.", 6);
@@ -593,6 +593,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (lr) { fg_step(c->acc, 2 * lr); lr = 0; }
         if (pressed & PSP_CTRL_CROSS) { move_focus(0, 1); return FE_NONE; }   /* X: on to the buttons below */
     }
+    if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_BAR ||
                     c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
@@ -602,6 +603,8 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (pressed & PSP_CTRL_RTRIGGER) move_focus(1, 0);
     if (c && (pressed & PSP_CTRL_CROSS)) {
         if (c->type == CT_CHECK || c->type == CT_SETBTN) { fg_step(c->acc, c->ex[3] ? c->ex[3] : 1); return FE_NONE; }
+        if (c->type == CT_CHRONBOX) { fg_callback("CHRONICLEOPEN", ""); return FE_NONE; }
+        if (c->type == CT_CHRONICON) { char cb[16]; snprintf(cb, sizeof(cb), "CHRONICON%d", c->ex[0]); fg_callback(cb, ""); return FE_NONE; }
         char dest[24];
         strcpy(dest, c->dest);
         int r = fg_callback(c->cb, dest);

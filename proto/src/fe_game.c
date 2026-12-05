@@ -171,6 +171,7 @@ int fg_text(const char *acc, char *o, int n) {
     const char *prm = acc_param(acc);
     if (factory_text(acc, o, n)) return 1;
     if (showcase_text(acc, o, n)) return 1;
+    if (chronicle_text(acc, o, n)) return 1;
     if (options_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
@@ -239,6 +240,7 @@ int fg_text(const char *acc, char *o, int n) {
 int fg_step(const char *acc, int d) {
     { int k = disp_find(acc); if (k >= 0) { g_disp[k] = (g_disp[k] + d + s_dispopt[k].n) % s_dispopt[k].n; options_save(); return 1; } }
     if (options_step(acc, d)) return 1;
+    if (chronicle_step(acc, d)) return 1;
     if (career_step(acc, d)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track")) {
         int i = find_idx(s_qtrk, s_nqtrk, g_race.track);
@@ -300,6 +302,7 @@ float fg_value(const char *acc) { float v = options_value(acc); return v >= 0 ? 
 int fg_enabled(const FeCtl *c) {
     /* multiplayer is not part of the port */
     if (!strcmp(c->cb, "SETTYPEMULTIPLAYER")) return 0;
+    { int e = chronicle_enabled(c); if (e >= 0) return e; }
     return career_enabled(c);
 }
 
@@ -318,6 +321,8 @@ int fg_callback(const char *cb, const char *dest) {
     int r = factory_callback(cb);
     if (r != CB_UNKNOWN) return r;
     r = options_callback(cb);
+    if (r != CB_UNKNOWN) return r;
+    r = chronicle_callback(cb);
     if (r != CB_UNKNOWN) return r;
     if (!strncmp(cb, "SHOWCASE.", 9)) { showcase_set(career_showcase_cat(cb + 9)); return 0; }
     if (!strcmp(cb, "OPTIONS")) { if (strncmp(fe_screen(), "opt_", 4)) fe_goto("opt_audioreal"); return -1; }
@@ -373,6 +378,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     default:
         if (factory_draw_ctl(c)) break;
         if (showcase_draw_ctl(c)) break;
+        if (chronicle_draw_ctl(c, focused)) break;
         career_draw_ctl(c, focused);
         break;
     }
