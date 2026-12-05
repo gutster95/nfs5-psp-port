@@ -46,6 +46,7 @@ int fg_ntrks(void) { return s_ntrks; }
 const char *fg_car_name(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 2 : ""; }
 const char *fg_car_model(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 0x7f : ""; }
 const char *fg_car_sim(int i) { const uint8_t *r = fg_car(i); return r ? (const char *)r + 0xb1 : ""; }
+int fg_car_style(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x1c0) : 0; }   /* body style (.tpg style k+1) */
 int fg_car_kind(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x1f4) : -1; }   /* 0 car, 1 cop, 2 traffic */
 int fg_car_avail(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x204) : 3; }  /* 0 quick race, 1 owned only, 2/3 no */
 int fg_car_year(int i) { const uint8_t *r = fg_car(i); return r ? s16(r + 0x1f8) : 0; }

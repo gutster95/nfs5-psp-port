@@ -39,7 +39,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent
       list, splits, damage, place digits and the Display.* options (rear view mirror open)
 - [ ] Replays (save/load/play)
-- [ ] All 109 car variants from `nfs5.car` (models, sims, colours, trim packages, interior colour)
+- [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Open: trim/stripe packages, interior colour, roof down (CABRIODOWN)
 
 ### Modes
 - [x] Quick race (single race)
@@ -47,7 +47,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Test drive (dealer, used car, owned car: location list, drive alone, no career effects)
 - [~] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
       parts (`nfs5.prt`, original part modifiers on the physics), repair, paint shop (paint/interior option),
-      prize cars (bonus race), end of era. Open: car setup screen, advanced repair per part, victory room /
+      prize cars (bonus race), end of era, car setup. Open: advanced repair per part, victory room /
       end-of-era screens, used car market rules (approx), stripe packages
 - [~] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios: props, start pose, trigger sequence with
       the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).

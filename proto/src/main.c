@@ -25,6 +25,7 @@
 #include <pspdebug.h>
 #include <psprtc.h>
 #include <pspfpu.h>
+#include <pspiofilemgr.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,6 +401,16 @@ static int load_race(const Setup *su, char *err, int errn) {
         if (su->cat[0] >= 0 && su->cat[i] >= 0) names[i] = model_index(fg_car_model(su->cat[i]));
     for (int i = 0; i < g_nrc + g_ntr; i++) {
         snprintf(p, sizeof(p), "%sdata/cars/%s.car", g_base, g_cars[names[i]]);
+        {   /* the catalogue variant's body style (nfs5.car +0x1c0, .BODYSTYLE): <model>_s<k>.car */
+            int ci = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
+            int st = ci >= 0 ? fg_car_style(ci) : 0;
+            if (st > 0) {
+                char q[320];
+                snprintf(q, sizeof(q), "%sdata/cars/%s_s%d.car", g_base, g_cars[names[i]], st);
+                SceUID fd = sceIoOpen(q, PSP_O_RDONLY, 0);
+                if (fd >= 0) { sceIoClose(fd); snprintf(p, sizeof(p), "%s", q); }
+            }
+        }
         e = car_load(&g_models[g_nmodels], p);
         if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
         CarModel *m = &g_models[g_nmodels];
@@ -1362,6 +1373,17 @@ int main(int argc, char **argv) {
         make_path(p, sizeof(p), "results.txt");
         FILE *res = fopen(p, "w");
         su.car = find_name(g_cars, g_ncars, at.car);
+        if (at.car[0] == '#' && fe_init(g_base) == 0 && fg_init(g_base) == 0) {   /* catalogue variants for the 8 racers: "car #52,53,..." (nfs5.car indices) */
+            const char *q = at.car + 1;
+            for (int i = 0; i < 8; i++) {
+                su.cat[i] = atoi(q);
+                su.paint[i] = fg_car_colour_rgb(su.cat[i], 0);
+                const char *c = strchr(q, ',');
+                if (c) q = c + 1;
+            }
+            su.car = model_index(fg_car_model(su.cat[0]));
+            if (su.car < 0) su.car = 0;
+        }
         su.difficulty = at.difficulty;
         su.me = 0;
         if (at.me) {

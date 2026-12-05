@@ -301,6 +301,22 @@ def car_paints(root, car):
     return out[:8] or [(200, 30, 30, 255)]
 
 
+def body_styles(root):
+    """Body style per catalogue variant: FEData/Data/nfs5.car records (0x670 bytes), model name at +0x7f,
+    style index at +0x1c0 (u16; .tpg section style<k+1>, sent to the game as .BODYSTYLE). {model: {k, ...}}"""
+    p = _find(os.path.join(root, 'FEData'), 'Data')
+    p = _find(p, 'nfs5.car') if p else None
+    out = {}
+    if not p:
+        return out
+    x = open(p, 'rb').read()
+    for i in range(len(x) // 0x670):
+        r = x[i * 0x670:(i + 1) * 0x670]
+        m = r[0x7f:0x7f + 16].split(b'\0')[0].decode('latin-1').lower()
+        out.setdefault(m, set()).add(struct.unpack_from('<H', r, 0x1c0)[0])
+    return out
+
+
 def build_car(root, car, out_path, style_idx=0):
     d, tpg, st = cm.load_car(root, car, style_idx)
     pages = cm.texture_pages(d, tpg, st, root)
@@ -634,8 +650,13 @@ def main():
         for f in os.listdir(tdir):
             if f.lower().startswith(t.lower() + '_st') and f.lower().endswith('.scn'):
                 shutil.copyfile(os.path.join(tdir, f), os.path.join(out, 'tracks', f.lower()))
+    used = body_styles(root)
     for c in cars if not coll_only else []:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)
+        # the other body styles the catalogue's variants use (Cabrio, Targa, Speedster ...): <car>_s<k>.car
+        for k in sorted(used.get(c.lower(), ())):
+            if k:
+                print('  style', k, build_car(root, c, os.path.join(out, 'cars', '%s_s%d.car' % (c, k)), k), flush=True)
     for c in cars:
         sim = copy_sim(root, c, os.path.join(out, 'cars', c + '.sim'))
         d = load(os.path.join(cdir, c + '.crp'))
@@ -687,7 +708,8 @@ def main():
             fh.write(mid + ' ' + name.split('-', 1)[1].replace('-', ' / ') + chr(10))
     print('music', len(mus), 'streams', flush=True)
     alltr = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'tracks')) if f.endswith('.trk'))
-    allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
+    allcar = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars'))
+                    if f.endswith('.car') and not re.search(r'_s\d+\.car$', f))   # body styles: by name
     with open(os.path.join(out, 'index.txt'), 'w') as f:
         f.write('tracks\n' + ''.join(t + '\n' for t in alltr) + 'cars\n' + ''.join(c + '\n' for c in allcar))
 
