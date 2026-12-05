@@ -1532,10 +1532,31 @@ static void menu_draw(const Setup *su, int field, const char *msg) {
     sceDisplaySetFrameBuf(px, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
 }
 
+/* HOME button: the system's exit dialog calls this; give a running Media Engine job and the GE a moment to
+   finish (a frame is a few ms), then leave to the XMB as the menu's quit does */
+static int exit_cb(int a, int b, void *c) {
+    (void)a; (void)b; (void)c;
+    sceKernelDelayThread(100 * 1000);
+    sceKernelExitGame();
+    return 0;
+}
+
+static int cb_thread(SceSize args, void *argp) {
+    (void)args; (void)argp;
+    int id = sceKernelCreateCallback("exit_cb", exit_cb, NULL);
+    sceKernelRegisterExitCallback(id);
+    sceKernelSleepThreadCB();
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* no FPU traps (the compiler may hoist a guarded division into a branch delay slot); NaNs are caught by the
        game code instead */
     pspFpuSetEnable(0);
+    {
+        int th = sceKernelCreateThread("cb_thread", cb_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
+        if (th >= 0) sceKernelStartThread(th, 0, NULL);
+    }
     scePowerSetClockFrequency(333, 333, 166);
     if (argc > 0) {
         strncpy(g_base, argv[0], sizeof(g_base) - 1);
