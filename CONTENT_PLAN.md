@@ -56,7 +56,8 @@ Status: [ ] open, [~] partial, [x] done.
 
 ### Extras
 - [ ] Porsche Chronicle (timeline, pictures, texts, movies)
-- [ ] Showcase (per-car pictures and texts)
+- [x] Showcase (per-car photos `FEData/Showcase/<+0xe3>.fsh`, stats `FEData/Locale/<+0x4d>.loc`; tabbed pages
+      sc_<leaf>; from dealer, used cars and garage). Open: car compare screen
 - [~] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);
       audio levels drive the mixer/music, Display.* HUD options, view distance, PSP button map; saved in
       `save/options.cfg`. Open: camera slot selection (CAMERASELECT semantics), CD player playlist, credits

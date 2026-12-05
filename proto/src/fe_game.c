@@ -33,6 +33,7 @@ static void *load(const char *rel, int *n) {
     fclose(f);
     return b;
 }
+void *fg_load(const char *rel, int *n) { return load(rel, n); }
 
 static int16_t s16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v; }
 static int32_t s32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
@@ -169,6 +170,7 @@ int fg_text(const char *acc, char *o, int n) {
     { int k = disp_find(acc); if (k >= 0) { snprintf(o, n, "%s", fe_str(s_dispopt[k].sid[g_disp[k]])); return 1; } }
     const char *prm = acc_param(acc);
     if (factory_text(acc, o, n)) return 1;
+    if (showcase_text(acc, o, n)) return 1;
     if (options_text(acc, o, n)) return 1;
     if (career_text(acc, o, n)) return 1;
     if (acc_is(acc, "Track1.Track") || acc_is(acc, "LoopedTrack.Track") || acc_is(acc, "Record.Track")) {
@@ -317,6 +319,7 @@ int fg_callback(const char *cb, const char *dest) {
     if (r != CB_UNKNOWN) return r;
     r = options_callback(cb);
     if (r != CB_UNKNOWN) return r;
+    if (!strncmp(cb, "SHOWCASE.", 9)) { showcase_set(career_showcase_cat(cb + 9)); return 0; }
     if (!strcmp(cb, "OPTIONS")) { if (strncmp(fe_screen(), "opt_", 4)) fe_goto("opt_audioreal"); return -1; }
     r = career_callback(cb);
     if (r != CB_UNKNOWN) return r;
@@ -369,6 +372,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
         break;
     default:
         if (factory_draw_ctl(c)) break;
+        if (showcase_draw_ctl(c)) break;
         career_draw_ctl(c, focused);
         break;
     }

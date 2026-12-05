@@ -305,7 +305,7 @@ def color_u32(v, default):
     return r | g << 8 | b << 16 | a << 24   # GE ABGR
 
 
-def compile_layout(root, name, art, out_dir, secs=None):
+def compile_layout(root, name, art, out_dir, secs=None, page=False):
     ldir = find(root, 'FEData', 'Layouts')
     if secs is None:
         secs = read_lay(find(ldir, name + '.lay'))
@@ -362,6 +362,9 @@ def compile_layout(root, name, art, out_dir, secs=None):
                   for k in ('nonselindex', 'selindex', 'seldownindex', 'step')]
         if t in (22, 23, 24, 25, 26, 33, 40):
             ex[0] = int(c.get('shapeindex', '0') or 0) if (c.get('shapeindex', '0') or '0').isdigit() else 0
+        if t == 24:   # showcase picture: shape number of the car's showcase FSH (-1 = the animated one)
+            v = c.get('number', '')
+            ex[0] = int(v) if v.isdigit() else -1
         text = c.get('text', '') if t == 1 and sid < 0 else ''
         acc = c.get('accessor', c.get('boolaccessor', '')) or text
         if t == 33:   # camera picture: its camera number from the string id field
@@ -371,7 +374,7 @@ def compile_layout(root, name, art, out_dir, secs=None):
                              sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], c.get('callback', '').encode('latin-1')[:31],
                              c.get('destination', '').replace('.lay', '').encode('latin-1')[:23]))
     music = h.get('musicfile', '')
-    flags = (1 if a[..., 3].any() else 0) | (2 if h.get('canplaygame', '0') not in ('', '0') else 0)
+    flags = (1 if a[..., 3].any() else 0) | (2 if h.get('canplaygame', '0') not in ('', '0') else 0) | (4 if page else 0)
     hdr = struct.pack('<4sHH16s16s24s', b'NF5Y', len(recs), flags,
                       h.get('room', '').encode()[:15], music.encode()[:15], h.get('callbacklist', '').encode()[:23])
     with open(os.path.join(out_dir, name.lower() + '.lyt'), 'wb') as f:
@@ -463,15 +466,38 @@ def build_fe(root, out):
         if fn.lower().endswith('.lay'):
             compile_layout(root, fn[:-4], art, os.path.join(out, 'lay'))
             n += 1
-    n += compile_option_screens(root, art, os.path.join(out, 'lay'))
+    n += compile_panel_screens(root, art, os.path.join(out, 'lay'), 'Options', 'opt_')
+    n += compile_panel_screens(root, art, os.path.join(out, 'lay'), 'showcase', 'sc_', alias='showcase')
+    build_showcase(root, out)
     return n
+
+
+# Showcase (FEData/Showcase/<code>.fsh: 8 photos of 128x90, two 2x2 pictures; the car record names the file at
+# +0xe3 and its stats table FEData/Locale/<name>.loc at +0x4d) -> sc/<code>_<k>.img and sc/<name>.str
+def build_showcase(root, out):
+    od = os.path.join(out, 'sc')
+    os.makedirs(od, exist_ok=True)
+    sdir = find(root, 'FEData', 'Showcase')
+    for fn in sorted(os.listdir(sdir)):
+        if not fn.lower().endswith('.fsh'):
+            continue
+        d = open(os.path.join(sdir, fn), 'rb').read()
+        if d[:4] != b'SHPI':
+            d = decompress(d)
+        for k, (sname, img) in enumerate(fsh_shapes(d)):
+            if img is not None:
+                write_image(np.asarray(img.convert('RGBA')), os.path.join(od, '%s_%d.img' % (fn[:-4].lower(), k)))
+    ldir = find(root, 'FEData', 'Locale')
+    for fn in sorted(os.listdir(ldir)):
+        if fn.lower().endswith('.loc') and fn[:1].isdigit():
+            write_strings(load_strings(root, fn), os.path.join(od, fn[:-4].lower() + '.str'))
 
 
 # The options screen (Options.lay) is a stack of panels: the tab strip optiontabs plus one panel per tab, some of
 # which hold a second tab strip and more panels (graphics, controllers, audio). On the PSP every leaf panel becomes
 # a screen opt_<leaf> = Options header + the tab strips above it + the leaf's controls; tab buttons go to the
 # screen of their panel (its first leaf).
-def compile_option_screens(root, art, out_dir):
+def compile_panel_screens(root, art, out_dir, top, prefix, alias=None):
     ldir = find(root, 'FEData', 'Layouts')
 
     def lay(name):
@@ -499,16 +525,19 @@ def compile_option_screens(root, art, out_dir):
             out += sub
         return out
 
-    walk('Options', [])
-    first = {pid: 'opt_' + sub[0][0].lower() for pid, sub in leaves.items() if sub}
+    walk(top, [])
+    first = {pid: prefix + sub[0][0].lower() for pid, sub in leaves.items() if sub}
+    tops = sorted((ints(c.get('pos', '0,0'))[0], c['panel'].lower()) for s in strips(top) for c in lay(s)[1:]
+                  if c.get('panel'))
     # a panel with its own tab strip opens on the strip's leftmost tab
     for pid, sub in leaves.items():
         tabs = sorted((ints(c.get('pos', '0,0'))[0], c['panel'].lower()) for s in (sub[0][1][-1:] if sub else [])
                       for c in lay(s)[1:] if c.get('panel'))
         inner = [p for _, p in tabs if p in leaves and len(leaves[p]) == 1 and leaves[p][0] in sub]
         if len(sub) > 1 and inner:
-            first[pid] = 'opt_' + leaves[inner[0]][0][0].lower()
-    head = lay('Options')[0]
+            first[pid] = prefix + leaves[inner[0]][0][0].lower()
+    head = lay(top)[0]
+    hdr = [c for c in lay(top)[1:] if c.get('id') == 'NFS5.HEADER']
     n = 0
     done = set()
     for pid, sub in leaves.items():
@@ -516,7 +545,7 @@ def compile_option_screens(root, art, out_dir):
             if leaf.lower() in done:
                 continue
             done.add(leaf.lower())
-            secs = [dict(head)]
+            secs = [dict(head)] + hdr
             for s in strip_list:
                 for c in lay(s)[1:]:
                     c = dict(c)
@@ -524,8 +553,10 @@ def compile_option_screens(root, art, out_dir):
                         c['destination'] = first.get(c['panel'].lower(), '')
                     secs.append(c)
             secs += [c for c in lay(leaf)[1:] if c.get('id') not in ('NFS5.PANEL', 'NFS5.RADIOGROUP')]
-            compile_layout(root, 'opt_' + leaf.lower(), art, out_dir, secs)
+            compile_layout(root, prefix + leaf.lower(), art, out_dir, secs, page=True)
             n += 1
+            if alias and tops and first.get(tops[0][1]) == prefix + leaf.lower():
+                compile_layout(root, alias, art, out_dir, secs, page=True)   # the container opens its first tab
     return n
 
 

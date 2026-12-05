@@ -1035,6 +1035,14 @@ void career_draw_screen(const char *screen) {
     }
 }
 
+/* the car a SHOWCASE.* button shows */
+int career_showcase_cat(const char *which) {
+    if (!strcmp(which, "DEALERCAR")) return s_ndealer ? s_dealer[s_dsel] : -1;
+    if (!strcmp(which, "USEDCAR")) return P.nused ? P.used[s_usel].cat : -1;
+    if (!strcmp(which, "OWNEDCAR")) return P.nowned ? P.car[P.sel].cat : -1;
+    return -1;
+}
+
 /* ------------------------------------------------------------------ test drives */
 /* pending test drive: 1 dealer car, 2 used car, 3 the selected owned car; the drive changes nothing in the career */
 int career_testdrive_setup(CareerRace *cr) {

@@ -96,6 +96,12 @@ int fg_car_owned(int car);
 int fg_trk_unlocked(int trk);
 int record_time(int trk, int direction);    /* best race time (1/64 s), 0 = none */
 void record_submit(int trk, int direction, int t64);
+/* showcase.c */
+void showcase_set(int cat);
+int showcase_text(const char *acc, char *o, int n);
+int showcase_draw_ctl(const FeCtl *c);
+int career_showcase_cat(const char *which);   /* DEALERCAR / USEDCAR / OWNEDCAR -> nfs5.car index, -1 */
+void *fg_load(const char *rel, int *n);       /* data/fe/<rel>, malloc'd */
 /* options.c */
 void options_init(const char *base);
 void options_apply(void);
