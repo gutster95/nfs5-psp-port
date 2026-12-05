@@ -276,7 +276,7 @@ static int s_frame;
 static int focusable(const FeCtl *c) {
     switch (c->type) {
     case CT_GOTO: case CT_COMBO: case CT_COLORBOX: case CT_LIST: case CT_BOTTOMBTN: case CT_CHECK: case CT_TAB:
-    case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CHRONICON: case CT_CHRONSLIDER: case CT_CHRONBOX:
+    case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CAMPIC: case CT_CHRONICON: case CT_CHRONSLIDER: case CT_CHRONBOX:
         return fg_enabled(c);
     case CT_BAR:   /* level bars of the options (left/right change them) */
         return fg_value(c->acc) >= 0 && !strncmp(c->acc, "Audio.", 6);
@@ -638,6 +638,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (pressed & PSP_CTRL_LTRIGGER) move_focus(-1, 0);
     if (pressed & PSP_CTRL_RTRIGGER) move_focus(1, 0);
     if (c && (pressed & PSP_CTRL_CROSS)) {
+        if (c->type == CT_CAMSEL || c->type == CT_CAMPIC) { fg_step(c->acc, 1); return FE_NONE; }
         if (c->type == CT_CHECK || c->type == CT_SETBTN) { fg_step(c->acc, c->ex[3] ? c->ex[3] : 1); return FE_NONE; }
         if (c->type == CT_CHRONBOX) { fg_callback("CHRONICLEOPEN", ""); return FE_NONE; }
         if (c->type == CT_CHRONICON) { char cb[16]; snprintf(cb, sizeof(cb), "CHRONICON%d", c->ex[0]); fg_callback(cb, ""); return FE_NONE; }

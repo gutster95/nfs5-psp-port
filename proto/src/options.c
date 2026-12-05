@@ -14,7 +14,12 @@ typedef struct { const char *acc; int v; } Level;
 static Level s_lvl[5] = {{"Audio.MusicLevel", 0x7f}, {"Audio.SfxLevel", 0x7f}, {"Audio.EngineLevel", 0x7f},
                          {"Audio.SpeechLevel", 0x7f}, {"Audio.AmbientLevel", 0x7f}};
 static int s_mode, s_quality, s_cd_opt, s_cd_view;
-int g_opt_view = 1;   /* Graphics.ViewDistance: index into the race's view distance list (300/500/800/1200 m) */
+int g_opt_view = 1;
+/* cameras page (cameras.lay, FECameraSelect 0x4bf2a0 / FECameraPicture 0x4bf730): a select makes its slot the
+   current one (Camera.Current); a picture puts its view into the current slot (0x4bf920) and is highlighted
+   while any slot uses it. Defaults as config key 0x148: views 0, 1, 2, 3. */
+int g_cam_slots[4] = {0, 1, 2, 3};
+static int s_cam_cur;   /* Graphics.ViewDistance: index into the race's view distance list (300/500/800/1200 m) */
 static char s_path[320];
 
 static int acc_eq(const char *acc, const char *name) {
@@ -38,6 +43,7 @@ void options_save(void) {
     fprintf(f, "Audio.Mode %d\nAudio.Quality %d\nCDPlayer.Options %d\nCDPlayer.View %d\nGraphics.ViewDistance %d\n", s_mode,
             s_quality, s_cd_opt, s_cd_view, g_opt_view);
     for (int i = 0; i < DISP_N; i++) fprintf(f, "Display %d %d\n", i, g_disp[i]);
+    for (int i = 0; i < 4; i++) fprintf(f, "Camera.%d %d\n", i + 1, g_cam_slots[i]);
     fclose(f);
 }
 
@@ -57,6 +63,7 @@ void options_init(const char *base) {
             if (!strcmp(k, "CDPlayer.Options")) s_cd_opt = a & 1;
             if (!strcmp(k, "CDPlayer.View")) s_cd_view = a & 1;
             if (!strcmp(k, "Graphics.ViewDistance")) g_opt_view = a & 3;
+            if (!strncmp(k, "Camera.", 7) && k[7] >= '1' && k[7] <= '4') g_cam_slots[k[7] - '1'] = a & 3;
         }
         fclose(f);
     }
@@ -120,6 +127,33 @@ int options_step(const char *acc, int d) {
     if (acc_eq(acc, "Audio.Quality")) { s_quality = (s_quality + d + 3) % 3; options_save(); return 1; }
     if (acc_eq(acc, "Graphics.ViewDistance")) { g_opt_view = (g_opt_view + d + 4) & 3; options_save(); return 1; }
     if (acc_eq(acc, "CDPlayer.Title")) { music_play("menu"); return 1; }
+    if (!strncmp(acc, "CamSel(", 7)) { s_cam_cur = atoi(acc + 7) & 3; return 1; }
+    if (!strncmp(acc, "CamPic(", 7)) { g_cam_slots[s_cam_cur] = atoi(acc + 7) & 3; options_save(); return 1; }
+    return 0;
+}
+
+int options_draw_ctl(const FeCtl *c, int focused) {
+    if (c->type == CT_CAMSEL) {   /* the slot's box: highlighted while current, showing its view's number */
+        int k = c->ex[0] & 3, cur = k == s_cam_cur;
+        fe_rect(c->x, c->y, c->w, c->h, cur ? 0xC00090D0 : 0x80000000);
+        char b[8];
+        snprintf(b, sizeof(b), "%d", g_cam_slots[k] + 1);
+        fe_text(4, c->x + c->w / 2, c->y + 1, b, focused ? 0xFF00BBFF : 0xFFFFFFFF, 1);
+        return 1;
+    }
+    if (c->type == CT_CAMPIC) {   /* outline: the current slot's view bright, views of other slots dim */
+        int k = c->ex[0] & 3, used = 0;
+        for (int i = 0; i < 4; i++) if (g_cam_slots[i] == k) used = 1;
+        uint32_t col = g_cam_slots[s_cam_cur] == k ? 0xFF00BBFF : used ? 0xFF006080 : 0;
+        if (focused) col = 0xFFFFFFFF;
+        if (col) {
+            fe_rect(c->x - 2, c->y - 2, c->w + 4, 2, col);
+            fe_rect(c->x - 2, c->y + c->h, c->w + 4, 2, col);
+            fe_rect(c->x - 2, c->y, 2, c->h, col);
+            fe_rect(c->x + c->w, c->y, 2, c->h, col);
+        }
+        return 1;
+    }
     return 0;
 }
 

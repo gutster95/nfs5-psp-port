@@ -276,10 +276,43 @@ static void place_traffic(void) {
         a->lane_now = dir > 0 ? -2.6f : 2.6f;
     }
 }
-static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1, g_cam_mode = 0;
+static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1;
 static float g_cam[3];
-static float g_front_z;   /* player car: front end of the body (model z), for the bumper camera */
 static int g_cam_valid;
+/* the player's camera: TRIANGLE steps through the four slots of the options' camera page (Camera.1..4, config
+   key 0x148 -> 0x658294, cycled by 0x465a60); a slot holds camera view 0..3 */
+static int g_cam_slot;
+static int g_at_cam = -1;   /* autotest: the view of camera slot 1 */
+static float g_dcam[MAX_CARS][6];   /* per car: drivercampos (right, up, forward from the centre) + drivercamrot */
+
+/* camera mode table: offset (right, up, forward from the car centre) at 0x5cf610 + 16 * mode, a word at +0xc.
+   Names from 0x5d6470: 0 BumperCam, 1 BumperCam2 (the driver's eye: its offset is replaced by the player car's
+   drivercampos, its orientation by drivercamrot, 0x4642xx), 2..4 TailCam0..2, 5..7 HeliCam0..2, 8 ShotgunCam2,
+   9 ShotgunCam3. The options' camera pictures (optart.fsh) show views 0..3: bumper, cockpit, near and far chase. */
+#define CAM_NMODES 10
+static const float CAM_OFS[CAM_NMODES][3] = {{0, 0.4f, 0.9f},   {0, 0.4f, 0.9f},  {0, 1.15f, -3.3f}, {0, 1.35f, -4.5f},
+                                             {0, 1.15f, -4.8f}, {0, 2.0f, -6.0f}, {0, 2.0f, -6.0f},  {0, 4.9f, -6.7f},
+                                             {-1.75f, 0.25f, -3.75f}, {0, 1.53f, 4.1f}};
+
+/* data/cars/drivercam.txt (tools/convert.py driver_cams): the body style's line, else the model's default */
+static void load_driver_cam(int i, const char *model, int style) {
+    static const float def[6] = {-0.35f, 0.4f, -0.15f, 3.0f, 0, 0};
+    memcpy(g_dcam[i], def, sizeof(def));
+    char p[320], line[160], mn[32];
+    snprintf(p, sizeof(p), "%sdata/cars/drivercam.txt", g_base);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        int k;
+        float v[6];
+        if (sscanf(line, "%31s %d %f %f %f %f %f %f", mn, &k, &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) != 8) continue;
+        if (strcmp(mn, model)) continue;
+        if (k == style || (k == -1 && !found)) { memcpy(g_dcam[i], v, sizeof(v)); found = k == style ? 2 : 1; }
+        if (found == 2) break;
+    }
+    fclose(f);
+}
 
 /* memory the game can still allocate (KB): allocate 256 KB blocks until malloc fails, touch them, free them.
    (The kernel's free-memory figure does not count what the heap already owns.) */
@@ -439,10 +472,7 @@ static int load_race(const Setup *su, char *err, int errn) {
         memset(&g_veh[i], 0, sizeof(g_veh[i]));
         g_veh[i].p = &g_params[i];
         car_wheels_from_model(m, g_veh[i].wg);
-        if (i == 0) {   /* front end of the player's body (model space: front = +z) */
-            g_front_z = 0;
-            for (int k = 0; k < m->nverts; k++) if (m->verts[k].z > g_front_z) g_front_z = m->verts[k].z;
-        }
+        load_driver_cam(i, g_cars[names[i]], cat >= 0 ? fg_car_style(cat) : 0);
         g_nmodels++;
     }
     e = road_build(&g_road, &g_track);
@@ -530,6 +560,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "music ", 6)) a->music = atoi(line + 6);
         else if (!strncmp(line, "traffic ", 8)) a->traffic = atoi(line + 8);
         else if (!strncmp(line, "direction ", 10)) a->direction = atoi(line + 10);
+        else if (!strncmp(line, "camera ", 7)) g_at_cam = atoi(line + 7) & 3;   /* view of camera slot 1 */
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
@@ -575,31 +606,61 @@ static void player_input(const SceCtrlData *pad, Vehicle *v) {
     v->handbrake = (pad->Buttons & PSP_CTRL_CIRCLE) ? 1.0f : 0.0f;
 }
 
-/* chase / far / bumper camera with a smoothed position */
-static void camera(const Vehicle *v, float dt, float *eye, float *at) {
-    float sy = sinf(v->yaw), cy = cosf(v->yaw);
-    float target[3];
-    if (g_cam_mode == 2) {
-        /* at the front bumper, so the own body is behind the camera (at 0.3 m the view was inside the car) */
-        float fz = g_front_z > 0.5f ? g_front_z + 0.15f : 2.3f;
-        eye[0] = v->px + sy * fz; eye[1] = v->py + 0.75f; eye[2] = v->pz + cy * fz;
-        at[0] = v->px + sy * 20.0f; at[1] = v->py + 0.9f; at[2] = v->pz + cy * 20.0f;
+/* camera of car i in mode `mode` (CAM_OFS). Offsets are in the original car frame (right, up, forward) from the
+   body centre (render pose + half height along the up axis; render axes: model x = -right). Mode 0 is the
+   bumper, mode 1 the driver's eye (drivercampos, pitched down by drivercamrot x degrees); both roll with the
+   car. The others
+   follow the heading with a smoothed position and look ahead of the car. */
+static void camera(int i, int mode, float dt, float *eye, float *at, float *up) {
+    const Vehicle *v = &g_veh[i];
+    /* render pose (bottom of the box + axes); before the first interpolation (autotest spots) the step's pose,
+       else the heading alone */
+    float ax[3][3], c[3];
+    const float (*src)[3] = v->rax[1][1] > 0.1f ? v->rax : v->cax[1][1] > 0.1f ? v->cax : NULL;
+    if (src) memcpy(ax, src, sizeof(ax));
+    else {
+        float s0 = sinf(v->yaw), c0 = cosf(v->yaw);
+        float d[3][3] = {{c0, 0, -s0}, {0, 1, 0}, {s0, 0, c0}};
+        memcpy(ax, d, sizeof(ax));
+    }
+    const float base[3] = {v->px, v->py, v->pz};
+    for (int a = 0; a < 3; a++) c[a] = base[a] + v->p->half[1] * ax[1][a];
+    up[0] = 0; up[1] = 1; up[2] = 0;
+    if (mode == 0 || mode == 1) {   /* fixed to the body: bumper, driver's eye */
+        float bump[6] = {CAM_OFS[0][0], CAM_OFS[0][1], CAM_OFS[0][2], 0, 0, 0};
+        const float *d = mode == 1 ? g_dcam[i] : bump;
+        float pr = d[3] * 3.14159265f / 180.0f, cp = cosf(pr), sp = sinf(pr);
+        for (int a = 0; a < 3; a++) {
+            eye[a] = c[a] - d[0] * ax[0][a] + d[1] * ax[1][a] + d[2] * ax[2][a];
+            float f = ax[2][a] * cp - ax[1][a] * sp;
+            at[a] = eye[a] + f * 20.0f;
+            up[a] = ax[1][a];
+        }
         g_cam_valid = 0;
         return;
     }
-    float dist = g_cam_mode ? 9.5f : 6.0f, h = g_cam_mode ? 3.2f : 1.9f;
-    target[0] = v->px - sy * dist; target[1] = v->py + h; target[2] = v->pz - cy * dist;
+    if (mode < 0 || mode >= CAM_NMODES) mode = 2;
+    const float *o = CAM_OFS[mode];
+    float sy = sinf(v->yaw), cy = cosf(v->yaw);   /* heading: forward (sy, 0, cy), right (-cy, 0, sy) in render space */
+    float target[3] = {c[0] + o[0] * -cy + o[2] * sy, c[1] + o[1], c[2] + o[0] * sy + o[2] * cy};
+    float dist = sqrtf(o[0] * o[0] + o[2] * o[2]);
+    if (mode == 9) {   /* ShotgunCam3: ahead of the car, looking back at it */
+        memcpy(eye, target, sizeof(target));
+        at[0] = c[0]; at[1] = c[1] + 0.3f; at[2] = c[2];
+        g_cam_valid = 0;
+        return;
+    }
     float k = dt * 7.0f;
     if (k > 1 || !g_cam_valid) k = 1;
     for (int a = 0; a < 3; a++) g_cam[a] += (target[a] - g_cam[a]) * k;
     /* keep the distance (the lag would otherwise stretch the camera at speed) */
-    float dx = g_cam[0] - v->px, dz = g_cam[2] - v->pz, l = sqrtf(dx * dx + dz * dz);
-    if (l > 1e-3f) { g_cam[0] = v->px + dx / l * dist; g_cam[2] = v->pz + dz / l * dist; }
+    float dx = g_cam[0] - c[0], dz = g_cam[2] - c[2], l = sqrtf(dx * dx + dz * dz);
+    if (l > 1e-3f && dist > 0.1f) { g_cam[0] = c[0] + dx / l * dist; g_cam[2] = c[2] + dz / l * dist; }
     g_cam_valid = 1;
     memcpy(eye, g_cam, sizeof(g_cam));
     /* keep the camera out of walls and hills: pull it towards the car in front of the first wall, then above
        the ground (the smoothed position g_cam is kept, so it glides back once the view is free) */
-    float piv[3] = {v->px, v->py + 1.2f, v->pz};
+    float piv[3] = {c[0], c[1] + 0.6f, c[2]};
     float t = road_ray(&g_road, piv, eye);
     if (t < 1.0f) {
         float len = sqrtf((eye[0] - piv[0]) * (eye[0] - piv[0]) + (eye[2] - piv[2]) * (eye[2] - piv[2]));
@@ -868,7 +929,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             if (g_hud != 2 && su->manual && (pressed & PSP_CTRL_LTRIGGER)) g_veh[0].shift_req = -1;
             if (g_hud != 2 && su->manual && (pressed & PSP_CTRL_RTRIGGER)) g_veh[0].shift_req = 1;
             if (pressed & PSP_CTRL_SELECT) g_hud = (g_hud + 1) % 3;
-            if (pressed & PSP_CTRL_TRIANGLE) { g_cam_mode = (g_cam_mode + 1) % 3; g_cam_valid = 0; }
+            if (pressed & PSP_CTRL_TRIANGLE) { g_cam_slot = (g_cam_slot + 1) & 3; g_cam_valid = 0; }
             if (g_hud == 2 && (pressed & PSP_CTRL_RTRIGGER) && me_active()) {
                 sceGuSync(0, 0);
                 sceKernelDcacheWritebackInvalidateAll();
@@ -996,7 +1057,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
 
         /* ---- camera ---- */
         float vd = g_vd_list[g_view];
-        float eye[3], look[3], fovy = 55.0f;
+        float eye[3], look[3], up[3] = {0, 1, 0}, fovy = 55.0f;
+        int cam_mode = g_at_cam >= 0 && !g_cam_slot ? g_at_cam : g_cam_slots[g_cam_slot & 3];
+        /* the driver's view: the player's car is not drawn (no interior model yet) */
+        int hide = !replaying && cam_mode <= 1 ? 0 : replaying && g_rs.rp_cam == 5 ? g_rs.rp_watch : -1;
         if (replaying) {
             const Vehicle *wv = &g_veh[g_rs.rp_watch];
             float hfov;
@@ -1005,13 +1069,15 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 fovy = 2.0f * atanf(tanf(hfov * 0.5f * 3.14159265f / 180.0f) * SCR_H / SCR_W) * 180.0f / 3.14159265f;
                 g_cam_valid = 0;
             } else {
-                int cm = g_cam_mode;
-                g_cam_mode = g_rs.rp_cam ? g_rs.rp_cam - 1 : 0;
-                camera(wv, g_rs.rp_pause ? 0 : dt, eye, look);
-                g_cam_mode = cm;
+                /* the original replay set (0x5cc654) where the mode is known: TailCam2, HeliCam1, ShotgunCam2,
+                   BumperCam */
+                /* the original replay set 0x5cc654 without the circle/spline/reverse cameras: TV, ShotgunCam2,
+                   ShotgunCam3, HeliCam1, TailCam2, BumperCam (TailCam2 while no TV camera is active) */
+                static const int rp_modes[RP_NCAMS] = {4, 8, 9, 6, 4, 0};
+                camera(g_rs.rp_watch, rp_modes[g_rs.rp_cam % RP_NCAMS], g_rs.rp_pause ? 0 : dt, eye, look, up);
             }
-        } else camera(&g_veh[0], dt, eye, look);
-        float up[3] = {0, 1, 0}, proj[16];
+        } else camera(0, cam_mode, dt, eye, look, up);
+        float proj[16];
         int b = frame & 1;
         SceneIn *inp = &in_buf[b];
 #define in (*inp)
@@ -1026,7 +1092,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         in.textures = 1;
         in.ncars = 0;
         for (int i = 0; i < ncars_active; i++) {
-            if (g_veh[i].out) continue;   /* knocked out */
+            if (g_veh[i].out || i == hide) continue;   /* knocked out / in-car view */
             int k = in.ncars++;
             in.cars[k].model = &g_models[i];
             in.cars[k].clut = g_cluts[i];
@@ -1044,7 +1110,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             float vol = near ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
             float pan = near ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             if (g_mirror) pan = -pan;
-            int mode = i ? 1 : g_cam_mode == 2 && !replaying ? 2 : 0;
+            int mode = i ? 1 : cam_mode == 1 && !replaying ? 2 : 0;   /* cockpit tables in the driver's view */
             audio_set_voice(i, g_bank[i], mode, v->rpm, v->p->redline, v->throttle, frozen || v->out ? 0 : vol, pan,
                             v->slip * 2.0f);
             float sc = v->wall_time > 0 ? fabsf(v->speed) / 20.0f : 0;
@@ -1087,7 +1153,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                     fprintf(f, "ME timeout: track=%s car0=%s cars=%d frame=%d seq=%lu done=%lu alive=%lu->%lu view=%.0f "
                                "cam=%d player=(%.1f %.1f %.1f) slice=%d\n",
                             g_track.name, g_models[0].name, in.ncars, frame, me_seq(), me_done(), a0, me_alive(),
-                            in.view_dist, g_cam_mode, g_veh[0].px, g_veh[0].py, g_veh[0].pz, g_veh[0].path_idx);
+                            in.view_dist, cam_mode, g_veh[0].px, g_veh[0].py, g_veh[0].pz, g_veh[0].path_idx);
                     for (int i = 0; i < in.ncars; i++)
                         fprintf(f, "  car%d %s pos=(%.1f %.1f %.1f) dverts=%d\n", i, g_models[i].name, in.cars[i].m[12],
                                 in.cars[i].m[13], in.cars[i].m[14], in.cars[i].dverts != 0);

@@ -2,6 +2,7 @@
  * (the in-race screens use the game's hud.loc strings, stored in strings.str at HUD_STR + id). */
 #ifndef RACE_H
 #define RACE_H
+#define RP_NCAMS 6   /* replay cameras: TV + five of the original set */
 #include "game.h"
 
 #define HUD_STR 100000

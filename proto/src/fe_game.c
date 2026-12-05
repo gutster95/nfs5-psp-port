@@ -564,6 +564,7 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     default:
         if (factory_draw_ctl(c)) break;
         if (showcase_draw_ctl(c)) break;
+        if (options_draw_ctl(c, focused)) break;
         if (chronicle_draw_ctl(c, focused)) break;
         career_draw_ctl(c, focused);
         break;

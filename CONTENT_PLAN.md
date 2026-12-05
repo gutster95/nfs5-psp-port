@@ -36,7 +36,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Car setup: brake bias, toe, suspension, shocks, ride height, gear ratios, tyre pressure, downforce (carsetup.lay + gearratio.lay panel; FE record +0x6d0 17 floats, save/load copy +0x714; config keys 0x227..0x238 -> res+0xf0..0x140; profile NF5S v4 per owned car)
 - [x] Damage affecting handling (original zones; with parts: original damage helpers 0x4938a0..0x493bc0)
 - [x] Track records as the original: 8 per track in a copy of nfs5.trk in save/ (+0x1b0, 0x4c-byte entries), best lap on circuits / race time point-to-point, not in Evolution/Factory, trackrecords screen + reset (0x4fae20/0x4fafc0/0x4fb1a0)
-- [~] Cameras (original set incl. cockpit/interior view) open; race HUD done: original dials per car, map, opponent
+- [~] Cameras: original modes/offsets, 4 slots + options camera page, driver eye per car (.tpg), replay set; interior model for the cockpit view open; race HUD done: original dials per car, map, opponent
       list, splits, damage, place digits and the Display.* options (rear view mirror open)
 - [x] Replays: recorded every race (pose samples at 20 Hz instead of the original's input log + re-simulation), "view replay" / "save replay" in the race summary, load replay screen (list, load, delete with confirmation), viewer with the tracks' TV cameras (<track>_cameras.scn, trigger -> camera as 0x413b80/0x413960), chase/far/bumper cameras, pause, speed x0.25..x2, observe next/previous car
 - [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Open: trim/stripe packages, interior colour, roof down (CABRIODOWN)

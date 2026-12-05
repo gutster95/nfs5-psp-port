@@ -135,4 +135,7 @@ int options_step(const char *acc, int d);
 float options_value(const char *acc);
 int options_callback(const char *cb);
 extern int g_opt_view;
+/* the player's four camera slots (Camera.1..4: camera view 0..3 = BumperCam, BumperCam2, TailCam0, TailCam1) */
+extern int g_cam_slots[4];
+int options_draw_ctl(const FeCtl *c, int focused);
 #endif

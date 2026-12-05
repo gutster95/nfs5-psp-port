@@ -37,7 +37,7 @@ PSP_FONTS = sorted(set(FONT_MAP.values()))
 
 # controls drawn into the static background
 STATIC = {'NFS5.PICTURE', 'NFS5.GOURAUDBOX', 'NFS5.Rectangle', 'NFS5.OutlineRectangle',
-          'NFS5.GLINTYLINE', 'NFS5.GlintyRectangle', 'NFS5.PANEL'}
+          'NFS5.GLINTYLINE', 'NFS5.GlintyRectangle', 'NFS5.PANEL', 'NFS5.CAMERAPICTURE'}
 
 
 def find(root, *parts):
@@ -189,6 +189,10 @@ def draw_static(img, c, art):
         if f & 2:
             im = im.transpose(Image.FLIP_TOP_BOTTOM)
         img.alpha_composite(im, (x, y)) if -im.width < x < 640 and -im.height < y < 480 else None
+    elif t == 'NFS5.CAMERAPICTURE':   # the picture is static; the selection outline is drawn at runtime
+        im = art.shape('optart.fsh', int(c.get('picturenum', '0') or 0))
+        if im is not None:
+            img.alpha_composite(im, (x, y))
     elif t == 'NFS5.GOURAUDBOX':
         if w <= 0 or h <= 0:
             return
@@ -408,8 +412,14 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             ex[0] = int(v) if v.isdigit() else -1
         text = c.get('text', '') if t == 1 and sid < 0 else ''
         acc = c.get('accessor', c.get('boolaccessor', '')) or text
-        if t == 33:   # camera picture: its camera number from the string id field
-            acc = str(sid)
+        if t == 33:   # camera picture (optart.fsh shape picturenum, baked into the background): camera view k
+            k = int(c.get('picturenum', '0') or 0)
+            ex[0], acc = k, 'CamPic(%d)' % k
+            w, hh = 127, 96
+        if t == 34:   # camera select: player camera slot accessornum (Camera.1..4)
+            k = int(c.get('accessornum', '0') or 0)
+            ex[0], acc = k, 'CamSel(%d)' % k
+            w, hh = int(c.get('width', '36') or 36), int(c.get('height', '18') or 18)
         flags = medium & 0xff
         recs.append(CTL.pack(t, font, align, flags, round(x * SX), round(y * SY), round(w * SX), round(hh * SY),
                              sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], c.get('callback', '').encode('latin-1')[:31],

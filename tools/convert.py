@@ -303,6 +303,46 @@ def car_paints(root, car):
     return out[:8] or [(200, 30, 30, 255)]
 
 
+def driver_cams(root, out_path):
+    """cars/drivercam.txt: the in-car camera (camera mode 0, BumperCam) per model from the .tpg [header]:
+    drivercampos / drivercamrot, overridden per body style k by drivercamposstyle<k> / drivercamrotstyle<k>.
+    Lines "<model> <k|-1> px py pz rx ry rz" (-1 = default). Position in the original car frame (right, up,
+    forward) from the car's centre; rotation in degrees (x = pitch down)."""
+    cdir = os.path.join(root, 'GameData', 'CarModel')
+    lines = []
+    for fn in sorted(os.listdir(cdir)):
+        if not fn.lower().endswith('.tpg'):
+            continue
+        kv = {}
+        sec = ''
+        for ln in open(os.path.join(cdir, fn), encoding='latin1'):
+            ln = ln.strip()
+            if ln.startswith('['):
+                sec = ln.lower()
+            elif sec == '[header]' and '=' in ln:
+                k, v = ln.split('=', 1)
+                kv[k.strip().lower()] = v.strip()
+        model = fn[:-4].lower()
+        def vec(key):
+            try:
+                return [float(x) for x in kv[key].split(',')[:3]]
+            except (KeyError, ValueError):
+                return None
+        styles = sorted({int(k[len('drivercamposstyle'):]) for k in kv if k.startswith('drivercamposstyle')} |
+                        {int(k[len('drivercamrotstyle'):]) for k in kv if k.startswith('drivercamrotstyle')})
+        base_p, base_r = vec('drivercampos'), vec('drivercamrot') or [0.0, 0.0, 0.0]
+        if base_p:
+            lines.append('%s -1 %s' % (model, ' '.join('%.6f' % x for x in base_p + base_r)))
+        for k in styles:
+            p = vec('drivercamposstyle%d' % k) or base_p
+            r = vec('drivercamrotstyle%d' % k) or base_r
+            if p:
+                lines.append('%s %d %s' % (model, k, ' '.join('%.6f' % x for x in p + r)))
+    with open(out_path, 'w') as f:
+        f.write(chr(10).join(lines) + chr(10))
+    return len(lines)
+
+
 def body_styles(root):
     """Body style per catalogue variant: FEData/Data/nfs5.car records (0x670 bytes), model name at +0x7f,
     style index at +0x1c0 (u16; .tpg section style<k+1>, sent to the game as .BODYSTYLE). {model: {k, ...}}"""
@@ -658,6 +698,7 @@ def main():
             # and the replay TV cameras (<track>_cameras.scn): replay.c
             if (f.lower().startswith(t.lower() + '_st') or f.lower() == t.lower() + '_cameras.scn') and f.lower().endswith('.scn'):
                 shutil.copyfile(os.path.join(tdir, f), os.path.join(out, 'tracks', f.lower()))
+    print('driver cameras', driver_cams(root, os.path.join(out, 'cars', 'drivercam.txt')), flush=True)
     used = body_styles(root)
     for c in cars if not coll_only else []:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)

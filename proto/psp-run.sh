@@ -30,10 +30,12 @@ traffic %s
 tracks %s
 car %s
 seconds 20
+camera 2
 ' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993
+camera 2
 ' "${TRACKS:-all}" > "$HOST/autotest.txt" ;;
   *) rm -f "$HOST/autotest.txt" ;;
 esac

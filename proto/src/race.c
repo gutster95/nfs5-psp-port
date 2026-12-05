@@ -123,7 +123,7 @@ int race_input(Race *r, unsigned pressed) {
     if (r->ui == RUI_REPLAY) {
         /* replay viewer: TRIANGLE camera, CROSS pause, up/down speed, L/R observe the previous/next car,
            CIRCLE/START back to the summary */
-        if (pressed & PSP_CTRL_TRIANGLE) r->rp_cam = (r->rp_cam + 1) % 4;
+        if (pressed & PSP_CTRL_TRIANGLE) r->rp_cam = (r->rp_cam + 1) % RP_NCAMS;
         if (pressed & PSP_CTRL_CROSS) r->rp_pause ^= 1;
         if ((pressed & PSP_CTRL_UP) && r->rp_speed < 3) r->rp_speed++;
         if ((pressed & PSP_CTRL_DOWN) && r->rp_speed > 0) r->rp_speed--;
