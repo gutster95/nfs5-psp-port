@@ -885,6 +885,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         g_rs.best[0], 10);
                 fflush(g_felog);
             }
+            {   /* one shot on the grid during the countdown (the cars must be visible) */
+                static int cd_shot;
+                if (g_rs.state == RS_COUNTDOWN && g_rs.t > 1.5f && !cd_shot && prev_fb >= 0) { save_bmp("shot_fe_countdown.bmp", prev_fb); cd_shot = 1; }
+            }
             if (g_fe_auto_frames % 900 == 0 && prev_fb >= 0) {
                 char nm[32]; snprintf(nm, sizeof(nm), "shot_fe_race%03d.bmp", g_fe_auto_frames / 900); save_bmp(nm, prev_fb);
             }

@@ -152,7 +152,8 @@ void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut) {
     int cr = colour & 255, cg = (colour >> 8) & 255, cb = (colour >> 16) & 255;
     for (int i = 0; i < t->npaint; i++) {
         int l = t->pal[i] & 255;
-        int r = cr * l / 128, g = cg * l / 128, b = cb * l / 128;
+        /* half strength: the grey trim takes the colour's hue without turning into a solid colour */
+        int r = (cr * l / 128 + l) >> 1, g = (cg * l / 128 + l) >> 1, b = (cb * l / 128 + l) >> 1;
         /* near white (gauge faces, chrome highlights on the same pages) keeps its grey */
         int w = l <= 215 ? 256 : l >= 245 ? 0 : (245 - l) * 256 / 30;
         r = (r * w + l * (256 - w)) >> 8;

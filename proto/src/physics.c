@@ -264,6 +264,9 @@ static void place_orig(Vehicle *v, const Track *t, const float pos[3], const flo
     sync(v);
     memcpy(v->ppos, v->cpos, sizeof(v->ppos));
     memcpy(v->pax, v->cax, sizeof(v->pax));
+    /* render pose = the placed pose (cars held on the grid are drawn before the first physics step) */
+    memcpy(v->rpos, v->cpos, sizeof(v->rpos));
+    memcpy(v->rax, v->cax, sizeof(v->rax));
     v->yaw = atan2f(v->cax[2][0], v->cax[2][2]);
     if (slice < 0) slice = nearest_slice(t, v->px, v->pz);
     v->path_idx = slice;

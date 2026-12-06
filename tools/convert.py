@@ -484,7 +484,7 @@ def build_car(root, car, out_path, style_idx=0):
             if L == 'int' and p['part'].startswith('Steer'):
                 part, pivot = 5, steer_pivot          # part 5: steering wheel
                 extra = struct.unpack('<I', struct.pack('<f', steer_tilt))[0]
-            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith('DriverBody') or 'Arm' in p['part'] or
+            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
                                         p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS) else 0)
             batches.append(struct.pack('<IIhHBB2x3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
                                        *pivot, extra))
