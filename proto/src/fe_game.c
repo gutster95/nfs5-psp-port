@@ -488,9 +488,12 @@ int fg_enabled(const FeCtl *c) {
     return career_enabled(c);
 }
 
+static float s_cred_y;   /* credits scroll position (below) */
+
 void fg_enter(const char *screen, const char *cblist) {
     (void)cblist;
     build_lists();
+    if (!strcmp(screen, "credits")) s_cred_y = -1;   /* start: the first line at the bottom of the oval */
     if (!strcmp(screen, "knockout")) g_ko.active = 0;   /* back at the setup: the series is over */
     if (!strcmp(screen, "loadreplay")) rpl_scan();
     career_enter(screen);
@@ -499,8 +502,49 @@ void fg_enter(const char *screen, const char *cblist) {
 
 int fg_can_race(const char *screen) { return factory_can_race(screen) || career_can_race(screen); }
 
+/* ------------------------------------------------------------------ credits (credits.lay)
+   The original's credits are festrings 6000..6467: '#' section title, '!' role, other lines names. They scroll
+   up through the screen's movie oval; forwards / backwards jump a page. */
+#define CRED_FIRST 6000
+#define CRED_LAST 6467
+static int s_cred_page;  /* pending page jump (+1 / -1) */
+
+static void credits_draw(const FeCtl *c) {
+    int lh = fe_font_line(5) + 1, n = CRED_LAST - CRED_FIRST + 1;
+    int h = c->h, total = n * lh + h;
+    if (s_cred_y < 0) {   /* skip the empty strings before the first line */
+        int k = 0;
+        while (k < n && !fe_str(CRED_FIRST + k)[0]) k++;
+        s_cred_y = (float)(k * lh);
+    }
+    s_cred_y += 0.5f + s_cred_page * (h - 2 * lh);
+    s_cred_page = 0;
+    if (s_cred_y < 0) s_cred_y += total;
+    if (s_cred_y >= total) s_cred_y = 0;
+    for (int i = 0; i < n; i++) {
+        int y = c->y + h - (int)s_cred_y + i * lh;
+        if (y < c->y + 2 || y > c->y + h - lh - 2) continue;
+        const char *t = fe_str(CRED_FIRST + i);
+        if (!t[0]) continue;
+        uint32_t col = 0xFFFFFFFF;
+        if (t[0] == '#') { col = 0xFF00C0FF; t++; }        /* section: amber */
+        else if (t[0] == '!') { col = 0xFF80D0FF; t++; }   /* role: light amber */
+        /* fade at the top and bottom edges of the oval */
+        int d = y - c->y < c->y + h - y ? y - c->y : c->y + h - y;
+        int a = d < 3 * lh ? 255 * d / (3 * lh) : 255;
+        fe_text(5, c->x + c->w / 2, y, t, (col & 0xFFFFFF) | (uint32_t)a << 24, 1);
+    }
+}
+
+static int credits_callback(const char *cb) {
+    if (!strcmp(cb, "CREDSFWD")) { s_cred_page = 1; return -1; }
+    if (!strcmp(cb, "CREDSBACK")) { s_cred_page = -1; return -1; }
+    return CB_UNKNOWN;
+}
+
 int fg_callback(const char *cb, const char *dest) {
     if (!cb[0]) return dest[0] ? career_goto(dest) : FE_NONE;
+    if (credits_callback(cb) != CB_UNKNOWN) return -1;
     int r = factory_callback(cb);
     if (r != CB_UNKNOWN) return r;
     r = options_callback(cb);
@@ -584,6 +628,9 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
     (void)focused;
     char buf[96];
     switch (c->type) {
+    case CT_MOVIE:
+        if (!strcmp(fe_screen(), "credits")) credits_draw(c);
+        break;
     case CT_CAR3D: {   /* the selected car turning in its paint (car3d.c); in a room it stands in the room */
         if (s_room_active) break;
         uint32_t paint = 0;

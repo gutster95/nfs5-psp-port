@@ -65,11 +65,12 @@ Status: [ ] open, [~] partial, [x] done.
       media (`FEData/Chron/<p|m><CBADE><yy><n><a..>.fsh`, 0x5074a0) in the box and the viewer. Open: videos (MAD)
 - [x] Showcase (per-car photos `FEData/Showcase/<+0xe3>.fsh`, stats `FEData/Locale/<+0x4d>.loc`; tabbed pages
       sc_<leaf>; from dealer, used cars and garage) and car compare (record +0x324: 5 ratings 0..100)
-- [~] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);
+- [x] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);
       audio levels drive the mixer/music, Display.* HUD options, view distance, PSP button map; saved in
       `save/options.cfg`. CD player: playlist of the in-race songs (available/play list, add/remove/clear/reset,
       continuous or random order, view elapsed/remaining/total remaining, play/stop/skip); races play the
-      playlist as in the original (config key 0x3c, 0x4155f4). Open: credits
+      playlist as in the original (config key 0x3c, 0x4155f4). Credits: festrings 6000..6467 ('#' section, '!' role)
+      scroll through the movie oval, forwards/backwards jump a page (buttons found by name ID_CREDSFWD/BACK)
 - [ ] Movies (`FEData/Movies/*.mad`, EA MAD) — needs a converter path
 
 ## Not planned

@@ -421,8 +421,11 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             ex[0], acc = k, 'CamSel(%d)' % k
             w, hh = int(c.get('width', '36') or 36), int(c.get('height', '18') or 18)
         flags = medium & 0xff
+        cb = c.get('callback', '')
+        if not cb and not c.get('destination', '') and c.get('name', '') in ('ID_CREDSFWD', 'ID_CREDSBACK'):
+            cb = c['name'][3:]   # credits.lay: the buttons are found by name (FECreditsCallBackList)
         recs.append(CTL.pack(t, font, align, flags, round(x * SX), round(y * SY), round(w * SX), round(hh * SY),
-                             sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], c.get('callback', '').encode('latin-1')[:31],
+                             sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], cb.encode('latin-1')[:31],
                              c.get('destination', '').replace('.lay', '').encode('latin-1')[:23]))
     # indicator bars without an accessor (car compare) show the value of the watch on their row
     recs = [fill_bar(r, recs) for r in recs]
