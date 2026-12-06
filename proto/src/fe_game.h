@@ -136,6 +136,8 @@ int options_text(const char *acc, char *o, int n);
 int options_step(const char *acc, int d);
 float options_value(const char *acc);
 int options_callback(const char *cb);
+int options_list(const char *acc, int i, char *o, int n);   /* CD player lists; -1 = not an options list */
+int options_list_sel(const char *acc, int set);             /* -2 = not an options list */
 extern int g_opt_view;
 /* the player's four camera slots (Camera.1..4: camera view 0..3 = BumperCam, BumperCam2, TailCam0, TailCam1) */
 extern int g_cam_slots[4];

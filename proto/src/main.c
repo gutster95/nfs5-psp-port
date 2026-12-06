@@ -858,7 +858,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             fflush(g_felog);
         }
     }
-    if (!at->mode || at->music) music_play("game");
+    if (!at->mode || at->music) music_play("list");   /* the CD player playlist (race start 0x4155f4) */
     else music_play("");
     MusicStats ms_dummy;
     music_stats(&ms_dummy, 1);

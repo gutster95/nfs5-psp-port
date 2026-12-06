@@ -416,6 +416,8 @@ static int replay_callback(const char *cb) {
 }
 
 int fg_list(const char *acc, int i, char *o, int n) {
+    int r = options_list(acc, i, o, n);
+    if (r >= 0) return r;
     if (acc_is(acc, "Replay.List")) {   /* file, track, length */
         if (s_nrpl < 0) rpl_scan();
         if (i >= 0 && i < s_nrpl) {
@@ -446,6 +448,8 @@ int fg_list(const char *acc, int i, char *o, int n) {
     return career_list(acc, i, o, n);
 }
 int fg_list_sel(const char *acc, int set) {
+    int r = options_list_sel(acc, set);
+    if (r >= -1) return r;
     if (acc_is(acc, "Replay.List")) {
         if (s_nrpl < 0) rpl_scan();
         if (set >= 0 && set < s_nrpl) s_rpl_sel = set;

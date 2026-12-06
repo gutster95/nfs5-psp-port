@@ -170,9 +170,18 @@ typedef struct {
     int underruns, reads;
 } MusicStats;
 int music_init(const char *base);              /* reads data/music/list.txt, starts the thread; returns tracks */
-void music_play(const char *kind);             /* next track whose id starts with kind ("game", "menu"); "" = stop */
+void music_play(const char *kind);             /* next track whose id starts with kind ("game", "menu"), "list" = the
+                                                  playlist; "" = stop */
 void music_set_volume(float v);
 const char *music_track(void);
+int music_current(void);                       /* index of the playing track, -1 = none */
+int music_count(void);
+const char *music_id(int i);                   /* "game01" */
+const char *music_title(int i);                /* "Rezidue / Morphadron" */
+int music_seconds(int i);                      /* length (reads the stream header once) */
+int music_elapsed(void);                       /* seconds of the current track played */
+void music_set_playlist(const int *ids, int n, int random);   /* kind "list" (race music) */
+void music_skip(int d);                        /* next / previous track of the current kind */
 void music_mix(int32_t *acc, int n, int out_rate);   /* audio thread */
 void music_stats(MusicStats *st, int reset);
 

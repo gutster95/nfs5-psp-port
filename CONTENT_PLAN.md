@@ -67,7 +67,9 @@ Status: [ ] open, [~] partial, [x] done.
       sc_<leaf>; from dealer, used cars and garage) and car compare (record +0x324: 5 ratings 0..100)
 - [~] Options (TRIANGLE in the front end): tabbed pages built from the Options.lay panels (`opt_<leaf>`);
       audio levels drive the mixer/music, Display.* HUD options, view distance, PSP button map; saved in
-      `save/options.cfg`. Open: camera slot selection (CAMERASELECT semantics), CD player playlist, credits
+      `save/options.cfg`. CD player: playlist of the in-race songs (available/play list, add/remove/clear/reset,
+      continuous or random order, view elapsed/remaining/total remaining, play/stop/skip); races play the
+      playlist as in the original (config key 0x3c, 0x4155f4). Open: credits
 - [ ] Movies (`FEData/Movies/*.mad`, EA MAD) — needs a converter path
 
 ## Not planned

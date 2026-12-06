@@ -10,6 +10,11 @@
  * A streaming thread (priority between the audio thread and the main thread) reads 32 KB chunks from the memory
  * stick, decodes blocks into a stereo PCM ring at the stream rate (32 kHz) and moves on to the next track of the
  * same kind at the end. The audio thread resamples the ring to 44.1 kHz in music_mix.
+ *
+ * Kind "list" plays the CD player's playlist (the original's race music: Music_SetPlaylist 0x4ae470 with the
+ * config key 0x3c NUMPLAYLISTSONGS list 0x657cb8 at the race start 0x4155f4, then Music_Play 0x4ae4d0): in order,
+ * or in random order when the playlist option says so (g_RandomPlaylist 0x657a5c); the front end's patterns
+ * ("menu") are always shuffled in the original, here they run in order.
  */
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
@@ -27,7 +32,13 @@ static const int s_xa[20] = {0, 240, 460, 392, 0, 0, -208, -220, 0, 1, 3, 4, 7, 
 
 static char s_base[256];
 static char s_ids[MAX_TRACKS][16];
+static char s_titles[MAX_TRACKS][48];
+static short s_secs[MAX_TRACKS];            /* track length in seconds, read on demand (-1 = not yet, 0 = unknown) */
 static int s_ntracks;
+static int s_pl[MAX_TRACKS], s_npl, s_pl_random;   /* playlist: track indices */
+static volatile int s_pl_pos = -1, s_skip;
+static volatile uint32_t s_track_w;                /* ring position where the current track's frames start */
+static uint32_t s_rng = 12345;
 
 static int16_t s_ring[RING * 2];
 static volatile uint32_t s_w, s_r;          /* frame counters: producer (stream thread) / consumer (mixer) */
@@ -88,11 +99,24 @@ static int fill(SceUID fd) {
     return n;
 }
 
-static int pick_track(const char *kind, int after) {
+/* next track of kind after `after` (dir +1) or before it (dir -1) */
+static int pick_track(const char *kind, int after, int dir) {
+    if (!strcmp(kind, "list")) {
+        int n = s_npl;
+        if (n <= 0) return -1;
+        int pos = s_pl_pos;
+        if (s_pl_random && n > 1 && dir > 0) {
+            s_rng = s_rng * 1103515245u + 12345u;
+            pos = pos < 0 ? (int)((s_rng >> 8) % n) : (pos + 1 + (int)((s_rng >> 8) % (n - 1))) % n;
+        } else
+            pos = pos < 0 ? (dir > 0 ? 0 : n - 1) : (pos + dir + n) % n;
+        s_pl_pos = pos;
+        return s_pl[pos];
+    }
     int k = strlen(kind);
     if (!k) return -1;
     for (int t = 1; t <= s_ntracks; t++) {
-        int i = (after + t + s_ntracks) % s_ntracks;
+        int i = ((after < 0 && dir < 0 ? 0 : after) + dir * t + s_ntracks * 2) % s_ntracks;
         if (!strncmp(s_ids[i], kind, k)) return i;
     }
     return -1;
@@ -120,15 +144,19 @@ static int music_thread(SceSize args, void *argp) {
             int newreq = gen != s_req_gen;
             gen = s_req_gen;
             if (newreq) {
+                int skip = s_skip;
+                s_skip = 0;
+                if (!skip && strcmp(kind, s_req)) s_pl_pos = -1;   /* a new kind starts at its beginning */
                 strcpy(kind, s_req);
                 s_flush = 1;   /* the mixer drops what is left of the old track */
                 for (int i = 0; i < 50 && s_flush && s_run; i++) sceKernelDelayThread(2000);
-                track = pick_track(kind, track);
+                track = pick_track(kind, track, skip < 0 ? -1 : 1);
             }
             if (fd >= 0) sceIoClose(fd);
             fd = -1;
             s_len = s_pos = 0;
             s_cur_track = track;
+            s_track_w = s_w;
             if (track >= 0) {
                 char p[320];
                 snprintf(p, sizeof(p), "%sdata/music/%s.sch", s_base, s_ids[track]);
@@ -179,7 +207,7 @@ static int music_thread(SceSize args, void *argp) {
     next_track:
         if (fd >= 0) sceIoClose(fd);
         fd = -1;
-        track = pick_track(kind, track);
+        track = pick_track(kind, track, 1);
     }
     if (fd >= 0) sceIoClose(fd);
     return 0;
@@ -192,8 +220,15 @@ int music_init(const char *base) {
     FILE *f = fopen(p, "r");
     if (!f) return -1;
     s_ntracks = 0;
-    while (s_ntracks < MAX_TRACKS && fgets(line, sizeof(line), f))
-        if (sscanf(line, "%15s", s_ids[s_ntracks]) == 1) s_ntracks++;
+    while (s_ntracks < MAX_TRACKS && fgets(line, sizeof(line), f)) {
+        int k = 0;
+        if (sscanf(line, "%15s %n", s_ids[s_ntracks], &k) != 1) continue;
+        snprintf(s_titles[s_ntracks], sizeof(s_titles[0]), "%s", line + k);
+        char *e = s_titles[s_ntracks] + strlen(s_titles[s_ntracks]);
+        while (e > s_titles[s_ntracks] && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
+        s_secs[s_ntracks] = -1;
+        s_ntracks++;
+    }
     fclose(f);
     s_run = 1;
     s_thread = sceKernelCreateThread("music", music_thread, 0x18, 0x4000, PSP_THREAD_ATTR_USER, NULL);
@@ -210,6 +245,60 @@ void music_play(const char *kind) {
 void music_set_volume(float v) { s_vol = (int)(v * 256.0f); }
 
 const char *music_track(void) { int t = s_cur_track; return t >= 0 ? s_ids[t] : "-"; }
+int music_current(void) { return s_cur_track; }
+int music_count(void) { return s_ntracks; }
+const char *music_id(int i) { return i >= 0 && i < s_ntracks ? s_ids[i] : ""; }
+const char *music_title(int i) { return i >= 0 && i < s_ntracks ? s_titles[i] : ""; }
+
+/* length in seconds from the stream header (PT tags 0x84 rate, 0x85 samples); read once per track */
+int music_seconds(int i) {
+    if (i < 0 || i >= s_ntracks) return 0;
+    if (s_secs[i] < 0) {
+        char p[320];
+        uint8_t h[128];
+        int rate = 0, ns = 0;
+        snprintf(p, sizeof(p), "%sdata/music/%s.sch", s_base, s_ids[i]);
+        SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+        int n = fd >= 0 ? sceIoRead(fd, h, sizeof(h)) : 0;
+        if (fd >= 0) sceIoClose(fd);
+        if (n > 16 && !memcmp(h, "SCHl", 4)) {
+            const uint8_t *q = h + 12, *e = h + n;
+            while (q + 2 <= e && *q != 0xFF) {
+                int tag = *q++;
+                if (tag == 0xFC || tag == 0xFD || tag == 0xFE) continue;
+                int l = *q++, v = 0;
+                for (int j = 0; j < l && q + j < e; j++) v = v << 8 | q[j];
+                if (tag == 0x84) rate = v;
+                if (tag == 0x85) ns = v;
+                q += l;
+            }
+        }
+        if (!rate) rate = 22050;   /* PT default */
+        s_secs[i] = ns > 0 ? (short)(ns / rate) : 0;
+    }
+    return s_secs[i];
+}
+
+/* seconds of the current track played so far */
+int music_elapsed(void) {
+    if (s_cur_track < 0) return 0;
+    int d = (int)(s_r - s_track_w);
+    return d > 0 ? d / (s_rate ? s_rate : 32000) : 0;
+}
+
+void music_set_playlist(const int *ids, int n, int random) {
+    int k = 0;
+    for (int i = 0; i < n && k < MAX_TRACKS; i++) if (ids[i] >= 0 && ids[i] < s_ntracks) s_pl[k++] = ids[i];
+    s_npl = k;
+    s_pl_random = random;
+    if (s_pl_pos >= k) s_pl_pos = -1;
+}
+
+/* next (d > 0) or previous (d < 0) track of the current kind */
+void music_skip(int d) {
+    s_skip = d < 0 ? -1 : 1;
+    s_req_gen++;
+}
 
 /* audio thread: add n output frames (44.1 kHz) to the stereo accumulator */
 void music_mix(int32_t *acc, int n, int out_rate) {
