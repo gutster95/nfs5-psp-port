@@ -30,7 +30,11 @@ typedef struct {
 } Track;
 
 typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t part, pad[3]; float px, py, pz; uint32_t pad2; } Batch;
-enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8 };   /* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT */
+/* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT;
+   WINDOW: CarWindow glass (left out in the driver's view) */
+enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8, BATCH_WINDOW = 32, BATCH_ROOF_UP = 64, BATCH_ROOF_DOWN = 128,
+       BATCH_DRIVER = 256 };   /* DRIVER: the driver's body and head (cockpit set; not drawn from the driver's eye) */
+/* ROOF_UP / ROOF_DOWN: convertible top up (soft top) / down (folded top), drawn by the CarInst's roof state */
 
 typedef struct {
     uint8_t *blob;
@@ -45,6 +49,7 @@ typedef struct {
     int npaints;
     uint32_t paints[8];
     float radius;
+    uint32_t int_first, int_count; /* cockpit batches (interior, driver's arms/hands; part 5 = steering wheel) */
     char name[32];
 } CarModel;
 
@@ -55,6 +60,7 @@ typedef struct {
     float m[16];                   /* model matrix, column major */
     float wm[4][16];               /* wheel matrices (batch part 1..4: FL FR RL RR) */
     const Vert *dverts;            /* deformed copy of the first ndeform vertices (damage) or 0 */
+    int roof_down;                 /* convertible with the top down: folded top, and the cockpit is drawn (LOD 0/1) */
 } CarInst;
 
 typedef struct {

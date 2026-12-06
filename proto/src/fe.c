@@ -524,6 +524,8 @@ void fe_end2d(void) {
 void fe_draw(void) {
     s_frame++;
     fe_begin2d();
+    fg_draw_room(s_cur.room, s_cur.c, s_cur.n);
+    fe_begin2d();
     draw_img(&s_cur.bg, 0, 0);
     for (int i = 0; i < s_cur.n; i++) {
         const FeCtl *c = &s_cur.c[i];

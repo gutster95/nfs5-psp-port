@@ -106,6 +106,8 @@ int car_load(CarModel *c, const char *path) {
     c->npaints = h[16];
     for (int i = 0; i < 8; i++) c->paints[i] = h[17 + i];
     memcpy(&c->radius, &h[25], 4);
+    c->int_first = h[27] & 0xFFFF; c->int_count = h[27] >> 16;
+    if (c->int_first + c->int_count > (uint32_t)c->nbatches) c->int_first = c->int_count = 0;
     base_name(c->name, path);
     sceKernelDcacheWritebackAll();
     return 0;

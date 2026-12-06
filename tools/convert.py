@@ -378,13 +378,27 @@ def build_car(root, car, out_path, style_idx=0):
         if name.startswith('WheelShadow'):
             for p in m.mesh(d, ents, m.lods(ents)[0] if m.lods(ents) else 1):
                 blended_pages.add(mats.get(p['mat'], (-1,))[0])
+    roof_flags, roof_extra, roof_drop = cm.roof_articles(d, st)
+    arts = [a for a in arts if a[0] not in roof_drop]
+    arts = arts + [a for a in roof_extra if a[0] not in {n for n, _ in arts}]
     lod_pieces = {L: cm.car_mesh(d, arts, L) for L in CAR_LODS}
+    int_pieces = cm.car_mesh(d, cm.select_interior(d, st), 1)   # cockpit (driver's view), batches after LOD 4
     copy_of = cm.copy_pages(tpg)            # the second exterior page is an identical copy: reuse the source page
     mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
     blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
     paint_pages = {copy_of.get(pg, pg) for pg in paint_pages}
     cutout_pages = {copy_of.get(pg, pg) for pg in cutout_pages} - blended_pages
-    used = {mats.get(p['mat'], (-1,))[0] for pcs in lod_pieces.values() for p in pcs}
+    used = {mats.get(p['mat'], (-1,))[0] for pcs in list(lod_pieces.values()) + [int_pieces] for p in pcs}
+    # steering wheel: turns with the steering about its column (the wheel's normal), pivot = its centre
+    steer = [p for p in int_pieces if p['part'].startswith('Steer')]
+    steer_pivot, steer_tilt = np.zeros(3), 0.0
+    if steer:
+        sp = np.concatenate([p['pos'] for p in steer]) * np.array([1, 1, -1])
+        steer_pivot = sp.mean(0)
+        ev = np.linalg.eigh(np.cov((sp - steer_pivot).T))[1][:, 0]     # smallest spread = column direction
+        if ev[2] < 0:
+            ev = -ev
+        steer_tilt = float(np.arctan2(ev[1], ev[2]))                    # column pitch in the y/z plane
     page_ids = sorted(k for k in pages if k in used)
     page_index = {k: i for i, k in enumerate(page_ids)}
     # all paintable pages share one palette, so a single paint CLUT per car instance colours all of them
@@ -415,9 +429,9 @@ def build_car(root, car, out_path, style_idx=0):
     nvert = 0
     radius = 0.0
     tris = {}
-    for L in CAR_LODS:
+    for L in CAR_LODS + ('int',):
         lod_first.append(len(batches))
-        pcs = lod_pieces[L]
+        pcs = lod_pieces[L] if L != 'int' else int_pieces
         tris[L] = 0
         for p in pcs:
             pos = p['pos'].copy()
@@ -451,11 +465,16 @@ def build_car(root, car, out_path, style_idx=0):
                 if p['part'].startswith(key):
                     part = left if pos[:, 0].mean() > 0 else right
             pivot = pos.mean(0) if part else np.zeros(3)
-            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0)
-            batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, part, *pivot, 0))
+            extra = 0
+            if L == 'int' and (p['part'].startswith('Steer') or 'Hand' in p['part'] or 'Arm' in p['part']):
+                part, pivot = 5, steer_pivot          # part 5: steering wheel (and the hands/arms on it)
+                extra = struct.unpack('<I', struct.pack('<f', steer_tilt))[0]
+            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and p['part'].startswith('DriverBody') else 0)
+            batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, part, *pivot, extra))
             nvert += n
             tris[L] += n // 3
-            radius = max(radius, float(np.linalg.norm(pos, axis=1).max()))
+            if L != 'int':
+                radius = max(radius, float(np.linalg.norm(pos, axis=1).max()))
         lod_count.append(len(batches) - lod_first[-1])
     paints = car_paints(root, car)
     texblob, bblob, vblob, dblob = b''.join(recs), b''.join(batches), b''.join(verts), b''.join(dmgs)
@@ -465,9 +484,11 @@ def build_car(root, car, out_path, style_idx=0):
     off_verts += -off_verts % 16
     off_dmg = off_verts + len(vblob)
     hdr = b'NF5C' + struct.pack('<7I', 3, len(recs), len(batches), nvert, off_pages, off_batches, off_verts)
-    hdr += struct.pack('<4I', *lod_first) + struct.pack('<4I', *lod_count)
+    int_first, int_count = lod_first[4], lod_count[4]
+    hdr += struct.pack('<4I', *lod_first[:4]) + struct.pack('<4I', *lod_count[:4])
     hdr += struct.pack('<I', len(paints)) + struct.pack('<8I', *([rgba(c) for c in paints] + [0] * (8 - len(paints))))
     hdr += struct.pack('<f', radius) + struct.pack('<I', off_dmg)
+    hdr += struct.pack('<HH', int_first, int_count)     # cockpit batches (0 count: none)
     hdr += bytes(112 - len(hdr))
     blob = bytearray(off_dmg + len(dblob))
     blob[:112] = hdr
@@ -624,11 +645,11 @@ def build_sound(root, bank, redline, out_path):
 
 SFX_EVENTS = ('skid', 'scrape', 'impact')
 SFX_DEFAULT = (
-    '# effect  slot[,slot...] of GameData/Sounds/SND_coll.bnk. The slots have no names in the game files; these',
-    '# were guessed from the spectra (skid: tonal loop, scrape: noise loop, impact: one-shots). Edit and run',
-    '# convert.py again (--tracks none --cars none is enough).',
-    'skid 8',
-    'scrape 41',
+    '# effect  slot[,slot...] of GameData/Sounds/SND_coll.bnk. skid/scrape as the original Sfx_PlayEvent 0x4a93c0',
+    '# on the road (surface 1, patch 5): standard tyres 0x2a, body scrape 0x28 (slot 8 was a siren). The impact',
+    '# slots are still guessed from the spectra. Edit and run convert.py again (--tracks none --cars none).',
+    'skid 42',
+    'scrape 40',
     'impact 48,49,53,57,61',
 )
 

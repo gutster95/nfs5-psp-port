@@ -49,6 +49,8 @@ def fsh_shapes(data):
         img = None
         if t == 0x7D:
             img = Image.frombytes("RGBA", (w, h), data[px:px + w * h * 4], "raw", "BGRA")
+        elif t == 0x7F:   # 24-bit BGR (front end room models)
+            img = Image.frombytes("RGB", (w, h), data[px:px + w * h * 3], "raw", "BGR").convert("RGBA")
         elif t in (0x7E, 0x78, 0x6D):
             a = np.frombuffer(data, "<u2", w * h, px).astype(np.uint32)
             if t == 0x7E:

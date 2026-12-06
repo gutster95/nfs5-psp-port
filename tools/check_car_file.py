@@ -1,6 +1,7 @@
 """Render a converted .car file the way the engine sees it (unswizzled 8-bit pages, palette, paint CLUT, UV wrap),
 to tell converter errors from engine errors.
-Usage: python -I check_car_file.py <file.car> <out.png> [lod 0..3] [paint index] [damage 0..1]
+Usage: python -I check_car_file.py <file.car> <out.png> [lod 0..3] [paint index] [damage 0..1] [up|down]
+up/down: convertible top (batch flags 64 = only with the top up, 128 = only with it down); default up
 damage (v3 files): every vertex moved by damage x its displacement of the fully dented car."""
 import os
 import struct
@@ -91,7 +92,9 @@ def main():
     global DAMAGE
     DAMAGE = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
     pages, batches, verts, lf, lc, paints = load(path, pi)
-    sel = range(lf[lod], lf[lod] + lc[lod])
+    roof = sys.argv[6] if len(sys.argv) > 6 else 'up'
+    skip = 128 if roof == 'up' else 64
+    sel = [i for i in range(lf[lod], lf[lod] + lc[lod]) if not batches[i][3] & skip]
     views = [render(pages, batches, verts, sel, a, b) for a, b in
              ((0.6 + np.pi, 0.35), (np.pi / 2, 0.05), (2.5 + np.pi, 0.35), (0.0, 1.45))]
     sheet = np.concatenate([np.concatenate(views[:2], 1), np.concatenate(views[2:], 1)], 0)

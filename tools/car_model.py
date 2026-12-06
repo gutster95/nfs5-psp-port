@@ -195,6 +195,64 @@ def select_articles(d, style, flags=EXTERIOR_FLAGS):
     return out
 
 
+ROOF_UP, ROOF_DOWN = 64, 128            # .car batch flags: drawn only with the top up / down (CABRIODOWN)
+
+
+def roof_articles(d, style):
+    """Convertible tops of a style with a soft top (geometry slot 37 named): returns ({article name: ROOF_UP or
+    ROOF_DOWN}, articles to add, article names to drop). Slot 37 'Cabrio' = the top up (level 0x1a on some cars,
+    0x1e on others; slot 41 type 1 'CabrioUp' is the same shape), slot 41 type 2 'CabrioDown' = the folded top.
+    Slot 7 is the coupe's fixed roof: these styles name a type it does not have (none), so it is dropped (the
+    exterior selection would fall back to type 0 and put the hard roof under the soft top)."""
+    flags, extra, drop = {}, [], set()
+    if style['geo'].get(37, 0) < 1:
+        return flags, extra, drop
+    arts = []
+    for name, ents in m.articles(d):
+        bi = m.base_info(d, ents)
+        if bi is None or not m.lods(ents):
+            continue
+        arts.append((name, ents) + bi)
+    types7 = {typ for name, ents, geo, typ, lev in arts if geo == 7}
+    up = [a for a in arts if a[2] == 37 and a[3] == style['geo'][37]] or          [a for a in arts if a[2] == 41 and a[3] == 1]
+    for name, ents, geo, typ, lev in up[:1]:
+        flags[name] = ROOF_UP
+        extra.append((name, ents))
+    for name, ents, geo, typ, lev in arts:
+        if geo == 41 and typ == 2:
+            flags[name] = ROOF_DOWN
+            extra.append((name, ents))
+        elif geo == 7 and style['geo'].get(7, 0) not in types7:
+            drop.add(name)
+    return flags, extra, drop
+
+
+INTERIOR_FLAGS = {0x19, 0x1b, 0x49}     # dash/gauges/roof lining, seats/doors/visor/inner glass, steering wheel
+DRIVER_GEOS = (43, 56, 9)                # driver arms + legs, hands, body/head (9: .car flag 256, not drawn from the eye)
+
+
+def select_interior(d, style):
+    """Articles of the cockpit for this style: interior (flags INTERIOR_FLAGS) and the driver's arms/legs/hands.
+    A geometry slot the style does not name takes type 0, else its lowest type (the hands have only 1 and 2)."""
+    arts, avail = [], {}
+    for name, ents in m.articles(d):
+        bi = m.base_info(d, ents)
+        if bi is None or name.startswith('Glare') or not m.lods(ents):
+            continue
+        geo, typ, lev = bi
+        if lev in INTERIOR_FLAGS or (lev == 0x81 and geo in DRIVER_GEOS):
+            avail.setdefault(geo, set()).add(typ)
+            arts.append((name, ents, geo, typ))
+    out = []
+    for name, ents, geo, typ in arts:
+        want = style['geo'].get(geo, 0) if geo else 0
+        if want not in avail[geo]:
+            want = 0 if 0 in avail[geo] else min(avail[geo])
+        if typ == want:
+            out.append((name, ents))
+    return out
+
+
 def car_mesh(d, arts, lod):
     """Placed pieces (original left-handed space) of the given articles at a LOD.
     Falls back to the nearest lower-detail LOD the article has."""

@@ -40,6 +40,7 @@
 #include "mission.h"
 #include "replay.h"
 #include "car3d.h"
+#include "cockpit.h"
 #include "factory.h"
 
 PSP_MODULE_INFO("NFS5PSP", 0, 1, 0);
@@ -379,8 +380,11 @@ static void start_damage(const Setup *su) {
     }
 }
 
+static int g_roof_down;   /* the player's convertible with the top down (Car.Roof / .CABRIODOWN) */
+
 static int load_race(const Setup *su, char *err, int errn) {
     car3d_free();   /* the front end's preview car */
+    g_roof_down = su->cat[0] >= 0 && g_race.roof && fg_car_has(su->cat[0], "Car.Roof");
     char p[320];
     audio_banks_free();
     road_free(&g_road);
@@ -534,6 +538,8 @@ typedef struct {
     int direction;      /* 0 forward, 1 backward (2/3 mirrored) */
     int music;          /* play music during the race (default 1) */
     int difficulty;
+    int roof;           /* mode fe: convertible top down (Car.Roof) */
+    char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
     int fereplay;       /* mode fe: after a forced finish, view the replay (screenshots) and save it */
@@ -565,6 +571,8 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "camera ", 7)) g_at_cam = atoi(line + 7) & 3;   /* view of camera slot 1 */
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
+        else if (!strncmp(line, "fescreen ", 9)) strncpy(a->fescreen, line + 9, 31);
+        else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
@@ -1071,7 +1079,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         float vd = g_vd_list[g_view];
         float eye[3], look[3], up[3] = {0, 1, 0}, fovy = 55.0f;
         int cam_mode = g_at_cam >= 0 && !g_cam_slot ? g_at_cam : g_cam_slots[g_cam_slot & 3];
-        /* the driver's view: the player's car is not drawn (no interior model yet) */
+        /* bumper and driver's view: the player's car is not part of the scene; the driver's view draws it with its
+           cockpit after the scene (cockpit.c) */
         int hide = !replaying && cam_mode <= 1 ? 0 : replaying && g_rs.rp_cam == 5 ? g_rs.rp_watch : -1;
         if (replaying) {
             const Vehicle *wv = &g_veh[g_rs.rp_watch];
@@ -1110,6 +1119,18 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             in.cars[k].clut = g_cluts[i];
             vehicle_matrices(&g_veh[i], in.cars[k].m, in.cars[k].wm);
             in.cars[k].dverts = damage_verts(&g_dmg[i]);
+            in.cars[k].roof_down = i == 0 && g_roof_down;
+        }
+        Cockpit ck;
+        ck.model = NULL;
+        if (!replaying && cam_mode == 1 && !g_veh[0].out && g_models[0].int_count) {
+            float wm[4][16];
+            ck.model = &g_models[0];
+            ck.clut = g_cluts[0];
+            ck.dverts = damage_verts(&g_dmg[0]);
+            vehicle_matrices(&g_veh[0], ck.m, wm);
+            ck.wheel_angle = g_veh[0].steer_in * 2.4f;   /* about 140 degrees of wheel at full lock */
+            ck.roof_down = g_roof_down;
         }
 
         /* ---- engine sounds ---- */
@@ -1301,6 +1322,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)in_buf[b].view);
         sceGuFog(vd * 0.45f, vd, g_track.fog | 0xFF000000u);
         sceGuCallList(g_scene_list[b]);
+        if (ck.model) {
+            float pm[16];
+            memcpy(pm, proj, sizeof(pm));
+            if (g_mirror) { pm[0] = -pm[0]; pm[4] = -pm[4]; pm[8] = -pm[8]; pm[12] = -pm[12]; }
+            cockpit_draw(&ck, pm);
+        }
         if (g_hud) {
             const Vehicle *pv = &g_veh[0];
             HudInfo hi;
@@ -1679,6 +1706,8 @@ int main(int argc, char **argv) {
     fe_reset("GameSetup");
     music_play("menu");
     const char *keys = at.mode == 3 ? at.keys : NULL;
+    if (keys && at.fescreen[0]) fe_goto(at.fescreen);
+    if (keys && at.roof) g_race.roof = 1;
     if (keys && at.fetrack[0])
         for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
     if (keys && at.felaps) g_race.laps = at.felaps;

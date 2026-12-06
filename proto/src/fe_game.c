@@ -544,16 +544,46 @@ int fg_callback(const char *cb, const char *dest) {
     return 0;
 }
 
+static int s_room_active;
+
+/* the car a 3D car control shows (catalogue index, -1 none) and its paint */
+static int car3d_cat(const FeCtl *c, uint32_t *paint) {
+    *paint = 0;
+    int cat = factory_car3d_cat(c->acc, paint);
+    if (cat == -2) { cat = compare_car3d_cat(c->acc); if (cat >= 0) *paint = fg_car_colour_rgb(cat, 0); }
+    if (cat == -2) cat = career_car3d_cat(c->acc, paint);
+    if (cat == -2) { cat = g_race.car; *paint = fg_car_colour_rgb(g_race.car, g_race.colour); }
+    return cat;
+}
+
+/* the 3D room of the layout (header room=ID_*, FEData/Models) with the screen's 3D car in it; drawn before
+   the layout's background. Returns 1 if a room was drawn. */
+int fg_draw_room(const char *room, const FeCtl *ctl, int n) {
+    static const char *ids[][2] = {{"ID_GARAGE", "garage"}, {"ID_DEALER", "dealer"}, {"ID_FACTORY", "factory"},
+                                   {"ID_TRACK", "track"}, {"ID_VICTORY", "victory"}};
+    static int frame;
+    const char *name = NULL;
+    for (int i = 0; i < 5; i++) if (!strcmp(room, ids[i][0])) name = ids[i][1];
+    s_room_active = 0;
+    if (!name) return 0;
+    int cat = -1;
+    uint32_t paint = 0;
+    for (int i = 0; i < n && cat < 0; i++)
+        if (ctl[i].type == CT_CAR3D) cat = car3d_cat(&ctl[i], &paint);
+    frame++;
+    s_room_active = car3d_room(s_base, name, cat >= 0 ? fg_car_model(cat) : NULL, cat >= 0 ? fg_car_style(cat) : 0,
+                               paint, fg_trk_name(g_race.track), frame / 60.0f);
+    return s_room_active;
+}
+
 void fg_draw_ctl(const FeCtl *c, int focused) {
     (void)focused;
     char buf[96];
     switch (c->type) {
-    case CT_CAR3D: {   /* the selected car turning in its paint (car3d.c) */
+    case CT_CAR3D: {   /* the selected car turning in its paint (car3d.c); in a room it stands in the room */
+        if (s_room_active) break;
         uint32_t paint = 0;
-        int cat = factory_car3d_cat(c->acc, &paint);
-        if (cat == -2) { cat = compare_car3d_cat(c->acc); if (cat >= 0) paint = fg_car_colour_rgb(cat, 0); }
-        if (cat == -2) cat = career_car3d_cat(c->acc, &paint);
-        if (cat == -2) { cat = g_race.car; paint = fg_car_colour_rgb(g_race.car, g_race.colour); }
+        int cat = car3d_cat(c, &paint);
         if (cat >= 0) {
             static int frame;
             car3d_draw(s_base, fg_car_model(cat), fg_car_style(cat), paint, c->x, c->y, c->w, c->h,

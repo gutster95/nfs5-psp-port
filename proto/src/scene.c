@@ -196,10 +196,10 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
     int lod = d < 9 ? 0 : d < 30 ? 1 : d < 70 ? 2 : 3;
     ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, ci->m);
     int cur = 0;   /* matrix in the GE: 0 body, 1..4 wheel */
-    const Batch *b = m->batches + m->lod_first[lod];
-    int n = m->lod_count[lod];
     /* opaque pass: the page alpha is a reflectivity mask, so the alpha test is on only for cut-out batches
-       (rims); the blended pass keeps the global test */
+       (rims); the blended pass keeps the global test. With the top down the cockpit is drawn too (near LODs). */
+    unsigned skip = ci->roof_down ? BATCH_ROOF_UP : BATCH_ROOF_DOWN;
+    int nsets = ci->roof_down && lod <= 1 && m->int_count ? 2 : 1;
     int ate = 0;
     ge_put(&c->l, GE(GE_ATE, 0));
     for (int pass = 0; pass < 2; pass++) {
@@ -209,22 +209,26 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
             ge_put(&c->l, GE(GE_ABE, 1));
             ge_put(&c->l, GE(GE_ZMSK, 1));
         }
-        for (int i = 0; i < n; i++) {
-            if (((b[i].flags & BATCH_BLEND) != 0) != pass) continue;
-            int part = b[i].part <= 4 ? b[i].part : 0;
-            if (part != cur) {
-                ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, part ? ci->wm[part - 1] : ci->m);
-                cur = part;
+        for (int set = 0; set < nsets; set++) {
+            const Batch *b = m->batches + (set ? m->int_first : m->lod_first[lod]);
+            int n = set ? (int)m->int_count : (int)m->lod_count[lod];
+            for (int i = 0; i < n; i++) {
+                if (((b[i].flags & BATCH_BLEND) != 0) != pass || (b[i].flags & skip)) continue;
+                int part = b[i].part <= 4 ? b[i].part : 0;
+                if (part != cur) {
+                    ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, part ? ci->wm[part - 1] : ci->m);
+                    cur = part;
+                }
+                if (pass == 0 && ((b[i].flags & BATCH_CUTOUT) != 0) != ate) {
+                    ate ^= 1;
+                    ge_put(&c->l, GE(GE_ATE, ate));
+                }
+                const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
+                bind(c, t, (t && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT)) ? ci->clut : NULL);
+                const Vert *vb = (ci->dverts && b[i].first < m->ndeform) ? ci->dverts : m->verts;
+                ge_draw(&c->l, 3, vb + b[i].first, b[i].count);
+                c->st->car_tris += b[i].count / 3;
             }
-            if (pass == 0 && ((b[i].flags & BATCH_CUTOUT) != 0) != ate) {
-                ate ^= 1;
-                ge_put(&c->l, GE(GE_ATE, ate));
-            }
-            const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
-            bind(c, t, (t && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT)) ? ci->clut : NULL);
-            const Vert *vb = (ci->dverts && b[i].first < m->ndeform) ? ci->dverts : m->verts;
-            ge_draw(&c->l, 3, vb + b[i].first, b[i].count);
-            c->st->car_tris += b[i].count / 3;
         }
         if (pass == 1) {
             ge_put(&c->l, GE(GE_ZMSK, 0));
