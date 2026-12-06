@@ -105,6 +105,55 @@ static void place_inst(Track *t, const MsInst *in) {
 
 void mission_clear(Mission *m) { memset(m, 0, sizeof(*m)); m->start = -1; m->shown = -1; }
 
+int mission_map(const char *scn_path, MsMapItem *items, int max) {
+    FILE *f = fopen(scn_path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    int n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *txt = malloc(n + 1);
+    if (!txt) { fclose(f); return -2; }
+    fread(txt, 1, n, f);
+    txt[n] = 0;
+    fclose(f);
+    Rd r = {txt};
+    char *s;
+    int k = 0;
+    while ((s = next_line(&r)) && k < max) {
+        if (!is_header(s)) continue;
+        int is_geom = !strncmp(s, "GEOM_ELEMENT", 12), is_trig = !strncmp(s, "TRIGGER_ELEMENT", 15);
+        if (!is_geom && !is_trig) continue;
+        float pos[3] = {0}, mat[9], prm[24] = {0};
+        char *l1 = next_line(&r), *l2 = next_line(&r), *l3 = next_line(&r);
+        if (!l1 || !l2 || !l3) break;
+        nums(l1, pos, 3);
+        nums(l2, mat, 9);
+        nums(l3, prm, 24);
+        MsMapItem *it = &items[k];
+        memset(it, 0, sizeof(*it));
+        it->x = pos[0];
+        it->z = pos[2];
+        if (is_geom) {
+            it->fourcc = (uint32_t)strtoul(strchr(l3, ' ') ? strchr(l3, ' ') + 1 : "0", NULL, 10);
+            k++;
+        } else {
+            char *l4 = next_line(&r), *l5 = next_line(&r);
+            if (!l4 || !l5) break;
+            float e[6] = {0};
+            nums(l4, e, 6);
+            it->trig = 1;
+            it->type = (int)prm[0];
+            it->seq = (int16_t)(int)prm[7];
+            it->ax = e[0]; it->az = e[2]; it->bx = e[3]; it->bz = e[5];
+            if (it->type <= 2) k++;   /* start, waypoints, end (camera triggers are type 6) */
+        }
+        char *pk = peek_line(&r);
+        if (pk && *pk && !is_header(pk)) next_line(&r);
+    }
+    free(txt);
+    return k;
+}
+
 int mission_load(Mission *m, Track *t, const char *scn_path) {
     mission_clear(m);
     FILE *f = fopen(scn_path, "rb");

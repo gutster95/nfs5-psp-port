@@ -19,6 +19,7 @@
 #include <string.h>
 #include "factory.h"
 #include "race.h"
+#include "mission.h"
 
 #define FAC_REC 240
 
@@ -204,9 +205,70 @@ int factory_draw_ctl(const FeCtl *c) {
         if (s_pic.px) fe_img_draw(&s_pic, c->x, c->y, c->w, c->h, 0xFFFFFFFF);
         return 1;
     }
-    /* FACTORYMAP: the mission's title and limits over a dark panel (the original draws the course; not done) */
+    /* FACTORYMAP: the course of the mission's scenario (props, gates in sequence; start green, end red) over a
+       dark panel, the title and limits in its corner. A plain race (no scenario) shows the text only. */
+    static MsMapItem items[200];
+    static int nitems = -1, items_for = -1;
+    if (items_for != m) {
+        items_for = m;
+        nitems = 0;
+        int sc = rd16(r + 0x24);
+        if (sc) {
+            char p[320], nm[32];
+            snprintf(nm, sizeof(nm), "%s", fg_trk_name(career_trk_by_id(rd16(r + 0x20))));
+            for (char *q = nm; *q; q++) if (*q >= 'A' && *q <= 'Z') *q += 32;
+            snprintf(p, sizeof(p), "%sdata/tracks/%s_st%d.scn", fg_base(), nm, sc);
+            nitems = mission_map(p, items, 200);
+            if (nitems < 0) nitems = 0;
+        }
+    }
     char b[96];
     fe_rect(c->x, c->y, c->w, c->h, 0x80000000);
+    if (nitems > 0) {
+        float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+        for (int i = 0; i < nitems; i++) {
+            const MsMapItem *it = &items[i];
+            float xs[3] = {it->x, it->ax, it->bx}, zs[3] = {it->z, it->az, it->bz};
+            for (int k = 0; k < (it->trig ? 3 : 1); k++) {
+                if (xs[k] < x0) x0 = xs[k];
+                if (xs[k] > x1) x1 = xs[k];
+                if (zs[k] < z0) z0 = zs[k];
+                if (zs[k] > z1) z1 = zs[k];
+            }
+        }
+        /* the map below the title and limits text */
+        int top = 32 + 12 * (!!r[0xc1] + !!r[0xc4] + !!r[0xc8] + !!r[0xd0]);
+        float mw = c->w - 16.0f, mh = c->h - top - 8.0f, sx = x1 - x0 > 1 ? mw / (x1 - x0) : 1, sz = z1 - z0 > 1 ? mh / (z1 - z0) : 1;
+        float sc = sx < sz ? sx : sz;
+        float ox = c->x + c->w * 0.5f - (x0 + x1) * 0.5f * sc, oy = c->y + top + mh * 0.5f + (z0 + z1) * 0.5f * sc;
+#define MX(v) ((int)(ox + (v) * sc))
+#define MY(v) ((int)(oy - (v) * sc))
+        /* the course: gate centres in sequence order, from the start */
+        int prevx = -1, prevy = 0;
+        for (int pass = 0; pass < 3; pass++)
+            for (int seq = -1; seq < 64; seq++)
+                for (int i = 0; i < nitems; i++) {
+                    const MsMapItem *it = &items[i];
+                    if (!it->trig || (pass == 0 && it->type != 2) || (pass == 1 && (it->type != 0 || it->seq != seq)) ||
+                        (pass == 2 && it->type != 1) || (pass != 1 && seq != -1))
+                        continue;
+                    int cx = (MX(it->ax) + MX(it->bx)) / 2, cy = (MY(it->az) + MY(it->bz)) / 2;
+                    if (prevx >= 0) fe_line(prevx, prevy, cx, cy, 0xC0A0A0A0);
+                    prevx = cx; prevy = cy;
+                }
+        for (int i = 0; i < nitems; i++) {
+            const MsMapItem *it = &items[i];
+            if (it->trig) {
+                uint32_t col = it->type == 2 ? 0xFF00E000 : it->type == 1 ? 0xFF0000FF : 0xFF00D0FF;
+                fe_line(MX(it->ax), MY(it->az), MX(it->bx), MY(it->bz), col);
+            } else {
+                int cone = it->fourcc == ((uint32_t)'C' | 'O' << 8 | 'N' << 16 | (uint32_t)'E' << 24);
+                fe_rect(MX(it->x) - 1, MY(it->z) - 1, 2, 2, cone ? 0xFF0080FF : 0xFF909090);
+            }
+        }
+#undef MX
+#undef MY
+    }
     fe_wrap(4, c->x + 6, c->y + 6, c->w - 12, 30, fe_str(rd32(r) + 1), 0xFF00BBFF);
     int y = c->y + 30;
     if (r[0xc1]) { snprintf(b, sizeof(b), "Time limit: %d:%02d", rd16(r + 0xc2) / 60, rd16(r + 0xc2) % 60); fe_text(4, c->x + 6, y, b, 0xFFFFFFFF, 0); y += 12; }

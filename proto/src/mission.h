@@ -42,6 +42,10 @@ typedef struct {
 
 extern Mission g_ms;
 
+/* course map of a scenario without a track (front end): props and triggers in original world x/z */
+typedef struct { int trig, type, seq; uint32_t fourcc; float x, z, ax, az, bx, bz; } MsMapItem;
+int mission_map(const char *scn_path, MsMapItem *items, int max);   /* returns the item count, < 0 error */
+
 /* loads the scenario into the freshly loaded track (adds instance groups); 0 = ok */
 int mission_load(Mission *m, Track *t, const char *scn_path);
 void mission_clear(Mission *m);

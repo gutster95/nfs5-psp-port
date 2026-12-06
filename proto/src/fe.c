@@ -88,6 +88,15 @@ void fe_rect(int x, int y, int w, int h, uint32_t c) {
     sceGuDrawArray(GU_SPRITES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
 }
 
+void fe_line(int x0, int y0, int x1, int y1, uint32_t c) {
+    if (!(c >> 24)) return;
+    CV *v = sceGuGetMemory(2 * sizeof(CV));
+    v[0].c = c; v[0].x = x0; v[0].y = y0; v[0].z = 0;
+    v[1].c = c; v[1].x = x1; v[1].y = y1; v[1].z = 0;
+    sceGuDisable(GU_TEXTURE_2D);
+    sceGuDrawArray(GU_LINES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
+}
+
 static void outline(int x, int y, int w, int h, uint32_t c) {
     fe_rect(x, y, w, 1, c); fe_rect(x, y + h - 1, w, 1, c);
     fe_rect(x, y, 1, h, c); fe_rect(x + w - 1, y, 1, h, c);

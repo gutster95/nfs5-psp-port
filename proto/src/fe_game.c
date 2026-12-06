@@ -17,6 +17,7 @@ int sceIoRemove(const char *file);
 
 FeRace g_race;
 static char s_base[256];
+const char *fg_base(void) { return s_base; }
 
 /* ------------------------------------------------------------------ catalogues */
 #define CAR_REC 0x670

@@ -60,7 +60,8 @@ Status: [ ] open, [~] partial, [x] done.
       the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).
       Prize cars: factoryvictory at each level end with the level's car (fac +0x10: 911 Carrera RS,
       Boxster, 911 Turbo in factory colours), ACCEPTPRIZECAR puts it into the garage.
-      Open: cops, weather, night lighting, course map drawing, original cone
+      Course map: the scenario's gates in sequence (start green, end red), cones and props (own drawing).
+      Open: cops, weather, night lighting, original cone
       physics (cones tip over as an approximation), prop collision
 
 ### Extras
