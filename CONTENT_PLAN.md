@@ -42,7 +42,7 @@ Status: [ ] open, [~] partial, [x] done.
 - [~] Cameras: original modes/offsets, 4 slots + options camera page, driver eye per car (.tpg), replay set; cockpit in
       the driver's view (interior, steering wheel turning, arms/hands; `cockpit.c`). Open: gauge needles, mirrors,
       translucent glass; race HUD done: original dials per car, map, opponent
-      list, splits, damage, place digits and the Display.* options (rear view mirror open)
+      list, splits, damage, place digits and the Display.* options, rear view mirror (second scene on the main CPU)
 - [x] Replays: recorded every race (pose samples at 20 Hz instead of the original's input log + re-simulation), "view replay" / "save replay" in the race summary, load replay screen (list, load, delete with confirmation), viewer with the tracks' TV cameras (<track>_cameras.scn, trigger -> camera as 0x413b80/0x413960), chase/far/bumper cameras, pause, speed x0.25..x2, observe next/previous car
 - [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Roof down (Car.Roof /
       CABRIODOWN: folded top, open cockpit with seats and driver in the scene). Open: trim/stripe packages, interior colour

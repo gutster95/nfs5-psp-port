@@ -58,6 +58,19 @@ PSP_HEAP_SIZE_KB(-1024);
 static uint32_t __attribute__((aligned(64))) g_main_list[2][16 * 1024];
 static uint32_t *g_scene_list[2];
 static Vert *g_vbuf[2];
+/* rear view mirror (Display.RearView): a second, small scene looking backward from the player's car, built on the
+   main CPU after the Media Engine's job (the scene builder's work arrays are shared) */
+#define MIR_WORDS (48 * 1024)
+#define MIR_VERTS (8 * 1024)
+#define MIR_X 160
+#define MIR_Y 4
+#define MIR_W 160
+#define MIR_H 44
+#define MIR_FOVY 22.0f
+static uint32_t *g_mir_list[2];
+static Vert *g_mir_vbuf[2];
+static float g_mir_view[2][16];
+static int g_mir_on[2];
 static char g_base[256];
 
 /* ------------------------------------------------------------ helpers ------ */
@@ -539,6 +552,7 @@ typedef struct {
     int music;          /* play music during the race (default 1) */
     int difficulty;
     int roof;           /* mode fe: convertible top down (Car.Roof) */
+    int rearview;       /* mode fe: rear view mirror on (Display.RearView) */
     char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
@@ -573,6 +587,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "fescreen ", 9)) strncpy(a->fescreen, line + 9, 31);
         else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
+        else if (!strncmp(line, "rearview ", 9)) a->rearview = atoi(line + 9);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
@@ -1201,6 +1216,33 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             }
         }
 
+        /* rear view mirror of frame k (main CPU, the ME is done) */
+        g_mir_on[b] = 0;
+        if (g_disp[DISP_REARVIEW] && !replaying && g_mir_list[b] && !g_veh[0].out) {
+            static SceneIn mir;
+            const Vehicle *pv = &g_veh[0];
+            mir = in;
+            mir.ncars = 0;
+            for (int i = 0; i < in.ncars; i++)
+                if (in.cars[i].model != &g_models[0]) mir.cars[mir.ncars++] = in.cars[i];
+            const float *f = pv->rax[2], *u = pv->rax[1];
+            float me[3], ml[3], mu[3] = {u[0], u[1], u[2]};
+            for (int k = 0; k < 3; k++) { me[k] = pv->rpos[k] + u[k] * 1.05f + f[k] * 0.2f; ml[k] = me[k] - f[k]; }
+            mat_lookat(mir.view, me, ml, mu);
+            float mp[16];
+            float mvd = in.view_dist < 250.0f ? in.view_dist : 250.0f;
+            mat_persp(mp, MIR_FOVY, (float)MIR_W / MIR_H, NEAR_Z, mvd);
+            mir.kx = mp[0];
+            mir.ky = mp[5];
+            mir.view_dist = mvd;
+            memcpy(mir.eye, me, sizeof(me));
+            static SceneStats mst;
+            scene_build(&mir, g_mir_list[b], MIR_WORDS, g_mir_vbuf[b], MIR_VERTS, &mst);
+            sceKernelDcacheWritebackAll();
+            memcpy(g_mir_view[b], mir.view, 64);
+            g_mir_on[b] = 1;
+        }
+
         /* HUD / screenshot on frame k-1, which is complete now */
         if (prev_fb >= 0) {
             const SceneStats *ps = &st[b ^ 1];
@@ -1327,6 +1369,23 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             memcpy(pm, proj, sizeof(pm));
             if (g_mirror) { pm[0] = -pm[0]; pm[4] = -pm[4]; pm[8] = -pm[8]; pm[12] = -pm[12]; }
             cockpit_draw(&ck, pm);
+        }
+        if (g_mir_on[b]) {   /* the mirror: left and right swapped */
+            float mp[16];
+            float mvd = vd < 250.0f ? vd : 250.0f;
+            mat_persp(mp, MIR_FOVY, (float)MIR_W / MIR_H, NEAR_Z, mvd);
+            if (!g_mirror) { mp[0] = -mp[0]; mp[4] = -mp[4]; mp[8] = -mp[8]; mp[12] = -mp[12]; }
+            sceGuViewport(2048 - SCR_W / 2 + MIR_X + MIR_W / 2, 2048 - SCR_H / 2 + MIR_Y + MIR_H / 2, MIR_W, MIR_H);
+            sceGuScissor(MIR_X, MIR_Y, MIR_X + MIR_W, MIR_Y + MIR_H);
+            sceGuClearColor(g_track.sky_horizon | 0xFF000000u);
+            sceGuClearDepth(0);
+            sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
+            sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)mp);
+            sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)g_mir_view[b]);
+            sceGuFog(mvd * 0.45f, mvd, g_track.fog | 0xFF000000u);
+            sceGuCallList(g_mir_list[b]);
+            sceGuViewport(2048, 2048, SCR_W, SCR_H);
+            sceGuScissor(0, 0, SCR_W, SCR_H);
         }
         if (g_hud) {
             const Vehicle *pv = &g_veh[0];
@@ -1607,6 +1666,8 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++) {
         g_scene_list[i] = memalign(64, LIST_WORDS * 4);
         g_vbuf[i] = memalign(64, VBUF_VERTS * sizeof(Vert));
+        g_mir_list[i] = memalign(64, MIR_WORDS * 4);
+        g_mir_vbuf[i] = memalign(64, MIR_VERTS * sizeof(Vert));
     }
     scene_init();
     video_init();
@@ -1708,6 +1769,7 @@ int main(int argc, char **argv) {
     const char *keys = at.mode == 3 ? at.keys : NULL;
     if (keys && at.fescreen[0]) fe_goto(at.fescreen);
     if (keys && at.roof) g_race.roof = 1;
+    if (keys && at.rearview) g_disp[DISP_REARVIEW] = 1;
     if (keys && at.fetrack[0])
         for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
     if (keys && at.felaps) g_race.laps = at.felaps;
