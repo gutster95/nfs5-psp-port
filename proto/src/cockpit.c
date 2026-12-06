@@ -9,6 +9,10 @@
 #include "engine.h"
 #include "cockpit.h"
 
+/* steering wheel turn at full lock: the hands' frames sweep about 110 degrees of rim (356: left hand from -41 to
+   +70 degrees about the wheel centre) */
+#define WHEEL_LOCK 0.96f
+
 static void mul(float *o, const float *a, const float *b) {   /* column major o = a * b */
     float r[16];
     for (int c = 0; c < 4; c++)
@@ -62,6 +66,11 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     sceGuAlphaFunc(GU_GREATER, 0x80, 0xff);
     float sm[16], loc[16];
     int have_steer = 0;
+    /* hand frames 1..5 sweep the steering from full left to full right (steer +1 = left) */
+    float sf = (1.0f - ck->steer) * 2.0f;
+    int hand_frame = 1 + (int)(sf + 0.5f);
+    if (hand_frame < 1) hand_frame = 1;
+    if (hand_frame > 5) hand_frame = 5;
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) { sceGuDisable(GU_BLEND); sceGuDepthMask(GU_FALSE); }
         else { sceGuEnable(GU_BLEND); sceGuEnable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }
@@ -72,6 +81,7 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
             for (int i = 0; i < nb; i++) {
                 if (((b[i].flags & BATCH_BLEND) != 0) != pass) continue;
                 if (b[i].flags & (BATCH_WINDOW | BATCH_DRIVER | (ck->roof_down ? BATCH_ROOF_UP : BATCH_ROOF_DOWN))) continue;
+                if (b[i].pad[0] && b[i].pad[0] != hand_frame) continue;   /* hands: the steering frame only */
                 if (!set && b[i].part >= 1 && b[i].part <= 4) continue;   /* wheels are not seen from inside */
                 int part = b[i].part == 5 ? 5 : 0;
                 if (part != cur) {
@@ -79,7 +89,7 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
                         if (!have_steer) {
                             float tilt;
                             memcpy(&tilt, &b[i].pad2, 4);
-                            steer_matrix(loc, &b[i].px, tilt, ck->wheel_angle);
+                            steer_matrix(loc, &b[i].px, tilt, ck->steer * WHEEL_LOCK);
                             mul(sm, ck->m, loc);
                             have_steer = 1;
                         }

@@ -228,7 +228,24 @@ def roof_articles(d, style):
 
 
 INTERIOR_FLAGS = {0x19, 0x1b, 0x49}     # dash/gauges/roof lining, seats/doors/visor/inner glass, steering wheel
-DRIVER_GEOS = (43, 56, 9)                # driver arms + legs, hands, body/head (9: .car flag 256, not drawn from the eye)
+DRIVER_GEOS = (43, 56, 9)                # driver arms + legs (43), hands (56), body/head (9)
+# The hands (slot 56: the whole arm with a detailed hand) are the cockpit's; their vertex frames 0..9 sweep the
+# steering from full left to full right (the right hand's frames 10..19 are the gear shift). The arms (slot 43,
+# low detail) and the body are seen from outside. Styles name these slots only now and then: unnamed -> type 1.
+HAND_FRAMES = (0, 2, 4.5, 7, 9)          # the five steering frames kept (4.5 = mean of 4 and 5: straight ahead)
+
+
+def hand_mesh(d, arts, lod, k):
+    """Pieces of the hand articles at steering frame HAND_FRAMES[k] (fractional frames blend two)."""
+    f = HAND_FRAMES[k]
+    a = car_mesh(d, arts, lod, int(f))
+    if f != int(f):
+        b = car_mesh(d, arts, lod, int(f) + 1)
+        for p, q in zip(a, b):
+            p['pos'] = (p['pos'] + q['pos']) * 0.5
+            if p.get('n') is not None and q.get('n') is not None:
+                p['n'] = (p['n'] + q['n']) * 0.5
+    return a
 
 
 def select_interior(d, style):
@@ -247,14 +264,14 @@ def select_interior(d, style):
     for name, ents, geo, typ in arts:
         want = style['geo'].get(geo, 0) if geo else 0
         if want not in avail[geo]:
-            want = 0 if 0 in avail[geo] else min(avail[geo])
+            want = 0 if 0 in avail[geo] else 1 if 1 in avail[geo] else min(avail[geo])
         if typ == want:
             out.append((name, ents))
     return out
 
 
-def car_mesh(d, arts, lod):
-    """Placed pieces (original left-handed space) of the given articles at a LOD.
+def car_mesh(d, arts, lod, frame=0):
+    """Placed pieces (original left-handed space) of the given articles at a LOD (animation frame `frame`).
     Falls back to the nearest lower-detail LOD the article has."""
     pieces = []
     for name, ents in arts:
@@ -263,7 +280,7 @@ def car_mesh(d, arts, lod):
             continue
         L = lod if lod in have else min(have, key=lambda x: (abs(x - lod), x))
         tr = m.transform(d, ents, L)
-        for p in m.mesh(d, ents, L):
+        for p in m.mesh(d, ents, L, frame):
             if tr is not None:
                 p['pos'] = p['pos'] @ tr[:3, :3] + tr[3, :3]
             p['part'] = name

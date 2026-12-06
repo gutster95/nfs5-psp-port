@@ -382,7 +382,15 @@ def build_car(root, car, out_path, style_idx=0):
     arts = [a for a in arts if a[0] not in roof_drop]
     arts = arts + [a for a in roof_extra if a[0] not in {n for n, _ in arts}]
     lod_pieces = {L: cm.car_mesh(d, arts, L) for L in CAR_LODS}
-    int_pieces = cm.car_mesh(d, cm.select_interior(d, st), 1)   # cockpit (driver's view), batches after LOD 4
+    int_arts = cm.select_interior(d, st)
+    hand_arts = [a for a in int_arts if cm.m.base_info(d, a[1])[0] == 56]
+    # cockpit (driver's view), batches after LOD 4: interior, driver body/arms (frame 4.5 = straight ahead) and the
+    # hands at the five steering frames (batch byte `frame` = k + 1)
+    int_pieces = cm.hand_mesh(d, [a for a in int_arts if a not in hand_arts], 1, 2)
+    for k in range(len(cm.HAND_FRAMES)):
+        for p in cm.hand_mesh(d, hand_arts, 1, k):
+            p['frame'] = k + 1
+            int_pieces.append(p)
     copy_of = cm.copy_pages(tpg)            # the second exterior page is an identical copy: reuse the source page
     mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
     blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
@@ -466,11 +474,13 @@ def build_car(root, car, out_path, style_idx=0):
                     part = left if pos[:, 0].mean() > 0 else right
             pivot = pos.mean(0) if part else np.zeros(3)
             extra = 0
-            if L == 'int' and (p['part'].startswith('Steer') or 'Hand' in p['part'] or 'Arm' in p['part']):
-                part, pivot = 5, steer_pivot          # part 5: steering wheel (and the hands/arms on it)
+            if L == 'int' and p['part'].startswith('Steer'):
+                part, pivot = 5, steer_pivot          # part 5: steering wheel
                 extra = struct.unpack('<I', struct.pack('<f', steer_tilt))[0]
-            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and p['part'].startswith('DriverBody') else 0)
-            batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, part, *pivot, extra))
+            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith('DriverBody') or 'Arm' in p['part'] or
+                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0)
+            batches.append(struct.pack('<IIhHBB2x3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
+                                       *pivot, extra))
             nvert += n
             tris[L] += n // 3
             if L != 'int':

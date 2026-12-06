@@ -71,13 +71,17 @@ def lods(ents):
     return sorted({lv >> 12 for lv, c, *_ in ents if c == b'pr'})
 
 
-def mesh(d, ents, lod):
+def mesh(d, ents, lod, frame=0):
     """Triangle pieces of one article at one LOD: list of dicts with
     mat, pos[N,3] (original left-handed space), uv[N,2], col[N,4] RGBA or None, n[N,3] or None,
     dmg[N,3] damage displacement or None.
     N is a multiple of 3 (triangle list)."""
     out = []
-    data = {c: _entry(ents, c, lod) for c in (b'vt', b'nm', b'uv', b'df')}
+    # animation frame k: vertices/normals at level LOD | k << 4 (driver's hands: steering sweep, gear shift)
+    # (articles without that frame use frame 0)
+    if frame and _entry(ents, b'vt', lod | frame << 4) is None:
+        frame = 0
+    data = {c: _entry(ents, c, (lod | frame << 4) if c in (b'vt', b'nm') else lod) for c in (b'vt', b'nm', b'uv', b'df')}
     if data[b'vt'] is None:
         return out
     for lv, cid, lf, cnt, t in ents:

@@ -1144,7 +1144,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             ck.clut = g_cluts[0];
             ck.dverts = damage_verts(&g_dmg[0]);
             vehicle_matrices(&g_veh[0], ck.m, wm);
-            ck.wheel_angle = g_veh[0].steer_in * 2.4f;   /* about 140 degrees of wheel at full lock */
+            ck.steer = g_veh[0].steer_in;
             ck.roof_down = g_roof_down;
         }
 

@@ -7,7 +7,7 @@ typedef struct {
     const uint32_t *clut;
     const Vert *dverts;
     float m[16];                 /* the car's matrix (column major) */
-    float wheel_angle;           /* steering wheel rotation, rad */
+    float steer;                 /* steering input -1..1 (+ = left) */
     int roof_down;               /* convertible top down */
 } Cockpit;
 /* after the scene: the player's car from the driver's eye; proj_scene = the scene's projection */

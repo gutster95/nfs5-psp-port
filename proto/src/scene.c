@@ -213,7 +213,7 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
             const Batch *b = m->batches + (set ? m->int_first : m->lod_first[lod]);
             int n = set ? (int)m->int_count : (int)m->lod_count[lod];
             for (int i = 0; i < n; i++) {
-                if (((b[i].flags & BATCH_BLEND) != 0) != pass || (b[i].flags & skip)) continue;
+                if (((b[i].flags & BATCH_BLEND) != 0) != pass || (b[i].flags & (skip | BATCH_HANDS))) continue;
                 int part = b[i].part <= 4 ? b[i].part : 0;
                 if (part != cur) {
                     ge_matrix43(&c->l, GE_WORLDN, GE_WORLDD, part ? ci->wm[part - 1] : ci->m);

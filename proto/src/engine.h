@@ -33,7 +33,9 @@ typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t pa
 /* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT;
    WINDOW: CarWindow glass (left out in the driver's view) */
 enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8, BATCH_WINDOW = 32, BATCH_ROOF_UP = 64, BATCH_ROOF_DOWN = 128,
-       BATCH_DRIVER = 256 };   /* DRIVER: the driver's body and head (cockpit set; not drawn from the driver's eye) */
+       BATCH_DRIVER = 256, BATCH_HANDS = 512 };
+/* cockpit set: DRIVER = body, head, arms, legs (seen from outside, not from the driver's eye); HANDS = the detailed
+   hands of the driver's view, one copy per steering frame (Batch.pad[0] = frame + 1) */
 /* ROOF_UP / ROOF_DOWN: convertible top up (soft top) / down (folded top), drawn by the CarInst's roof state */
 
 typedef struct {
