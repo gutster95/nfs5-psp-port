@@ -313,6 +313,17 @@ static uint32_t s_rnd = 1;
 static int rnd(int n) { s_rnd = s_rnd * 1103515245u + 12345u; return n > 0 ? (int)((s_rnd >> 16) % (uint32_t)n) : 0; }
 static int s_usel;
 static int s_td;   /* test drive requested (career_testdrive_setup) */
+static int s_td_prize;   /* the next test drive is the practice run of the prize car (victoryroom) */
+
+/* the bonus race of the era just finished (P.bonus_era) and its prize car */
+static int bonus_event(void) {
+    for (int i = 0; i < s_ntrn; i++) if (trn_type(i) == 2 && trn_list(i) == P.bonus_era) return i;
+    return -1;
+}
+static int bonus_prize_cat(void) {
+    int t = P.bonus_era ? bonus_event() : -1;
+    return t >= 0 ? car_by_id(rd16(trn(t) + 0x30)) : -1;
+}
 static void used_build(void) {
     if (P.used_year == P.year) return;
     P.used_year = P.year;
@@ -540,7 +551,13 @@ int career_text(const char *acc, char *o, int n) {
     if (acc_is(acc, "Tournament.Data")) {
         o[0] = 0;
         if (prm_is(prm, "DEALERCARPRICE") && s_ndealer) snprintf(o, n, "%s", money(m, sizeof(m), car_new_price(s_dealer[s_dsel])));
-        if (prm_is(prm, "ENDERAHEADER")) snprintf(o, n, "%s", fe_str(521 + (P.era - 0x209)));
+        /* the era just finished (its bonus race is open), else the current one */
+        int era = P.bonus_era ? P.bonus_era : P.era;
+        if (prm_is(prm, "ENDERAHEADER")) snprintf(o, n, "%s", fe_str(521 + (era - 0x209)));
+        if (prm_is(prm, "ENDERADESCRIP")) {   /* the bonus race's description */
+            int t = P.bonus_era ? bonus_event() : -1;
+            if (t >= 0) snprintf(o, n, "%s", fe_str(rd32(trn(t) + 0x28)));
+        }
         return 1;
     }
     if (acc_is(acc, "Parts.ShoppingList") && prm_is(prm, "TOTAL")) { snprintf(o, n, "%s", money(m, sizeof(m), shop_total())); return 1; }
@@ -754,8 +771,18 @@ static void tournament_finish(void) {
             }
         } else snprintf(msg, sizeof(msg), "%s", HUD(18160));
     }
+    /* an era finished: the victory room presents the bonus race's prize car (VictoryRoom.lay: practice run,
+       info = the era message with the prize race, decline = skip the bonus race) */
+    if (P.bonus_era && bonus_prize_cat() >= 0) fe_goto("victoryroom");
     fe_message(msg);
     profile_save();
+}
+
+/* autotest: load a profile and enter Evolution (0 = ok) */
+int career_autoload(const char *name) {
+    if (profile_load(name)) return -1;
+    g_race.mode = MODE_EVOLUTION;
+    return 0;
 }
 
 int career_callback(const char *cb) {
@@ -941,6 +968,8 @@ int career_callback(const char *cb) {
     /* test drives: the location screen of the room, then a drive alone on the chosen track */
     if (!strcmp(cb, "TESTDRIVE")) {
         const char *s = fe_screen();
+        if (!strcmp(s, "victoryroom")) { if (bonus_prize_cat() >= 0) { s_td_prize = 1; fe_goto("testdriveoval"); } return -1; }
+        s_td_prize = 0;
         if (!strcmp(s, "dealership")) { if (s_ndealer) fe_goto("testdriveoval"); return -1; }
         if (!strcmp(s, "usedcars")) { if (P.nused) fe_goto("testdrivesquare"); return -1; }
         if (!P.nowned) { fe_message("You need a car: visit the dealer or the used car market in the garage."); return -1; }
@@ -948,11 +977,19 @@ int career_callback(const char *cb) {
         return -1;
     }
     if (!strcmp(cb, "TESTDRIVENEW") || !strcmp(cb, "TESTDRIVEUSED") || !strcmp(cb, "TESTDRIVECARSETUP")) {
-        s_td = cb[9] == 'N' ? 1 : cb[9] == 'U' ? 2 : 3;
+        s_td = s_td_prize ? 4 : cb[9] == 'N' ? 1 : cb[9] == 'U' ? 2 : 3;
+        s_td_prize = 0;
         fe_back(1);
         return FE_RACE;
     }
     if (!strcmp(cb, "PLAYGAME")) return P.cur >= 0 && !strcmp(fe_screen(), "prerace") ? FE_RACE : -1;
+    if (!strcmp(cb, "DECLINE") && !strcmp(fe_screen(), "victoryroom")) {   /* skip the bonus race */
+        P.bonus_era = 0;
+        profile_save();
+        fe_back(1);
+        return -1;
+    }
+    if (!strcmp(cb, "GOBACKMINUSONE") && !strcmp(fe_screen(), "victorymessage")) { fe_back(1); return -1; }
     return CB_UNKNOWN;
 }
 
@@ -1000,6 +1037,11 @@ int career_car3d_cat(const char *acc, uint32_t *paint) {
         if (!P.nused) return -1;
         *paint = fg_car_colour_rgb(P.used[s_usel].cat, P.used[s_usel].paint);
         return P.used[s_usel].cat;
+    }
+    if (acc_is(acc, "PrizeCars.Car")) {
+        int cat = bonus_prize_cat();
+        *paint = cat >= 0 ? fg_car_colour_rgb(cat, 0) : 0;
+        return cat;
     }
     return -2;
 }
@@ -1078,6 +1120,13 @@ int career_testdrive_setup(CareerRace *cr) {
         cr->cat[0] = s_dealer[s_dsel];
         cr->paint[0] = fg_car_colour_rgb(cr->cat[0], s_dcol);
         g_player_interior = s_dint;
+        return 0;
+    }
+    if (td == 4) {   /* practice run of the prize car */
+        cr->cat[0] = bonus_prize_cat();
+        if (cr->cat[0] < 0) return -1;
+        cr->paint[0] = fg_car_colour_rgb(cr->cat[0], 0);
+        g_player_interior = -1;
         return 0;
     }
     if (td == 2 && P.nused) c = &P.used[s_usel];

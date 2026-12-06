@@ -556,6 +556,7 @@ typedef struct {
     int difficulty;
     int roof;           /* mode fe: convertible top down (Car.Roof) */
     int rearview;       /* mode fe: rear view mirror on (Display.RearView) */
+    char profile[16];   /* mode fe: load this Evolution profile first */
     char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
@@ -589,6 +590,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "fescreen ", 9)) strncpy(a->fescreen, line + 9, 31);
+        else if (!strncmp(line, "profile ", 8)) strncpy(a->profile, line + 8, 15);
         else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
         else if (!strncmp(line, "rearview ", 9)) a->rearview = atoi(line + 9);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
@@ -1773,6 +1775,7 @@ int main(int argc, char **argv) {
     fe_reset("GameSetup");
     music_play("menu");
     const char *keys = at.mode == 3 ? at.keys : NULL;
+    if (keys && at.profile[0]) career_autoload(at.profile);
     if (keys && at.fescreen[0]) fe_goto(at.fescreen);
     if (keys && at.roof) g_race.roof = 1;
     if (keys && at.rearview) g_disp[DISP_REARVIEW] = 1;
