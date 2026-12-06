@@ -91,7 +91,11 @@ static int load(const char *base, const char *model, int style) {
     for (char *c = m; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
     snprintf(key, sizeof(key), "%s/%d", m, style);
     if (s_loaded && !strcmp(key, s_key)) return 0;
-    car3d_free();
+    /* only the old car: the room stays (freeing it here dropped the background for a frame on every car change
+       and drew it from freed memory) */
+    if (s_loaded) car_free(&s_m);
+    s_loaded = 0;
+    s_key[0] = 0;
     snprintf(p, sizeof(p), "%sdata/cars/%s_s%d.car", base, m, style);
     SceUID fd = style > 0 ? sceIoOpen(p, PSP_O_RDONLY, 0) : -1;
     if (fd >= 0) sceIoClose(fd);
