@@ -356,6 +356,16 @@ static int add_car(const OwnedCar *c) {
     return 0;
 }
 
+/* a prize car (Factory Driver) into the garage: stock parts, no price; 0 = ok */
+int career_give_car(int cat) {
+    if (!s_have_profile || cat < 0) return -1;
+    OwnedCar c;
+    car_stock(&c, cat);
+    if (add_car(&c)) return -1;
+    profile_save();
+    return 0;
+}
+
 /* ------------------------------------------------------------------ parts shop */
 /* compatible parts of a car: u16 count at +0x32e, ids from +0x330; on sale from their year (+0x46); an installed
    part is replaced by a bought one with the same name (+0x28), selling puts the stock part back (approx) */

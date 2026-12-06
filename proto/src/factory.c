@@ -10,7 +10,10 @@
  * factfirst once when the current mission is the first after the applying test (briefing sid 3015), otherwise the
  * mission briefing. The current mission is the first one not passed (0x51ae80). After a race: levelvictory when
  * the last mission played finished its level (0x51af90), factoryvictory when all are passed (0x51b020).
- * Not done: cops (+0x26), weather (+0x54), night lighting, the prize car list of factoryvictory (FDPrizeCars). */
+ * Prize car: FDPrizeCars.Car = the current mission's +0x10 (0x51b050; per level: 911 Carrera RS, Boxster, 911 Turbo
+ * in factory colours); here factoryvictory is shown at the end of every level with that level's car, and
+ * ACCEPTPRIZECAR puts it into the profile's garage (approx: the original's routing was only traced for the end).
+ * Not done: cops (+0x26), weather (+0x54), night lighting. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -100,7 +103,21 @@ const char *factory_car3d(const char *acc) {
     return r ? fg_car_name(career_car_by_id(rd16(r + 0x70))) : NULL;
 }
 
+static int s_prize_cat = -1;   /* the prize car of the level just finished */
+
+/* FDPrizeCars.Car: the level just finished, else the current mission's (0x51b050) */
+static int prize_cat(void) {
+    if (s_prize_cat >= 0) return s_prize_cat;
+    const uint8_t *r = fac(current());
+    return r ? career_car_by_id(rd16(r + 0x10)) : -1;
+}
+
 int factory_car3d_cat(const char *acc, uint32_t *paint) {
+    if (!strcmp(acc, "FDPrizeCars.Car")) {
+        int cat = prize_cat();
+        *paint = cat >= 0 ? fg_car_colour_rgb(cat, 0) : 0;
+        return cat;
+    }
     if (strcmp(acc, "FactoryDriver.Car")) return -2;
     const uint8_t *r = fac(current());
     if (!r) return -1;
@@ -151,7 +168,17 @@ int factory_callback(const char *cb) {
     if (!strcmp(cb, "GOBACK") && (!strcmp(scr, "missionmap") || !strcmp(scr, "teamprofile"))) { fe_back(1); return -1; }
     if (!strcmp(cb, "FDMSGGOBACK")) { fe_back(1); return -1; }   /* levelbadge: back to factoryvictory or the menu */
     if (!strcmp(cb, "ACCEPTPRIZECAR") || !strcmp(cb, "FACTORYDRIVERDONECONFIRM")) {
-        back_to_fd();
+        int cat = prize_cat();
+        if (cb[0] == 'A' && cat >= 0) {
+            char msg[96];
+            if (career_give_car(cat) == 0)
+                snprintf(msg, sizeof(msg), "%s is now in your garage.", fg_car_name(cat));
+            else snprintf(msg, sizeof(msg), "Your garage is full.");
+            s_prize_cat = -1;
+            back_to_fd();
+            fe_message(msg);
+            return -1;
+        }
         return -1;
     }
     return CB_UNKNOWN;
@@ -276,12 +303,14 @@ void factory_race_done(int finished, int place, float t, int cones, const float 
     s_last = m;
     fe_message(msg);
     if (!pass) return;
+    s_prize_cat = career_car_by_id(rd16(r + 0x10));
     if (all_done()) { fe_goto("factoryvictory"); fe_goto("levelvictory"); return; }
     /* 0x51af90: the next mission is on another level and that level's end text was not shown yet */
     int *fl = career_fac_flags();
     if (rd16(fac(current()) + 8) != prev_level && fl && !(*fl & (4 << prev_level))) {
         *fl |= 4 << prev_level;
         career_save();
+        if (s_prize_cat >= 0) fe_goto("factoryvictory");
         fe_goto("levelvictory");
     }
 }

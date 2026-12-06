@@ -76,7 +76,8 @@ int career_enabled(const FeCtl *c);
 void career_enter(const char *screen);
 int career_can_race(const char *screen);
 int career_callback(const char *cb);
-int career_autoload(const char *name);   /* autotest `profile <name>` */
+int career_autoload(const char *name);
+int career_give_car(int cat);            /* prize car into the profile's garage (0 = ok) */   /* autotest `profile <name>` */
 void career_draw_ctl(const FeCtl *c, int focused);
 void career_draw_screen(const char *screen);
 int career_goto(const char *dest);

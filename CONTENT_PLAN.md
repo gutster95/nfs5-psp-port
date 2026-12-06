@@ -58,7 +58,9 @@ Status: [ ] open, [~] partial, [x] done.
       Open: used car market rules (approx), stripe packages, endofera.lay (empty layout, not used)
 - [~] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios: props, start pose, trigger sequence with
       the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).
-      Open: cops, weather, night lighting, prize cars (FDPrizeCars), course map drawing, original cone
+      Prize cars: factoryvictory at each level end with the level's car (fac +0x10: 911 Carrera RS,
+      Boxster, 911 Turbo in factory colours), ACCEPTPRIZECAR puts it into the garage.
+      Open: cops, weather, night lighting, course map drawing, original cone
       physics (cones tip over as an approximation), prop collision
 
 ### Extras
