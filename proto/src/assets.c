@@ -150,12 +150,20 @@ void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut) {
     if (!t) return;
     memcpy(clut, t->pal, 1024);
     int cr = colour & 255, cg = (colour >> 8) & 255, cb = (colour >> 16) & 255;
+    /* PC screenshot (Boxster, red 984141): a deep red on the grey trim -> the colour's saturation x1.5 and the
+       ramp scaled by 1/240 (the trim greys are light, around 200) */
+    {
+        int y = (cr + cg + cb) / 3;
+        cr = y + (cr - y) * 3 / 2; cg = y + (cg - y) * 3 / 2; cb = y + (cb - y) * 3 / 2;
+        cr = cr < 0 ? 0 : cr > 255 ? 255 : cr;
+        cg = cg < 0 ? 0 : cg > 255 ? 255 : cg;
+        cb = cb < 0 ? 0 : cb > 255 ? 255 : cb;
+    }
     for (int i = 0; i < t->npaint; i++) {
         int l = t->pal[i] & 255;
-        /* half strength: the grey trim takes the colour's hue without turning into a solid colour */
-        int r = (cr * l / 128 + l) >> 1, g = (cg * l / 128 + l) >> 1, b = (cb * l / 128 + l) >> 1;
+        int r = cr * l / 240, g = cg * l / 240, b = cb * l / 240;
         /* near white (gauge faces, chrome highlights on the same pages) keeps its grey */
-        int w = l <= 215 ? 256 : l >= 245 ? 0 : (245 - l) * 256 / 30;
+        int w = l <= 232 ? 256 : l >= 250 ? 0 : (250 - l) * 256 / 18;
         r = (r * w + l * (256 - w)) >> 8;
         g = (g * w + l * (256 - w)) >> 8;
         b = (b * w + l * (256 - w)) >> 8;
