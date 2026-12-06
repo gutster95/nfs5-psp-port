@@ -67,6 +67,17 @@ uint32_t fg_car_colour_rgb(int i, int k) {
     const uint8_t *e = r + 0x3e8 + k * 16 + 4;
     return e[1] | e[2] << 8 | e[3] << 16;
 }
+/* interior colour k of a catalogue car (+0x528 count, 16-byte entries from +0x530: bytes A R G B); a car without
+   a list gets a neutral grey */
+uint32_t fg_car_interior_rgb(int i, int k) {
+    const uint8_t *r = fg_car(i);
+    int n = r ? r[0x528] | r[0x529] << 8 : 0;
+    if (!r || n <= 0) return 0x707070;
+    if (k < 0 || k >= n) k = 0;
+    const uint8_t *e = r + 0x530 + k * 16;
+    return e[1] | e[2] << 8 | e[3] << 16;
+}
+int g_player_interior = -1;   /* interior colour index of the player's car (career), -1 = the first */
 const char *fg_trk_name(int i) { const uint8_t *r = fg_trk(i); return r ? (const char *)r + 8 : ""; }
 int fg_trk_title(int i) { const uint8_t *r = fg_trk(i); return r ? s32(r + 4) : -1; }
 int fg_trk_unlock(int i) { const uint8_t *r = fg_trk(i); return r ? s16(r + 0x6c) : 3; }

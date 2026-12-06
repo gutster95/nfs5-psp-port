@@ -1077,12 +1077,14 @@ int career_testdrive_setup(CareerRace *cr) {
     if (td == 1 && s_ndealer) {
         cr->cat[0] = s_dealer[s_dsel];
         cr->paint[0] = fg_car_colour_rgb(cr->cat[0], s_dcol);
+        g_player_interior = s_dint;
         return 0;
     }
     if (td == 2 && P.nused) c = &P.used[s_usel];
     if (td == 3 && P.nowned) c = &P.car[P.sel];
     if (!c) return -1;
     if (td == 3) cr->tune = P.tune[P.sel];
+    g_player_interior = c->interior;
     cr->cat[0] = c->cat;
     cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
     memcpy(cr->zone, c->zone, sizeof(cr->zone));
@@ -1107,6 +1109,7 @@ int career_race_setup(CareerRace *cr) {
     if (P.cur_car >= 0 && P.cur_car < P.nowned) {
         const OwnedCar *c = &P.car[P.cur_car];
         cr->tune = P.tune[P.cur_car];
+        g_player_interior = c->interior;
         cr->cat[0] = c->cat;
         cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
         memcpy(cr->zone, c->zone, sizeof(cr->zone));

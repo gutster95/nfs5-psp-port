@@ -45,7 +45,7 @@ Status: [ ] open, [~] partial, [x] done.
       list, splits, damage, place digits and the Display.* options, rear view mirror (second scene on the main CPU)
 - [x] Replays: recorded every race (pose samples at 20 Hz instead of the original's input log + re-simulation), "view replay" / "save replay" in the race summary, load replay screen (list, load, delete with confirmation), viewer with the tracks' TV cameras (<track>_cameras.scn, trigger -> camera as 0x413b80/0x413960), chase/far/bumper cameras, pause, speed x0.25..x2, observe next/previous car
 - [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Roof down (Car.Roof /
-      CABRIODOWN: folded top, open cockpit with seats and driver in the scene). Open: trim/stripe packages, interior colour
+      CABRIODOWN: folded top, open cockpit with seats and driver in the scene). Interior colour (CarInt grey pixels, second CLUT). Open: trim/stripe packages
 
 ### Modes
 - [x] Quick race (single race)

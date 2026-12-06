@@ -33,7 +33,8 @@ typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t pa
 /* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT;
    WINDOW: CarWindow glass (left out in the driver's view) */
 enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8, BATCH_WINDOW = 32, BATCH_ROOF_UP = 64, BATCH_ROOF_DOWN = 128,
-       BATCH_DRIVER = 256, BATCH_HANDS = 512 };
+       BATCH_DRIVER = 256, BATCH_HANDS = 512, BATCH_INTERIOR = 1024 };
+/* INTERIOR: CarInt material, its grey pixels take the interior colour (CarInst.iclut) */
 /* cockpit set: DRIVER = body, head, arms, legs (seen from outside, not from the driver's eye); HANDS = the detailed
    hands of the driver's view, one copy per steering frame (Batch.pad[0] = frame + 1) */
 /* ROOF_UP / ROOF_DOWN: convertible top up (soft top) / down (folded top), drawn by the CarInst's roof state */
@@ -59,6 +60,7 @@ typedef struct {
 typedef struct {
     const CarModel *model;
     const uint32_t *clut;          /* paint palette for the paintable page (256 entries) or 0 */
+    const uint32_t *iclut;         /* interior colour palette (BATCH_INTERIOR batches) or 0 */
     float m[16];                   /* model matrix, column major */
     float wm[4][16];               /* wheel matrices (batch part 1..4: FL FR RL RR) */
     const Vert *dverts;            /* deformed copy of the first ndeform vertices (damage) or 0 */
@@ -91,6 +93,14 @@ int track_grow(Track *t, int add_groups, int add_verts);
 int car_load(CarModel *c, const char *path);
 void car_free(CarModel *c);
 void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut);
+void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut);   /* interior colour (x2 modulation) */
+/* palette for batch b: the paint / interior CLUT when the batch and its page take it, else 0 (page palette) */
+static inline const uint32_t *batch_clut(const TexRec *t, unsigned flags, const uint32_t *clut, const uint32_t *iclut) {
+    if (!t || !(t->flags & TEX_PAINT)) return 0;
+    if (flags & BATCH_PAINT) return clut;
+    if (flags & BATCH_INTERIOR) return iclut;
+    return 0;
+}
 void path_at(const Track *t, float s, float *pos, float *fwd);
 
 /* ---- small math ---- */

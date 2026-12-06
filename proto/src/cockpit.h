@@ -4,7 +4,7 @@
 #include "engine.h"
 typedef struct {
     const CarModel *model;       /* 0: no cockpit this frame */
-    const uint32_t *clut;
+    const uint32_t *clut, *iclut;   /* paint / interior colour palettes */
     const Vert *dverts;
     float m[16];                 /* the car's matrix (column major) */
     float steer;                 /* steering input -1..1 (+ = left) */

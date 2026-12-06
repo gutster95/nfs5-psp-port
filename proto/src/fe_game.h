@@ -53,6 +53,8 @@ int fg_car_avail(int i);
 int fg_car_year(int i);
 int fg_car_price(int i);
 int fg_car_colours(int i);
+uint32_t fg_car_interior_rgb(int i, int k); /* interior colour option k (GE order) */
+extern int g_player_interior;               /* career: the player's interior option (-1 = first) */
 uint32_t fg_car_colour_rgb(int i, int k);   /* body colour of paint option k, GE order (R | G << 8 | B << 16) */
 const char *fg_trk_name(int i);
 int fg_trk_title(int i);

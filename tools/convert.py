@@ -29,7 +29,7 @@ car.car (version 3)
           u32 off_damage (v3), pad (to 112 bytes)
   damage (v3): per vertex i8 dx, dy, dz, pad: displacement of the fully dented car in 1/256 m (game data)
   batches (32 bytes): u32 first_vert, u32 nverts, i16 page, u16 flags, u8 part, u8 pad[3], f32 pivot x,y,z, u32 pad
-          flags: 2 = blended, 4 = paint, 8 = cut-out (rims: alpha test); part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
+          flags: 2 = blended, 4 = paint, 8 = cut-out (rims: alpha test), 1024 = interior colour (CarInt); part: 0 body, 1..4 wheels FL FR RL RR (for spinning/steering)
   verts (24 bytes): f32 u,v; u32 colour (baked light); f32 x,y,z  (right-handed, front = +z, ground y = 0)
 """
 import configparser
@@ -359,6 +359,9 @@ def body_styles(root):
     return out
 
 
+DRIVER_PARTS = ('Driver', 'LODDriver', 'LeftArm', 'RightArm', 'LeftHand', 'RightHand', 'Legs', 'Head')
+
+
 def build_car(root, car, out_path, style_idx=0):
     d, tpg, st = cm.load_car(root, car, style_idx)
     pages = cm.texture_pages(d, tpg, st, root)
@@ -371,6 +374,9 @@ def build_car(root, car, out_path, style_idx=0):
         # an empty shell; it also saves blending work on the GE
         if shader.startswith('CarExt'):
             paint_pages.add(page)
+    # interior (CarInt): its light grey pixels take the car's interior colour (nfs5.car +0x528 list), e.g. the
+    # flat grey trim page and the steering wheel; same grey ramp as the paint, a second CLUT per car instance
+    int_pages = {page for page, shader in mats.values() if shader.startswith('CarInt')}
     # rims: their image's alpha marks the wheel disc (0 around it); kept as a cut-out on the pages CarWheel
     # materials use (the page alpha elsewhere is a reflectivity mask, so the cut-out is enabled per batch)
     cutout_pages = {page for page, shader in mats.values() if shader.startswith('CarWheel')}
@@ -395,6 +401,7 @@ def build_car(root, car, out_path, style_idx=0):
     mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
     blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
     paint_pages = {copy_of.get(pg, pg) for pg in paint_pages}
+    int_pages = {copy_of.get(pg, pg) for pg in int_pages}
     cutout_pages = {copy_of.get(pg, pg) for pg in cutout_pages} - blended_pages
     used = {mats.get(p['mat'], (-1,))[0] for pcs in list(lod_pieces.values()) + [int_pieces] for p in pcs}
     # steering wheel: turns with the steering about its column (the wheel's normal), pivot = its centre
@@ -414,9 +421,9 @@ def build_car(root, car, out_path, style_idx=0):
     for k in page_ids:
         arr = pages[k]
         pm = None
-        if k in paint_pages:
+        if k in paint_pages or k in int_pages:
             # light grey pixels take the paint colour; whether they are painted is decided per batch by the
-            # material's shader (CarExt*), so rims/interior on a shared page keep their colours
+            # material's shader (CarExt* paint, CarInt interior colour), so rims on a shared page keep their colours
             a = arr.astype(np.int32)
             pm = ((a[..., :3].max(-1) - a[..., :3].min(-1)) < 24) & (a[..., :3].min(-1) > 60)
         prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, pm,
@@ -478,7 +485,7 @@ def build_car(root, car, out_path, style_idx=0):
                 part, pivot = 5, steer_pivot          # part 5: steering wheel
                 extra = struct.unpack('<I', struct.pack('<f', steer_tilt))[0]
             flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith('DriverBody') or 'Arm' in p['part'] or
-                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0)
+                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS) else 0)
             batches.append(struct.pack('<IIhHBB2x3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
                                        *pivot, extra))
             nvert += n

@@ -222,6 +222,7 @@ static Track g_track;
 static CarModel g_models[MAX_CARS];
 static int g_nmodels;
 static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
+static uint32_t __attribute__((aligned(64))) g_icluts[MAX_CARS][256];   /* interior colour */
 
 typedef struct {
     int track, car, opponents, view, me, traffic, manual, difficulty;
@@ -471,6 +472,8 @@ static int load_race(const Setup *su, char *err, int errn) {
         CarModel *m = &g_models[g_nmodels];
         int cat = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
         car_make_clut(m, cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
+        car_make_iclut(m, cat >= 0 ? fg_car_interior_rgb(cat, i == 0 ? g_player_interior : 0) : 0x707070,
+                       g_icluts[g_nmodels]);
         if (cat >= 0) {   /* the catalogue variant's own .sim and sound bank (nfs5.car +0xb1, +0x179) */
             char phy[320], sim[64];
             snprintf(sim, sizeof(sim), "%s", fg_car_sim(cat));
@@ -1132,6 +1135,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             int k = in.ncars++;
             in.cars[k].model = &g_models[i];
             in.cars[k].clut = g_cluts[i];
+            in.cars[k].iclut = g_icluts[i];
             vehicle_matrices(&g_veh[i], in.cars[k].m, in.cars[k].wm);
             in.cars[k].dverts = damage_verts(&g_dmg[i]);
             in.cars[k].roof_down = i == 0 && g_roof_down;
@@ -1142,6 +1146,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             float wm[4][16];
             ck.model = &g_models[0];
             ck.clut = g_cluts[0];
+            ck.iclut = g_icluts[0];
             ck.dverts = damage_verts(&g_dmg[0]);
             vehicle_matrices(&g_veh[0], ck.m, wm);
             ck.steer = g_veh[0].steer_in;
@@ -1481,6 +1486,7 @@ static void fe_race_setup(Setup *su) {
         laps = g_race.ko_opponents;
     }
     su->cat[0] = g_race.car;
+    g_player_interior = -1;   /* the career setups below set the owned car's */
     su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
     su->carry = 0;
     memset(su->nparts, 0, sizeof(su->nparts));

@@ -224,7 +224,7 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
                     ge_put(&c->l, GE(GE_ATE, ate));
                 }
                 const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
-                bind(c, t, (t && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT)) ? ci->clut : NULL);
+                bind(c, t, batch_clut(t, b[i].flags, ci->clut, ci->iclut));
                 const Vert *vb = (ci->dverts && b[i].first < m->ndeform) ? ci->dverts : m->verts;
                 ge_draw(&c->l, 3, vb + b[i].first, b[i].count);
                 c->st->car_tris += b[i].count / 3;

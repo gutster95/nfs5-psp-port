@@ -142,6 +142,30 @@ void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut) {
     sceKernelDcacheWritebackRange(clut, 1024);
 }
 
+/* interior colour: the grey ramp times the colour, doubled (the trim page is a mid grey, about 90) */
+void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut) {
+    const TexRec *t = NULL;
+    for (int i = 0; i < c->npages; i++)
+        if (c->pages[i]->flags & TEX_PAINT) { t = c->pages[i]; break; }
+    if (!t) return;
+    memcpy(clut, t->pal, 1024);
+    int cr = colour & 255, cg = (colour >> 8) & 255, cb = (colour >> 16) & 255;
+    for (int i = 0; i < t->npaint; i++) {
+        int l = t->pal[i] & 255;
+        int r = cr * l / 128, g = cg * l / 128, b = cb * l / 128;
+        /* near white (gauge faces, chrome highlights on the same pages) keeps its grey */
+        int w = l <= 215 ? 256 : l >= 245 ? 0 : (245 - l) * 256 / 30;
+        r = (r * w + l * (256 - w)) >> 8;
+        g = (g * w + l * (256 - w)) >> 8;
+        b = (b * w + l * (256 - w)) >> 8;
+        if (r > 255) r = 255;
+        if (g > 255) g = 255;
+        if (b > 255) b = 255;
+        clut[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+    }
+    sceKernelDcacheWritebackRange(clut, 1024);
+}
+
 void path_at(const Track *t, float s, float *pos, float *fwd) {
     int n = t->npath;
     if (n < 2) { pos[0] = pos[1] = pos[2] = 0; fwd[0] = fwd[1] = 0; fwd[2] = 1; return; }
