@@ -393,6 +393,68 @@ static void part_label(int pi, char *o, int n) {
     snprintf(o, n, "%s  %s", fe_str(rd32(r + 4)), money(m, sizeof(m), part_value_base(pi)));
 }
 
+/* ------------------------------------------------------------------ advanced repair (advancedrepair.lay)
+   The selected owned car's damaged parts; FIX PART quotes the repair (part value x damage, as QUICKFIX),
+   REPLACE PART a new part (its full value); ACCEPT pays the quote and applies it (approx: the original's
+   per-part rules were not traced). */
+typedef struct { int k, replace; } RepairItem;
+static int s_rdl[MAX_PARTS], s_nrdl, s_rdsel;          /* damaged parts: indices into the car's parts */
+static RepairItem s_rq[MAX_PARTS];
+static int s_nrq, s_rqsel, s_rq_car = -1;
+
+static void repair_build(void) {
+    s_nrdl = 0;
+    if (!P.nowned) { s_nrq = 0; return; }
+    if (s_rq_car != P.sel) { s_nrq = s_rqsel = 0; s_rq_car = P.sel; }
+    const OwnedCar *c = &P.car[P.sel];
+    for (int k = 0; k < c->nparts; k++) if (c->part[k].damage >= 0.5f) s_rdl[s_nrdl++] = k;
+    if (s_rdsel >= s_nrdl) s_rdsel = s_nrdl ? s_nrdl - 1 : 0;
+    if (s_rqsel >= s_nrq) s_rqsel = s_nrq ? s_nrq - 1 : 0;
+}
+static int repair_item_cost(const RepairItem *q) {
+    const PartInst *pt = &P.car[P.sel].part[q->k];
+    int v = part_value_base(pt->part);
+    return q->replace ? v : (int)(v * pt->damage / 100.0f);
+}
+static int repair_total(void) { int t = 0; for (int i = 0; i < s_nrq; i++) t += repair_item_cost(&s_rq[i]); return t; }
+
+static int repair_callback(const char *cb) {
+    char msg[96], m[24];
+    if (strcmp(fe_screen(), "advancedrepair")) return CB_UNKNOWN;
+    repair_build();
+    if (!strcmp(cb, "fixpart") || !strcmp(cb, "replacepart")) {
+        if (!s_nrdl) return -1;
+        int k = s_rdl[s_rdsel], rep = cb[0] == 'r';
+        for (int i = 0; i < s_nrq; i++) if (s_rq[i].k == k) { s_rq[i].replace = rep; s_rqsel = i; return -1; }
+        if (s_nrq < MAX_PARTS) { s_rq[s_nrq].k = k; s_rq[s_nrq].replace = rep; s_rqsel = s_nrq++; }
+        return -1;
+    }
+    if (!strcmp(cb, "removeitem")) {
+        if (s_nrq) { memmove(s_rq + s_rqsel, s_rq + s_rqsel + 1, (s_nrq - s_rqsel - 1) * sizeof(RepairItem)); s_nrq--; }
+        if (s_rqsel >= s_nrq && s_rqsel) s_rqsel--;
+        return -1;
+    }
+    if (!strcmp(cb, "clearlist")) { s_nrq = s_rqsel = 0; return -1; }
+    if (!strcmp(cb, "acceptlist")) {
+        if (!s_nrq) return -1;
+        int cost = repair_total();
+        if (cost > P.cash) { fe_message("You cannot afford the repairs."); return -1; }
+        OwnedCar *c = &P.car[P.sel];
+        float body0 = rep_damage(c, 7);
+        for (int i = 0; i < s_nrq; i++) c->part[s_rq[i].k].damage = 0;
+        /* the race damage zones follow the bodywork */
+        float body1 = rep_damage(c, 7), f = body0 > 0 ? body1 / body0 : 0;
+        for (int z = 0; z < 10; z++) c->zone[z] *= f;
+        P.cash -= cost;
+        s_nrq = s_rqsel = 0;
+        snprintf(msg, sizeof(msg), "Repaired for %s.", money(m, sizeof(m), cost));
+        fe_message(msg);
+        profile_save();
+        return -1;
+    }
+    return CB_UNKNOWN;
+}
+
 /* ------------------------------------------------------------------ tournaments */
 static int s_evtype;   /* 0 era events, 1 club events */
 static int s_tsel;     /* selected record */
@@ -560,6 +622,7 @@ int career_text(const char *acc, char *o, int n) {
         }
         return 1;
     }
+    if (acc_is(acc, "Parts.RepairShoppingList") && prm_is(prm, "TOTAL")) { repair_build(); snprintf(o, n, "%s", money(m, sizeof(m), repair_total())); return 1; }
     if (acc_is(acc, "Parts.ShoppingList") && prm_is(prm, "TOTAL")) { snprintf(o, n, "%s", money(m, sizeof(m), shop_total())); return 1; }
     if (acc_is(acc, "Parts.AllParts") && prm_is(prm, "DESC")) {
         o[0] = 0;
@@ -667,6 +730,18 @@ int career_list(const char *acc, int i, char *o, int n) {
         if (i >= 0 && i < s_nshop) part_label(s_shop[i], o, n);
         return s_nshop;
     }
+    if ((acc_is(acc, "Parts.OwnedDamageRepairList") || acc_is(acc, "Parts.RepairShoppingList")) && evo()) {
+        repair_build();
+        int quote = acc_is(acc, "Parts.RepairShoppingList"), cnt = quote ? s_nrq : s_nrdl;
+        if (i >= 0 && i < cnt) {
+            const PartInst *pt = &P.car[P.sel].part[quote ? s_rq[i].k : s_rdl[i]];
+            const char *nm = fe_str(rd32(prt(pt->part) + 4));
+            char m[24];
+            if (quote) snprintf(o, n, "%s (%s)	%s", nm, fe_str(s_rq[i].replace ? 10110 : 10100), money(m, sizeof(m), repair_item_cost(&s_rq[i])));
+            else snprintf(o, n, "%s	%d%%", nm, (int)(pt->damage + 0.5f));
+        }
+        return cnt;
+    }
     if (acc_is(acc, "Parts.UsedDamageList") && evo()) {
         used_build();
         if (!P.nused) return 0;
@@ -679,6 +754,8 @@ int career_list(const char *acc, int i, char *o, int n) {
 int career_list_sel(const char *acc, int set) {
     if (acc_is(acc, "Parts.AllParts")) { if (set >= 0 && set < s_npl) s_psel = set; return s_psel; }
     if (acc_is(acc, "Parts.ShoppingList")) { if (set >= 0 && set < s_nshop) s_ssel = set; return s_ssel; }
+    if (acc_is(acc, "Parts.OwnedDamageRepairList")) { repair_build(); if (set >= 0 && set < s_nrdl) s_rdsel = set; return s_rdsel; }
+    if (acc_is(acc, "Parts.RepairShoppingList")) { repair_build(); if (set >= 0 && set < s_nrq) s_rqsel = set; return s_rqsel; }
     if (acc_is(acc, "UserList.UserList")) {
         if (set >= 0 && set < s_nnames) s_name_sel = set;
         return s_name_sel;
@@ -786,6 +863,7 @@ int career_autoload(const char *name) {
 }
 
 int career_callback(const char *cb) {
+    if (evo()) { int r = repair_callback(cb); if (r != CB_UNKNOWN) return r; }
     if (!strcmp(cb, "SETTYPECAREERMODE")) {
         g_race.mode = MODE_EVOLUTION;
         if (!s_have_profile) { profiles_scan(); fe_goto("selectname"); return -1; }

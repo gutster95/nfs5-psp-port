@@ -53,8 +53,9 @@ Status: [ ] open, [~] partial, [x] done.
 - [x] Test drive (dealer, used car, owned car: location list, drive alone, no career effects)
 - [~] Evolution: eras, tournaments/events (`nfs5.trn`), money, new car dealer, used car market, garage,
       parts (`nfs5.prt`, original part modifiers on the physics), repair, paint shop (paint/interior option),
-      prize cars (bonus race), end of era, car setup. Open: advanced repair per part, victory room /
-      end-of-era screens, used car market rules (approx), stripe packages
+      prize cars (bonus race), end of era, car setup, advanced repair (fix/replace per part, quote, accept;
+      approx costs), victory room after an era (prize car of the bonus race: practice run, info, decline).
+      Open: used car market rules (approx), stripe packages, endofera.lay (empty layout, not used)
 - [~] Factory driver: 34 missions (`nfs5.fac`, `*_st*.scn` scenarios: props, start pose, trigger sequence with
       the original predicate, arrows), briefings, team profiles, levels/badges, result rules (0x429390).
       Open: cops, weather, night lighting, prize cars (FDPrizeCars), course map drawing, original cone

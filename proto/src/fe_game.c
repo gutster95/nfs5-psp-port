@@ -387,6 +387,8 @@ int fg_step(const char *acc, int d) {
 float fg_list_col(const char *acc, int k) {
     /* Track.Records: the trackrecords.lay column labels PLAYER / CAR / TIME (x 236 / 343 / 434 of the list 177..465) */
     if (acc_is(acc, "Track.Records")) { static const float c[3] = {0.205f, 0.576f, 0.892f}; return c[k % 3]; }
+    /* advancedrepair.lay: part name, then DAMAGE / COST at x 520 of the list 101..~540 */
+    if (acc_is(acc, "Parts.OwnedDamageRepairList") || acc_is(acc, "Parts.RepairShoppingList")) return k ? 0.95f : 0.4f;
     return (k + 0.5f) / 3.0f;
 }
 
