@@ -123,6 +123,7 @@ void replay_apply(Vehicle *v, CarDamage *d, float t) {
         for (int w = 0; w < 4; w++) {
             c->spin[w] = spin_lerp(a->spin[w], b->spin[w], u);
             c->comp[w] = (a->comp[w] + (b->comp[w] - a->comp[w]) * u) * 0.001f;
+            c->rcomp[w] = c->comp[w];
         }
         c->throttle = a->throttle / 255.0f;
         c->slip = a->slip / 255.0f;

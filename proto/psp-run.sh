@@ -5,6 +5,8 @@
 #   proto/psp-run.sh [bench|shots|free] [seconds] [tracks] [traffic cars] [player car]
 #   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
 #   shots: screenshots of [tracks] (default all) with clip on/off
+#   env CAMERA=N (view of camera slot 1, 1 = driver's view), REARVIEW=1 (mirror) for bench
+#   fe: front-end autotest (env KEYS, default quick race; RACESECS race length; IDLE=1 player stands still)
 #   free: no autotest; menu, runs until START is pressed in the menu
 set -u
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,6 +25,7 @@ cp -u "$PROJ"/proto/data/tracks/*.trk "$PROJ"/proto/data/tracks/*.col "$PROJ"/pr
 cp -u "$PROJ"/proto/data/cars/*.car "$PROJ"/proto/data/cars/*.sim "$PROJ"/proto/data/cars/*.phy "$HOST/data/cars/"
 mkdir -p "$HOST/data/ai" && cp -u "$PROJ"/proto/data/ai/* "$HOST/data/ai/"
 mkdir -p "$HOST/data/sound" "$HOST/data/music" && cp -u "$PROJ"/proto/data/sound/* "$HOST/data/sound/" && cp -u "$PROJ"/proto/data/music/* "$HOST/data/music/"
+cp -ru "$PROJ/proto/data/." "$HOST/data/"   # everything else (sims, fe, ai, ...): newer files only
 rm -f "$HOST/results.txt" "$HOST"/shot_*.bmp "$HOST/track.bin" "$HOST/car.bin"
 case "$MODE" in
   bench) printf 'mode bench
@@ -30,13 +33,22 @@ traffic %s
 tracks %s
 car %s
 seconds 20
-camera 2
-' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" > "$HOST/autotest.txt" ;;
+camera %s
+rearview %s
+' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" "${CAMERA:-2}" "${REARVIEW:-0}" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993
 camera 2
 ' "${TRACKS:-all}" > "$HOST/autotest.txt" ;;
+  fe) cp -ru "$PROJ/proto/data/fe" "$HOST/data/"
+      printf 'mode fe
+keys %s
+fetrack %s
+seconds %s
+camera %s
+idle %s
+' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" > "$HOST/autotest.txt" ;;
   *) rm -f "$HOST/autotest.txt" ;;
 esac
 

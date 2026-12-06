@@ -269,6 +269,7 @@ void hud_draw(const HudInfo *h) {
         if (g_disp[DISP_OPPLIST] && h->names)
             for (int p = 0; p < h->nrace && p < 8; p++) {
                 int i = h->order[p];
+                if (i < 0 || i >= MAX_CARS) continue;
                 snprintf(s, sizeof(s), "%d %s", p + 1, h->names[i] ? h->names[i] : "");
                 fe_text(F7, 6, y, s, i == 0 ? tc : 0xFFFFFFFF, 0);
                 y += 9;

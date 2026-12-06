@@ -657,6 +657,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         strcpy(dest, c->dest);
         int r = fg_callback(c->cb, dest);
         if (r > 0) return r;
+        if (r == 0 && !dest[0] && !strcmp(c->cb, "GOBACK")) { fe_back(1); return FE_NONE; }   /* "done" buttons */
         if (r == 0 && dest[0]) {
             /* option tabs switch the page in place, so O leaves the options in one step */
             if (c->type == CT_TAB && (s_cur.flags & 4)) {

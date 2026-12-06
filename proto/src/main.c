@@ -556,6 +556,7 @@ typedef struct {
     int difficulty;
     int roof;           /* mode fe: convertible top down (Car.Roof) */
     int rearview;       /* mode fe: rear view mirror on (Display.RearView) */
+    int idle;           /* mode fe: the player stands still (no autopilot) */
     char profile[16];   /* mode fe: load this Evolution profile first */
     char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
@@ -593,6 +594,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "profile ", 8)) strncpy(a->profile, line + 8, 15);
         else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
         else if (!strncmp(line, "rearview ", 9)) a->rearview = atoi(line + 9);
+        else if (!strncmp(line, "idle ", 5)) a->idle = atoi(line + 5);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
@@ -778,6 +780,7 @@ static const char *replay_store(const Setup *su) {
 }
 
 static int g_fe_force;         /* autotest feforce */
+static int g_fe_idle;          /* autotest idle: the player does not drive */
 static int g_fe_replay;        /* autotest fereplay */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 /* knockout series: drivers stay with their participant; the last of the race is out */
@@ -874,7 +877,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
         if (g_fe_auto_frames > 0) {   /* front-end autotest: drive by autopilot, then a screenshot */
-            g_autopilot = 1;
+            g_autopilot = !g_fe_idle;
             if (g_felog && g_ms.active && g_fe_auto_frames % 300 == 0)
                 fprintf(g_felog, "mission seq=%d done=%d cones=%d pos=%.1f %.1f %.1f F=%.2f %.2f v=%.1f s35c=%.1f st=%.2f%c", g_ms.seq[0],
                         g_ms.done[0], g_ms.cones, g_veh[0].oc.pos[0], g_veh[0].oc.pos[1], g_veh[0].oc.pos[2], g_veh[0].oc.ax[2][0],
@@ -973,6 +976,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         uint64_t t_now = now_us();
         float dt = (t_now - t_prev) * 1e-6f;
         t_prev = t_now;
+        {   /* with VSync the frame time is the number of vblanks between the last two presents: the measured wall time
+               wanders by +-2 ms around it, which moved the world by uneven steps per shown frame (shaking cameras) */
+            static unsigned int dt_vc;
+            int nvb = (int)(g_last_vc - dt_vc);
+            dt_vc = g_last_vc;
+            if (g_vsync_mode != 3 && nvb >= 1 && nvb <= 6) dt = nvb * (1.0f / 59.94f);
+        }
         if (dt > 0.1f) dt = 0.1f;
 
         /* ---- autotest control ---- */
@@ -1415,6 +1425,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.path_xyz = &g_track.path[0].x; hi.path_stride = sizeof(PathPt) / sizeof(float); hi.npath = g_track.npath;
             hi.nmap = nsim; hi.yaw = pv->yaw;
             hi.nrace = 0; hi.names = session ? g_rs.name : NULL;
+            for (int k = 0; k < MAX_CARS; k++) hi.order[k] = -1;   /* a place nobody took is skipped by the HUD */
             for (int i = 0; i < nrace; i++) {
                 if (session && g_veh[i].out) continue;
                 int p = session ? race_position_of(&g_rs, g_veh, i) : race_position(i, nrace);
@@ -1783,6 +1794,7 @@ int main(int argc, char **argv) {
     if (keys && at.fescreen[0]) fe_goto(at.fescreen);
     if (keys && at.roof) g_race.roof = 1;
     if (keys && at.rearview) g_disp[DISP_REARVIEW] = 1;
+    if (keys && at.idle) g_fe_idle = 1;
     if (keys && at.fetrack[0])
         for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
     if (keys && at.felaps) g_race.laps = at.felaps;

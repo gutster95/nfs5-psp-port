@@ -215,7 +215,7 @@ int fg_init(const char *base) {
     g_race.difficulty = 1;
     g_race.ko_opponents = 4;
     g_race.damage = 1;      /* Game.Damage default on [0x4e5520] */
-    g_race.manual = 1;      /* Car.Transmission default index 0 = manual [0x5dab5c] */
+    g_race.manual = 0;      /* automatic (user choice; the original's default index 0 is manual [0x5dab5c]) */
     g_race.track = s_qtrk[0];
     for (int k = 0; k < 8; k++) {   /* knockout races: the free tracks in turn, 2 laps on circuits */
         g_race.ko[k].track = s_qtrk[k % (s_nqtrk ? s_nqtrk : 1)];

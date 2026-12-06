@@ -67,6 +67,7 @@ typedef struct {
     float yaw, yaw_rate, pitch, pitch_rate, roll, roll_rate;
     float steer;                         /* front wheel angle, rad */
     float w[4], spin[4], comp[4], ground_h[4];   /* wheel angular velocity, roll angle, spring travel, last ground */
+    float rcomp[4];                      /* spring travel as drawn: smoothed (the physics updates it at 32 Hz) */
     int on_road[4];                      /* wheel has ground below */
     int surf[4];                         /* 0 road, 1 off-road */
     int gear;                            /* 1..ngears, -1 reverse */

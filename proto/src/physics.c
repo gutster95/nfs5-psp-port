@@ -101,6 +101,15 @@ void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, i
     FILE *f = fopen(sim_path, "rb");
     int ok = f && fread(d, 1, 328, f) == 328;
     if (f) fclose(f);
+    if (!ok && phy_path) {   /* the variant's .sim is missing: the model's own next to its .phy */
+        char alt[320];
+        snprintf(alt, sizeof(alt), "%s", phy_path);
+        char *dot = strrchr(alt, '.');
+        if (dot) strcpy(dot, ".sim");
+        f = fopen(alt, "rb");
+        ok = f && fread(d, 1, 328, f) == 328;
+        if (f) fclose(f);
+    }
     if (!ok) memset(d, 0, sizeof(d));
     memcpy(p->name, d, 39);
     p->mass = rd_f(d, 64);
@@ -478,6 +487,9 @@ void vehicles_interp(Vehicle *v, int n, float alpha) {
         }
         c->px = c->rpos[0]; c->py = c->rpos[1]; c->pz = c->rpos[2];
         c->yaw = atan2f(c->rax[2][0], c->rax[2][2]);
+        /* wheel travel: the dynamics step changes it at 32 Hz in jumps of up to 15 cm; drawn low-passed so the
+           wheels do not shake (about 30 ms at 60 fps) */
+        for (int k = 0; k < 4; k++) c->rcomp[k] += (c->comp[k] - c->rcomp[k]) * 0.4f;
     }
 }
 
@@ -494,7 +506,7 @@ void vehicle_matrices(const Vehicle *v, float *b, float wheel[4][16]) {
         float sd = sinf(delta), cd = cosf(delta), ss = sinf(v->spin[i]), cs = cosf(v->spin[i]);
         /* R = Ry(delta) * Rx(spin) (columns) */
         float R[9] = {cd, 0, -sd, sd * ss, cs, cd * ss, sd * cs, -ss, cd * cs};
-        float drop = v->comp[i];
+        float drop = v->rcomp[i];
         if (drop > 0.10f) drop = 0.10f;
         if (drop < -0.12f) drop = -0.12f;
         float cpos[3] = {w->x, w->hub_y, w->z};

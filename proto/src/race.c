@@ -112,9 +112,16 @@ int race_position_of(const Race *r, const Vehicle *v, int i) {
     int active = 0;
     for (int j = 0; j < r->ncars; j++) if (r->finish[j] <= 0 && !r->out[j]) active++;
     if (r->out[i]) return r->nfin + active + (r->nout - r->out[i]) + 1;   /* the last knocked out ranks best */
+    /* a strict order (ties and invalid progress broken by the car index), so every place is taken exactly once */
     int pos = r->nfin + 1;
-    for (int j = 0; j < r->ncars; j++)
-        if (j != i && r->finish[j] <= 0 && !r->out[j] && progress(&v[j]) > progress(&v[i])) pos++;
+    float pi = progress(&v[i]);
+    if (!isfinite(pi)) pi = -1e30f;
+    for (int j = 0; j < r->ncars; j++) {
+        if (j == i || r->finish[j] > 0 || r->out[j]) continue;
+        float pj = progress(&v[j]);
+        if (!isfinite(pj)) pj = -1e30f;
+        if (pj > pi || (pj == pi && j < i)) pos++;
+    }
     return pos;
 }
 
@@ -201,7 +208,11 @@ static void summary(const Race *r, const Vehicle *v) {
     fe_rect(10, y + 11, SCR_W - 20, 1, 0x80FFFFFF);
     y += 16;
     int order[MAX_CARS];
-    for (int i = 0; i < r->ncars; i++) order[race_position_of(r, v, i) - 1] = i;
+    for (int i = 0; i < MAX_CARS; i++) order[i] = i;
+    for (int i = 0; i < r->ncars; i++) {
+        int p = race_position_of(r, v, i);
+        if (p >= 1 && p <= r->ncars) order[p - 1] = i;
+    }
     for (int p = 0; p < r->ncars; p++) {
         int i = order[p];
         uint32_t c = i == 0 ? 0xFF00BBFF : 0xFFFFFFFF;

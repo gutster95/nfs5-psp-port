@@ -98,7 +98,9 @@ void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut);   /* in
 static inline const uint32_t *batch_clut(const TexRec *t, unsigned flags, const uint32_t *clut, const uint32_t *iclut) {
     if (!t || !(t->flags & TEX_PAINT)) return 0;
     if (flags & BATCH_PAINT) return clut;
-    if (flags & BATCH_INTERIOR) return iclut;
+    /* BATCH_INTERIOR (interior colour) is off: tinting every grey trim surface (dash, pillars, frame) looked wrong
+       (user, 2026-12-06); where the original applies the interior colour is not known */
+    (void)iclut;
     return 0;
 }
 void path_at(const Track *t, float s, float *pos, float *fwd);
