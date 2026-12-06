@@ -67,10 +67,10 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     sceGuAlphaFunc(GU_GREATER, 0x80, 0xff);
     float sm[16], loc[16];
     int have_steer = 0;
-    /* hand frames 1..5 sweep the steering wheel from one lock to the other; wheel and hands both turn with
-       -steer (the first version turned them the wrong way on the PSP, user 2026-12-06) */
+    /* hand frames 1..5 sweep the steering from full left to full right (steer +1 = left); the wheel model turns
+       with -steer (checked on the PSP by the user, 2026-12-06) */
     float steer = -ck->steer;
-    float sf = (1.0f - steer) * 2.0f;
+    float sf = (1.0f - ck->steer) * 2.0f;
     int hand_frame = 1 + (int)(sf + 0.5f);
     if (hand_frame < 1) hand_frame = 1;
     if (hand_frame > 5) hand_frame = 5;

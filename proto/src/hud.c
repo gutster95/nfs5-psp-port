@@ -149,13 +149,18 @@ int g_hud_mirror;   /* MIRROR: the map is mirrored too (0x4a4a70) */
 
 static void draw_map(const HudInfo *h) {
     if (!h->path_xyz || h->npath < 2 || h->nmap < 1) return;
-    float S = SCR_H / 480.0f, d = 128.0f * S, r = d * 0.5f;
-    float x0 = s_lay[8][0] * SCR_W, y0 = s_lay[8][1] * SCR_H;
-    if (y0 + d > SCR_H) y0 = SCR_H - d;
+    /* the original's square map (PC screenshot): dark box with a grid, the track white, bottom left */
+    float S = SCR_H / 480.0f, d = 64.0f, r = d * 0.5f;
+    float x0 = 0, y0 = SCR_H - d;
     /* Display.MapScale default, 25 %, 50 %, 75 %, 100 %: ranges are an assumption */
     static const float range[5] = {300, 1200, 600, 400, 300};
     float cx = x0 + r, cy = y0 + r, k = (r - 3) / range[g_disp[DISP_MAPSCALE] % 5];
-    fe_img_draw(&s_disc, (int)x0, (int)y0, (int)d, (int)d, 0xA0FFFFFF);
+    fe_rect((int)x0, (int)y0, (int)d, (int)d, 0xA0000000);
+    for (int g = 1; g < 6; g++) {
+        int o = (int)(d * g / 6);
+        fe_rect((int)x0 + o, (int)y0, 1, (int)d, 0x40FFFFFF);
+        fe_rect((int)x0, (int)y0 + o, (int)d, 1, 0x40FFFFFF);
+    }
     float yaw = g_disp[DISP_MAP] == 2 ? 0.0f : h->yaw;   /* static: world z up */
     float sy = sinf(yaw), cyw = cosf(yaw), px = h->map_x[0], pz = h->map_z[0];
     /* world -> map: forward (sin yaw, cos yaw) is up, right (-cos yaw, sin yaw) is right */
@@ -163,20 +168,23 @@ static void draw_map(const HudInfo *h) {
 #define MAPX(wx, wz) (cx + mir * (((wx) - px) * -cyw + ((wz) - pz) * sy) * k)
 #define MAPY(wx, wz) (cy - (((wx) - px) * sy + ((wz) - pz) * cyw) * k)
     /* the centre line as 2x2 dots every slice (6 m) */
-    float r2 = (r - 3) * (r - 3);
+    float r2 = 1e9f;
+#define INSIDE(ax, ay) ((ax) >= x0 + 1 && (ax) < x0 + d - 2 && (ay) >= y0 + 1 && (ay) < y0 + d - 2)
     for (int i = 0; g_disp[DISP_MAP] != 3 && i < h->npath; i++) {   /* radar: cars only */
         const float *a = h->path_xyz + i * h->path_stride;
         float ax = MAPX(a[0], a[2]), ay = MAPY(a[0], a[2]);
-        if ((ax - cx) * (ax - cx) + (ay - cy) * (ay - cy) > r2) continue;
-        fe_rect((int)ax, (int)ay, 2, 2, 0xFF303030);
+        if (!INSIDE(ax, ay)) continue;
+        fe_rect((int)ax, (int)ay, 2, 2, 0xFFFFFFFF);
     }
     for (int i = 1; i < h->nmap; i++) {
         float mx = MAPX(h->map_x[i], h->map_z[i]), my = MAPY(h->map_x[i], h->map_z[i]);
-        if ((mx - cx) * (mx - cx) + (my - cy) * (my - cy) > r2) continue;
-        fe_rect((int)mx - 1, (int)my - 1, 3, 3, 0xFF0000E0);
+        if (!INSIDE(mx, my)) continue;
+        fe_rect((int)mx - 1, (int)my - 1, 3, 3, h->col[i] ? h->col[i] : 0xFF0000E0);
     }
 #undef MAPX
 #undef MAPY
+#undef INSIDE
+    (void)r2;
     if (s_car.px) {
         int cw = (int)(s_car.w * S * 0.35f), ch = (int)(s_car.h * S * 0.35f);
         if (yaw == h->yaw)
@@ -189,7 +197,6 @@ static void draw_map(const HudInfo *h) {
             fe_img_quad(&s_car, q, 0xFFFFFFFF);
         }
     }
-    fe_img_draw(&s_ring, (int)x0, (int)y0, (int)d, (int)d, 0xFFFFFFFF);
 }
 
 static void fmt_time(char *o, int n, float t) {
@@ -202,18 +209,48 @@ static uint32_t text_col(void) {
     return c[g_disp[DISP_COLS] % 3];
 }
 
+/* ---- panels as in the original (PC screenshot): translucent dark boxes, the value in amber, a white label on
+   a darker strip below it. Sizes are the PC's at about half scale. ---- */
+#define HUD_STR 100000
+#define PANEL_BG 0x90000000u
+#define LABEL_BG 0xC0101010u
+static const char *hs(int id) { return fe_str(HUD_STR + id); }
+
+/* a value over its label (record, time, gear): w x 17 */
+static void value_box(int x, int y, int w, const char *value, int label, uint32_t vc) {
+    fe_rect(x, y, w, 10, PANEL_BG);
+    fe_text(F8, x + w - 3, y, value, vc, 2);
+    fe_rect(x, y + 10, w, 7, LABEL_BG);
+    fe_text(F7, x + 2, y + 9, hs(label), 0xFFFFFFFF, 0);
+}
+
 /* damage display (Display.Damage): bars or percentages for the zones front, rear, left, right; the car icon
    variant shows the radar car tinted by the worst zone (the original's car icon pieces are not placed yet) */
 static void draw_damage(const HudInfo *h, int x, int y) {
     static const char *zn[4] = {"F", "R", "L", "R"};
     int mode = g_disp[DISP_DAMAGE];
     char s[16];
-    if (mode == 1) {
+    if (mode == 1) {   /* the original's panel: car icon coloured green -> yellow -> red, legend bar, label */
         float m = 0;
         for (int k = 0; k < 4; k++) if (h->dmg[k] > m) m = h->dmg[k];
-        int g = (int)(255 * (1 - m)), r = (int)(255 * m);
-        float S = SCR_H / 480.0f;
-        fe_img_draw(&s_car, x, y, (int)(s_car.w * S), (int)(s_car.h * S), 0xFF000000u | (uint32_t)g << 8 | (uint32_t)r);
+        int r = m < 0.5f ? (int)(510 * m) : 255, g = m < 0.5f ? 200 : (int)(200 * (1 - m) * 2);
+        const int w = 62, hh = 50;
+        fe_rect(x, y, w, hh - 7, PANEL_BG);
+        if (s_car.px) {   /* radar car (front up) turned to lie across the panel, front left */
+            float cx = x + w * 0.5f, cy = y + 15, hl = 26, hw = 11;
+            float q[8] = {cx - hl, cy + hw, cx - hl, cy - hw, cx + hl, cy - hw, cx + hl, cy + hw};
+            fe_img_quad(&s_car, q, 0xFF000000u | (uint32_t)g << 8 | (uint32_t)r);
+        }
+        for (int i = 0; i < w - 6; i++) {   /* legend: green -> yellow -> red */
+            float f = (float)i / (w - 7);
+            int lr = f < 0.5f ? (int)(510 * f) : 255, lg = f < 0.5f ? 200 : (int)(400 * (1 - f));
+            fe_rect(x + 3 + i, y + 34, 1, 3, 0xFF000000u | (uint32_t)lg << 8 | (uint32_t)lr);
+        }
+        fe_rect(x + 3 + (int)(m * (w - 7)), y + 32, 1, 7, 0xFFFFFFFF);
+        fe_text(F7, x + 2, y + 25, "0%", text_col(), 0);
+        fe_text(F7, x + w - 2, y + 25, "100%", text_col(), 2);
+        fe_rect(x, y + hh - 7, w, 7, LABEL_BG);
+        fe_text(F7, x + 2, y + hh - 8, hs(12), 0xFFFFFFFF, 0);
     } else if (mode == 2) {
         for (int k = 0; k < 4; k++) {
             fe_text(F7, x, y + k * 9, zn[k], 0xFFFFFFFF, 0);
@@ -242,16 +279,12 @@ void hud_draw(const HudInfo *h) {
     /* tachometer (units of 10 rpm) and speedometer: analog dials or digital readouts at the dial positions */
     if (g_disp[DISP_TACH] == 2) {
         gauge(&s_tach, h->rpm / 10.0f, &cx, &cy, &d);
-        if (g_disp[DISP_GEAR]) fe_text(F10, (int)cx, (int)(cy + d * 0.22f), gear, tc, 1);
     } else {
         int x = (int)(s_tach.fx * SCR_W) + 36, y = (int)(s_tach.fy * SCR_H) + 30;
         if (g_disp[DISP_TACH] == 1) { snprintf(s, sizeof(s), "%d rpm", (int)h->rpm); fe_text(F8, x, y, s, tc, 1); }
-        if (g_disp[DISP_GEAR]) fe_text(F14, x, y + 12, gear, tc, 1);
     }
     if (g_disp[DISP_SPEEDO] == 2) {
         gauge(&s_speed, sp, &cx, &cy, &d);
-        snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
-        fe_text(F8, (int)cx, (int)(cy + d * 0.24f), s, 0xFFFFFFFF, 1);
     } else if (g_disp[DISP_SPEEDO] == 1) {
         int x = (int)(s_speed.fx * SCR_W) + 36, y = (int)(s_speed.fy * SCR_H) + 30;
         snprintf(s, sizeof(s), "%d", (int)(sp + 0.5f));
@@ -259,35 +292,47 @@ void hud_draw(const HudInfo *h) {
         fe_text(F7, x, y + 18, s_mph ? "mph" : "km/h", tc, 1);
     }
     if (g_disp[DISP_MAP]) draw_map(h);
-    draw_damage(h, (int)(s_lay[8][0] * SCR_W) + 76, SCR_H - 40);
-    /* position and opponent list, top left */
-    int y = 4;
+    draw_damage(h, 0, 0);
+    /* top right: the opponent list (colour, name, metres ahead of the player) with the position row, and left of
+       it the record and race time boxes */
+    const int lw = 74, lx = SCR_W - lw;
+    int y = 0;
     if (h->ncars > 1) {
-        snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
-        fe_text(F14, 6, y, s, 0xFFFFFFFF, 0);
-        y += 20;
         if (g_disp[DISP_OPPLIST] && h->names)
             for (int p = 0; p < h->nrace && p < 8; p++) {
                 int i = h->order[p];
                 if (i < 0 || i >= MAX_CARS) continue;
-                snprintf(s, sizeof(s), "%d %s", p + 1, h->names[i] ? h->names[i] : "");
-                fe_text(F7, 6, y, s, i == 0 ? tc : 0xFFFFFFFF, 0);
-                y += 9;
+                fe_rect(lx, y, lw, 8, PANEL_BG);
+                fe_rect(lx + 2, y + 2, 4, 4, h->col[i]);
+                fe_text(F7, lx + 8, y - 1, h->names[i] ? h->names[i] : "", i == 0 ? tc : 0xFFFFFFFF, 0);
+                if (i == 0) snprintf(s, sizeof(s), "-----");
+                else snprintf(s, sizeof(s), "%d", (int)(h->gap[i] + (h->gap[i] >= 0 ? 0.5f : -0.5f)));
+                fe_text(F7, SCR_W - 2, y - 1, s, tc, 2);
+                y += 8;
             }
+        fe_rect(lx, y, lw, 11, LABEL_BG);
+        fe_text(F7, lx + 2, y + 1, hs(17), 0xFFFFFFFF, 0);
+        snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
+        fe_text(F8, SCR_W - 2, y, s, tc, 2);
     }
-    /* race time at layout item 2, split reference (record / best / last lap) and record time below it */
-    int tx = (int)(s_lay[2][0] * SCR_W), ty = (int)(s_lay[2][1] * SCR_H);
+    int tx = lx - 40, ty = 0;
     char t[24];
-    fmt_time(t, sizeof(t), h->race_time);
-    fe_text(F8, tx, ty, t, 0xFFFFFFFF, 0);
-    ty += 11;
-    float ref = g_disp[DISP_SPLITS] == 1 ? h->record : g_disp[DISP_SPLITS] == 2 ? h->best : g_disp[DISP_SPLITS] == 3 ? h->last : 0;
-    if (ref > 0) { fmt_time(t, sizeof(t), ref); fe_text(F7, tx, ty, t, tc, 0); ty += 9; }
     if (g_disp[DISP_RECORD] && h->record > 0) {
         fmt_time(t, sizeof(t), h->record);
-        snprintf(s, sizeof(s), "R %s", t);
-        fe_text(F7, tx, ty, s, 0xFFC0C0C0, 0);
+        value_box(tx, ty, 39, t, 21, tc);
+        ty += 18;
     }
+    float ref = g_disp[DISP_SPLITS] == 1 ? 0 : g_disp[DISP_SPLITS] == 2 ? h->best : g_disp[DISP_SPLITS] == 3 ? h->last : 0;
+    if (ref > 0) {   /* best / last lap */
+        fmt_time(t, sizeof(t), ref);
+        value_box(tx, ty, 39, t, g_disp[DISP_SPLITS] == 2 ? 23 : 24, tc);
+        ty += 18;
+    }
+    fmt_time(t, sizeof(t), h->race_time);
+    value_box(tx, ty, 39, t, 18, tc);
+    ty += 18;
+    /* bottom right: the gear box */
+    if (g_disp[DISP_GEAR]) value_box(SCR_W - 34, SCR_H - 17, 34, gear, 10, tc);
     /* Factory Driver: the time limit counting down (0x42a23d) and the cones knocked */
     if (h->mission) {
         ty += 9;

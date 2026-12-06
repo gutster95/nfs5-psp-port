@@ -299,6 +299,7 @@ static int g_cam_valid;
    key 0x148 -> 0x658294, cycled by 0x465a60); a slot holds camera view 0..3 */
 static int g_cam_slot;
 static int g_at_cam = -1;   /* autotest: the view of camera slot 1 */
+static uint32_t g_car_rgb[MAX_CARS];   /* paint of each car (HUD list colours) */
 static float g_dcam[MAX_CARS][6];   /* per car: drivercampos (right, up, forward from the centre) + drivercamrot */
 
 /* camera mode table: offset (right, up, forward from the car centre) at 0x5cf610 + 16 * mode, a word at +0xc.
@@ -471,7 +472,8 @@ static int load_race(const Setup *su, char *err, int errn) {
         if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
         CarModel *m = &g_models[g_nmodels];
         int cat = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
-        car_make_clut(m, cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)], g_cluts[g_nmodels]);
+        g_car_rgb[i] = cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)];
+        car_make_clut(m, g_car_rgb[i], g_cluts[g_nmodels]);
         car_make_iclut(m, cat >= 0 ? fg_car_interior_rgb(cat, i == 0 ? g_player_interior : 0) : 0x707070,
                        g_icluts[g_nmodels]);
         if (cat >= 0) {   /* the catalogue variant's own .sim and sound bank (nfs5.car +0xb1, +0x179) */
@@ -1425,11 +1427,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.path_xyz = &g_track.path[0].x; hi.path_stride = sizeof(PathPt) / sizeof(float); hi.npath = g_track.npath;
             hi.nmap = nsim; hi.yaw = pv->yaw;
             hi.nrace = 0; hi.names = session ? g_rs.name : NULL;
-            for (int k = 0; k < MAX_CARS; k++) hi.order[k] = -1;   /* a place nobody took is skipped by the HUD */
+            for (int k = 0; k < MAX_CARS; k++) { hi.order[k] = -1; hi.col[k] = 0; hi.gap[k] = 0; }   /* a place nobody took is skipped by the HUD */
             for (int i = 0; i < nrace; i++) {
                 if (session && g_veh[i].out) continue;
                 int p = session ? race_position_of(&g_rs, g_veh, i) : race_position(i, nrace);
                 if (p >= 1 && p <= MAX_CARS) { hi.order[p - 1] = i; if (p > hi.nrace) hi.nrace = p; }
+                hi.col[i] = 0xFF000000u | (g_car_rgb[i] & 0xFFFFFF);
+                hi.gap[i] = (g_veh[i].progress - pv->progress) * 6.0f;   /* centre-line slices of 6 m */
             }
             hi.record = su->fe_track >= 0 ? record_time(su->fe_track, su->direction) / 64.0f : 0;
             hi.best = session ? g_rs.best[0] : 0; hi.last = session ? g_rs.last[0] : 0;

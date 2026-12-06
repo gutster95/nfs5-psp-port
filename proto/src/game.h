@@ -204,6 +204,8 @@ typedef struct {
        right 0..1), the player's finishing place (0 = racing) */
     int nrace, order[MAX_CARS];
     const char *const *names;
+    uint32_t col[MAX_CARS];              /* racer's paint (ABGR) for the list's colour squares */
+    float gap[MAX_CARS];                 /* metres along the track ahead of the player (list column) */
     float record, best, last, dmg[4];
     int place_done;
     /* Factory Driver: time limit left (s, shown when limit > 0), cones knocked and the cone limit (-1 none) */
