@@ -19,6 +19,7 @@ static char s_key[64];
 static uint32_t s_clut[256] __attribute__((aligned(64)));
 static uint32_t s_paint = 0xFFFFFFFF;
 static float s_miny;            /* lowest point of the cached car (LOD 0): it stands on the room floor */
+static float s_box[4];          /* its footprint: min x, max x, min z, max z (the floor shadow) */
 
 /* the front end room (FEData/Models, tools/room_data.py): one cached */
 typedef struct {
@@ -103,10 +104,17 @@ static int load(const char *base, const char *model, int style) {
     if (car_load(&s_m, p)) return -1;
     s_loaded = 1;
     s_miny = 0;
+    s_box[0] = s_box[2] = 1e9f; s_box[1] = s_box[3] = -1e9f;
     for (uint32_t i = 0; i < s_m.lod_count[0]; i++) {
         const Batch *b = s_m.batches + s_m.lod_first[0] + i;
-        for (uint32_t k = 0; k < b->count; k++)
-            if (s_m.verts[b->first + k].y < s_miny) s_miny = s_m.verts[b->first + k].y;
+        for (uint32_t k = 0; k < b->count; k++) {
+            const Vert *v = &s_m.verts[b->first + k];
+            if (v->y < s_miny) s_miny = v->y;
+            if (v->x < s_box[0]) s_box[0] = v->x;
+            if (v->x > s_box[1]) s_box[1] = v->x;
+            if (v->z < s_box[2]) s_box[2] = v->z;
+            if (v->z > s_box[3]) s_box[3] = v->z;
+        }
     }
     snprintf(s_key, sizeof(s_key), "%s", key);
     s_paint = 0;   /* force a new CLUT */
@@ -362,6 +370,26 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
         mat_identity(mm);
         float c = cosf(cyaw), sn = sinf(cyaw);
         mm[0] = c; mm[2] = -sn; mm[8] = sn; mm[10] = c;
+        /* floor shadow: the original projects FESH of Render/common.fsh (black, alpha 187) over the car's box
+           footprint onto the room (0x4e9d82: texture matrix 1 / (2 half x), 1 / (2 half z), offset 0.5); here a
+           blended quad on the floor under the car */
+        mm[13] = 0.015f;
+        sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
+        static Vert sq[6] __attribute__((aligned(16)));
+        const float x0 = s_box[0], x1 = s_box[1], z0 = s_box[2], z1 = s_box[3];
+        const float q[4][2] = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
+        static const int ord[6] = {0, 1, 2, 0, 2, 3};
+        for (int k = 0; k < 6; k++) {
+            sq[k].u = sq[k].v = 0; sq[k].c = 0xBB000000u;
+            sq[k].x = q[ord[k]][0]; sq[k].y = 0; sq[k].z = q[ord[k]][1];
+        }
+        sceKernelDcacheWritebackRange(sq, sizeof(sq));
+        sceGuDisable(GU_TEXTURE_2D);
+        sceGuEnable(GU_BLEND);
+        sceGuDepthMask(GU_TRUE);
+        sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, NULL, sq);
+        sceGuDepthMask(GU_FALSE);
+        sceGuDisable(GU_BLEND);
         mm[13] = -s_miny;
         sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
         draw_model(&s_m, 1);

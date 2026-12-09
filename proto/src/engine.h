@@ -73,6 +73,11 @@ typedef struct {
     float view_dist;
     int clip, textures, ncars;
     CarInst cars[MAX_CARS];
+    /* car shadows (R3DCar_DrawShadow 0x43b820): per car a triangle list in world space (shadow_v + g.first,
+       g.count vertices, bounding sphere in g), untextured, blended over the track, drawn before the cars */
+    const Vert *shadow_v;
+    int nshadow;
+    Group shadow_g[MAX_CARS];
 } SceneIn;
 
 typedef struct {

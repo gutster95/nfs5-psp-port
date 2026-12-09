@@ -97,8 +97,21 @@ def mesh(d, ents, lod, frame=0):
             if typ in ROW_SIZE:
                 base[typ] = off // ROW_SIZE[typ]
         n3 = (cnt // 3) * 3
-        vi = np.frombuffer(d, np.uint8, n3, t + blen - 2 * cnt).astype(np.int32) + base.get(0, 0)
-        ui = np.frombuffer(d, np.uint8, n3, t + blen - cnt).astype(np.int32) + base.get(2, 0)
+        # index lists: +0x2c nid headers of 8 bytes after the info rows (u8, u8, 'v'/'u', 'I', u32 offset from the
+        # end of the headers); usually both ('Iv' at 0, 'Iu' at cnt). A list that is missing means the rows are
+        # used in order (non-indexed): 1,279 blocks have none, 224 only 'Iv', 132 only 'Iu' (e.g. the 935's
+        # Bottom: reading the last 2*cnt bytes as both lists there gave garbage triangles)
+        nid = struct.unpack_from('<I', d, t + 0x2c)[0]
+        hdr = t + 0x30 + 16 * nif
+        lists = {}
+        for k in range(nid if nid <= 4 else 0):
+            kind, off = struct.unpack_from('<2xcxI', d, hdr + 8 * k)
+            lists[kind] = hdr + 8 * nid + off
+        seq = np.arange(n3, dtype=np.int32)
+        if nid > 4 or (nid and not lists):   # unknown layout: the old reading (both lists at the end)
+            lists = {b'v': t + blen - 2 * cnt, b'u': t + blen - cnt}
+        vi = (np.frombuffer(d, np.uint8, n3, lists[b'v']).astype(np.int32) if b'v' in lists else seq) + base.get(0, 0)
+        ui = (np.frombuffer(d, np.uint8, n3, lists[b'u']).astype(np.int32) if b'u' in lists else seq) + base.get(2, 0)
         vcnt, vt = data[b'vt']
         vtx = np.frombuffer(d, '<f4', vcnt * 4, vt).reshape(vcnt, 4)[:, :3]
         dmg_all = None

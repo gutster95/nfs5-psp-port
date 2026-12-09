@@ -23,6 +23,9 @@ static float s_cos[SKY_SEG + 1], s_sin[SKY_SEG + 1];
 static int s_vis[MAX_VIS];
 static uint16_t s_count[MAX_TEX], s_start[MAX_TEX];
 static int s_sorted[MAX_VIS];
+#define MAX_BLEND 512
+static int s_blend[MAX_BLEND];      /* visible translucent track groups (flag 2), drawn back to front */
+static float s_bdist[MAX_BLEND];
 
 /* main CPU, once: tables so that the builder needs no libm calls (it may run on the Media Engine) */
 void scene_init(void) {
@@ -301,8 +304,34 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
         else s_sorted[upos++] = s_vis[k];
     }
 
-    for (int k = 0; k < nvis; k++) {
-        const Group *g = &tr->groups[s_sorted[k]];
+    /* opaque groups in texture order; translucent ones (flag 2: tree shadows, water, neon) collected for later */
+    int nblend = 0;
+    for (int pass = 0; pass < 2; pass++) {
+      int n = pass ? nblend : nvis;
+      if (pass) {
+          if (!nblend) break;
+          /* back to front (insertion sort by squared distance, few groups) */
+          for (int i = 1; i < nblend; i++) {
+              int gi = s_blend[i];
+              float di = s_bdist[i];
+              int j = i - 1;
+              while (j >= 0 && s_bdist[j] < di) { s_blend[j + 1] = s_blend[j]; s_bdist[j + 1] = s_bdist[j]; j--; }
+              s_blend[j + 1] = gi; s_bdist[j + 1] = di;
+          }
+          ge_put(&c.l, GE(GE_ATE, 0));
+          ge_put(&c.l, GE(GE_ABE, 1));
+          ge_put(&c.l, GE(GE_ZMSK, 1));
+      }
+      for (int k = 0; k < n; k++) {
+        const Group *g = &tr->groups[pass ? s_blend[k] : s_sorted[k]];
+        if (!pass && (g->flags & 2)) {
+            if (nblend < MAX_BLEND) {
+                float dx = g->cx - in->eye[0], dy = g->cy - in->eye[1], dz = g->cz - in->eye[2];
+                s_bdist[nblend] = dx * dx + dy * dy + dz * dz;
+                s_blend[nblend++] = s_sorted[k];
+            }
+            continue;
+        }
         bind(&c, (g->tex >= 0 && g->tex < tr->ntex) ? tr->tex[g->tex] : NULL, NULL);
         int needs_clip = 0;
         if (in->clip) {
@@ -321,6 +350,34 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
             st->tris += g->count / 3;
         }
         st->groups++;
+      }
+      if (pass) {
+          ge_put(&c.l, GE(GE_ZMSK, 0));
+          ge_put(&c.l, GE(GE_ABE, 0));
+          ge_put(&c.l, GE(GE_ATE, 1));
+      }
+    }
+
+    /* car shadows: blended over the ground, no depth write, before the cars */
+    if (in->nshadow && in->shadow_v) {
+        bind(&c, NULL, NULL);
+        ge_put(&c.l, GE(GE_ABE, 1));
+        ge_put(&c.l, GE(GE_ZMSK, 1));
+        for (int i = 0; i < in->nshadow; i++) {
+            const Group *g = &in->shadow_g[i];
+            int vis = 1;
+            for (int p = 0; p < 6 && vis; p++) vis = pdist(&fr[p], g->cx, g->cy, g->cz) >= -g->r;
+            if (!vis) continue;
+            int need = in->clip && (pdist(&clip[0], g->cx, g->cy, g->cz) < g->r + 0.5f ||
+                                    pdist(&clip[1], g->cx, g->cy, g->cz) < g->r ||
+                                    pdist(&clip[2], g->cx, g->cy, g->cz) < g->r ||
+                                    pdist(&clip[3], g->cx, g->cy, g->cz) < g->r ||
+                                    pdist(&clip[4], g->cx, g->cy, g->cz) < g->r);
+            if (need) st->tris += emit_clipped(&c, g, in->shadow_v, clip);
+            else { ge_draw(&c.l, 3, in->shadow_v + g->first, g->count); st->tris += g->count / 3; }
+        }
+        ge_put(&c.l, GE(GE_ZMSK, 0));
+        ge_put(&c.l, GE(GE_ABE, 0));
     }
 
     for (int i = 0; i < in->ncars; i++) emit_car(&c, in, &in->cars[i], fr);

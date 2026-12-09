@@ -212,6 +212,14 @@ def build_track(root, track, out_path):
                 a, b = veg_votes.get(tn, (0, 0))
                 veg_votes[tn] = (a + (len(p['pos']) // 3 if veg else 0), b + len(p['pos']) // 3)
     veg_tex = {n for n, (a, b) in veg_votes.items() if b and a * 2 > b}
+    # translucent textures (tree shadows sh80 on the road, water, waterfalls, neon, light beams, arrows, finish
+    # banner): hardly any fully opaque pixel and much partial alpha. They are drawn blended after the opaque
+    # track (group flag 2); foliage keeps its cut-out (antialiased edges, but a third or more of it is opaque).
+    blend_tex = set()
+    for n in tex_names:
+        al = np.asarray(imgs[n].convert('RGBA'))[..., 3]
+        if (al >= 247).mean() < 0.1 and ((al > 8) & (al < 247)).mean() > 0.3:
+            blend_tex.add(n)
     groups, verts = [], []
     nvert = 0
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
@@ -241,6 +249,8 @@ def build_track(root, track, out_path):
             c = pos.mean(axis=0)
             r = float(np.linalg.norm(pos - c, axis=1).max())
             flags = 0x10 if prop else 1 if is_road else 0
+            if mat_tex.get(p['mat']) in blend_tex:
+                flags |= 2
             groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, prop))
             rec = np.zeros(n, VERT)
             rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
@@ -250,11 +260,12 @@ def build_track(root, track, out_path):
             st['groups'] += 1
             st['tris'] += n // 3
             st['dropped'] += p['dropped']
-    texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX) for n in tex_names]
+    texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX, blended=n in blend_tex) for n in tex_names]
     # flag 8: vegetation (only meaningful together with a cut-out: the collision skips it)
     texrecs = [r[:4] + struct.pack('<H', struct.unpack_from('<H', r, 4)[0] | (8 if n in veg_tex else 0)) + r[6:]
                for r, n in zip(texrecs, tex_names)]
     st['veg_tex'] = len(veg_tex)
+    st['blend_tex'] = len(blend_tex)
     horz, top, hor = track_sky(root, track)
     sky_tex = -1
     if horz is not None:

@@ -654,6 +654,64 @@ static float g_ocam_ofs[3];   /* +0x08 smoothed eye offset (world) */
 static float g_ocam_settle;   /* +0xc1: 50 steps with the fixed 0.1 lag after a camera change */
 static int g_ocam_mode = -1, g_ocam_car = -1;
 
+/* ---- car shadows: port of R3DCar_DrawShadow 0x43b820 / 0x43b220 / 0x43b5b0 ----
+   The original lays the SHAD texture of Render/common.fsh (black, alpha 136, a 1-pixel softer rim) over the
+   footprint of the collision box (half extents x and z about the car's position, along its axes). Near cars get
+   an n x n grid whose vertices sit on the ground below them, n = 6 - int(d^2 / 100) with d the distance to the
+   camera (at least 1: beyond ~24 m only the four corners). Ours: untextured, vertex alpha 136 (passes the alpha
+   test > 128), lifted a little against the 16-bit depth buffer. */
+#define SHADOW_N 6
+static Vert g_shadow_v[2][MAX_CARS * SHADOW_N * SHADOW_N * 6];
+
+static void build_shadows(SceneIn *in, int b, int ncars, int hide, const float *eye) {
+    in->shadow_v = g_shadow_v[b];
+    in->nshadow = 0;
+    Vert *w = g_shadow_v[b];
+    for (int i = 0; i < ncars; i++) {
+        const Vehicle *v = &g_veh[i];
+        if (v->out || i == hide || !v->p) continue;
+        const float *R = v->rax[0], *F = v->rax[2], *P = v->rpos;
+        float hx = v->p->half[0], hz = v->p->half[2];
+        if (!(hx > 0.3f) || !(hz > 0.5f)) { hx = 0.9f; hz = 2.2f; }
+        float dx = P[0] - eye[0], dy = P[1] - eye[1], dz = P[2] - eye[2];
+        float d2 = dx * dx + dy * dy + dz * dz;
+        int n = SHADOW_N - (int)(d2 * 0.01f);
+        if (n > SHADOW_N) n = SHADOW_N;
+        if (n < 1) n = 1;
+        float lift = 0.03f + sqrtf(d2) * 0.002f;
+        float fallback = P[1] - v->p->half[1];
+        float gy[SHADOW_N + 1][SHADOW_N + 1][3];
+        int any = 0;
+        for (int r = 0; r <= n; r++)
+            for (int c = 0; c <= n; c++) {
+                float a = (2.0f * c / n - 1.0f) * hx, f = (2.0f * r / n - 1.0f) * hz;
+                float x = P[0] + R[0] * a + F[0] * f, z = P[2] + R[2] * a + F[2] * f;
+                float y0 = P[1] + R[1] * a + F[1] * f, h, gn[3];
+                if (road_ground(&g_road, x, y0 + 1.0f, z, &h, gn, NULL) && h > y0 - 1.5f) any = 1;
+                else h = fallback;
+                gy[r][c][0] = x; gy[r][c][1] = h + lift; gy[r][c][2] = z;
+            }
+        if (!any) continue;   /* airborne above nothing / off the collision world */
+        Group *g = &in->shadow_g[in->nshadow++];
+        g->first = (uint32_t)(w - g_shadow_v[b]);
+        g->cx = P[0]; g->cy = P[1]; g->cz = P[2];
+        g->r = sqrtf(hx * hx + hz * hz) + 0.5f;
+        g->tex = -1; g->flags = 0; g->pad = 0;
+        const uint32_t col = 0x88000000u;
+        for (int r = 0; r < n; r++)
+            for (int c = 0; c < n; c++) {
+                const float *q[4] = {gy[r][c], gy[r][c + 1], gy[r + 1][c + 1], gy[r + 1][c]};
+                static const int ord[6] = {0, 1, 2, 0, 2, 3};
+                for (int k = 0; k < 6; k++) {
+                    const float *s = q[ord[k]];
+                    w->u = 0; w->v = 0; w->c = col; w->x = s[0]; w->y = s[1]; w->z = s[2];
+                    w++;
+                }
+            }
+        g->count = (uint32_t)(w - g_shadow_v[b]) - g->first;
+    }
+}
+
 static float cam_rate(float k, float dt) { return 1.0f - powf(1.0f - k, dt * 64.0f); }
 
 static void camera(int i, int mode, float dt, float *eye, float *at, float *up) {
@@ -1271,6 +1329,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             in.cars[k].dverts = damage_verts(&g_dmg[i]);
             in.cars[k].roof_down = i == 0 && g_roof_down;
         }
+        build_shadows(&in, b, ncars_active, hide, eye);
         Cockpit ck;
         ck.model = NULL;
         if (!replaying && cam_mode == 1 && !g_veh[0].out && g_models[0].int_count) {
