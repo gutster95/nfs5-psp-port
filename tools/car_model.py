@@ -88,6 +88,18 @@ def _fsh_blob(d, fsh, root, tpg, f):
     return None
 
 
+def _geo_type(style, geo):
+    """The type a geometry slot takes in this style, as the article selection chooses it: the named type if the car
+    has it, else 0, else 1, else the lowest (select_interior). Without the fallback the images conditioned on the
+    driver slot 9 (suit.fsh: type 1 or 6) were dropped for styles that do not name it, and the arms came out black
+    (964 Cabrio/Targa, user 2026-12-09)."""
+    want = style['geo'].get(geo, 0)
+    avail = style.get('avail', {}).get(geo)
+    if not avail or want in avail:
+        return want
+    return 0 if 0 in avail else 1 if 1 in avail else min(avail)
+
+
 def _image_wanted(tpg, fileno, img, style):
     sec = f'file{fileno}.{img.strip()}'
     if not tpg.has_section(sec):
@@ -100,7 +112,7 @@ def _image_wanted(tpg, fileno, img, style):
         return True
     for k in range(1, int(s.get('count', 0)) + 1):
         t = int(s.get(f'type{k}', 0))
-        if f'geometry{k}' in s and style['geo'].get(int(s[f'geometry{k}']), 0) == t:
+        if f'geometry{k}' in s and _geo_type(style, int(s[f'geometry{k}'])) == t:
             return True
         if f'texture{k}' in s and style['tex'].get(int(s[f'texture{k}']), 0) == t:
             return True
@@ -115,6 +127,12 @@ def texture_pages(d, tpg, style, root=None):
     empty atlas space; with a horizontal flip 5 % do and the roof shows the windscreen-frame strip."""
     fsh = _fsh_entries(d)
     hdr = tpg['header']
+    avail = {}
+    for name, ents in m.articles(d):
+        bi = m.base_info(d, ents)
+        if bi is not None:
+            avail.setdefault(bi[0], set()).add(bi[1])
+    style = dict(style, avail=avail)
     pages = {}
     for p in range(1, int(hdr.get('numtpages', 0)) + 1):
         s = tpg[f'tpage{p}.details'] if tpg.has_section(f'tpage{p}.details') else {}

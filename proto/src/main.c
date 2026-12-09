@@ -559,6 +559,7 @@ typedef struct {
     int roof;           /* mode fe: convertible top down (Car.Roof) */
     int rearview;       /* mode fe: rear view mirror on (Display.RearView) */
     int idle;           /* mode fe: the player stands still (no autopilot) */
+    int camlog;         /* write camlog.txt: the player's pose and the camera of every frame */
     char profile[16];   /* mode fe: load this Evolution profile first */
     char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
@@ -597,6 +598,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
         else if (!strncmp(line, "rearview ", 9)) a->rearview = atoi(line + 9);
         else if (!strncmp(line, "idle ", 5)) a->idle = atoi(line + 5);
+        else if (!strncmp(line, "camlog ", 7)) a->camlog = atoi(line + 7);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
         else if (!strncmp(line, "fekoopp ", 8)) a->fekoopp = atoi(line + 8);
         else if (!strncmp(line, "feforce ", 8)) a->feforce = atoi(line + 8);
@@ -640,15 +642,22 @@ static void player_input(const SceCtrlData *pad, Vehicle *v) {
     v->handbrake = (pad->Buttons & PSP_CTRL_CIRCLE) ? 1.0f : 0.0f;
 }
 
-/* camera of car i in mode `mode` (CAM_OFS). Offsets are in the original car frame (right, up, forward) from the
-   body centre (render pose + half height along the up axis; render axes: model x = -right). Mode 0 is the
-   bumper, mode 1 the driver's eye (drivercampos, pitched down by drivercamrot x degrees); both roll with the
-   car. The others
-   follow the heading with a smoothed position and look ahead of the car. */
+/* Camera of car i in mode `mode`, ported from the original (prsche-disasm camera/original.rs):
+   Camera_UpdateBumper 0x461d50 (0: rigid), Camera_UpdateCockpit 0x461a30 (1: drivercampos, matrix turned by
+   drivercamrot, eye offset smoothed 0.2/0.2/0.5 per step), Camera_UpdateTail 0x461e80 (2..4: table offset from
+   the rear of the box, smoothed 0.1 horizontally / 0.05 vertically per 64 Hz step, speed-scaled lag and track slope
+   for TailCam1/2, at least 4.94 m away) and Camera_UpdateHeli 0x4623d0 (5..7), aimed by Camera_LookAt 0x464bf0 at
+   the car + a lift of 0.325 m (0.4 for the heli cams). The per-step factors are applied per frame as
+   1 - (1 - k)^(64 dt), which is the same curve without the 64 Hz staircase. Offsets are in the original car frame
+   (right, up, forward) from the box centre; render axes: model x = -right. */
+static float g_ocam_ofs[3];   /* +0x08 smoothed eye offset (world) */
+static float g_ocam_settle;   /* +0xc1: 50 steps with the fixed 0.1 lag after a camera change */
+static int g_ocam_mode = -1, g_ocam_car = -1;
+
+static float cam_rate(float k, float dt) { return 1.0f - powf(1.0f - k, dt * 64.0f); }
+
 static void camera(int i, int mode, float dt, float *eye, float *at, float *up) {
     const Vehicle *v = &g_veh[i];
-    /* render pose (bottom of the box + axes); before the first interpolation (autotest spots) the step's pose,
-       else the heading alone */
     float ax[3][3], c[3];
     const float (*src)[3] = v->rax[1][1] > 0.1f ? v->rax : v->cax[1][1] > 0.1f ? v->cax : NULL;
     if (src) memcpy(ax, src, sizeof(ax));
@@ -659,20 +668,100 @@ static void camera(int i, int mode, float dt, float *eye, float *at, float *up) 
     }
     const float base[3] = {v->px, v->py, v->pz};
     for (int a = 0; a < 3; a++) c[a] = base[a] + v->p->half[1] * ax[1][a];
+    float R[3] = {-ax[0][0], -ax[0][1], -ax[0][2]}, *U = ax[1], *F = ax[2];
+#define XF(o, a) ((o)[0] * R[a] + (o)[1] * U[a] + (o)[2] * F[a])
     up[0] = 0; up[1] = 1; up[2] = 0;
-    if (mode == 0 || mode == 1) {   /* fixed to the body: bumper, driver's eye */
-        float bump[6] = {CAM_OFS[0][0], CAM_OFS[0][1], CAM_OFS[0][2], 0, 0, 0};
-        const float *d = mode == 1 ? g_dcam[i] : bump;
-        float pr = d[3] * 3.14159265f / 180.0f, cp = cosf(pr), sp = sinf(pr);
-        for (int a = 0; a < 3; a++) {
-            eye[a] = c[a] - d[0] * ax[0][a] + d[1] * ax[1][a] + d[2] * ax[2][a];
-            float f = ax[2][a] * cp - ax[1][a] * sp;
-            at[a] = eye[a] + f * 20.0f;
-            up[a] = ax[1][a];
+    if (mode >= 8 && (mode != g_ocam_mode || i != g_ocam_car)) { g_cam_valid = 0; g_ocam_mode = mode; g_ocam_car = i; }
+    if (mode <= 7 && (mode != g_ocam_mode || i != g_ocam_car || !g_cam_valid)) {   /* Camera_Set: offset -4 F, settle */
+        for (int a = 0; a < 3; a++) g_ocam_ofs[a] = -4.0f * F[a];
+        if (mode <= 1) {   /* the snap 0x4618b0 for the in-car views */
+            const float *row = mode == 1 ? g_dcam[i] : CAM_OFS[0];
+            for (int a = 0; a < 3; a++) g_ocam_ofs[a] = XF(row, a);
         }
-        g_cam_valid = 0;
+        g_ocam_settle = 50.0f / 64.0f;
+        g_ocam_mode = mode;
+        g_ocam_car = i;
+        g_cam_valid = 1;
+    }
+    if (mode == 0 || mode == 1) {
+        const float *row = mode == 1 ? g_dcam[i] : CAM_OFS[0];
+        float pr = mode == 1 ? g_dcam[i][3] * 3.14159265f / 180.0f : 0, cp = cosf(pr), sp = sinf(pr);
+        float t[3];
+        for (int a = 0; a < 3; a++) t[a] = XF(row, a);
+        if (mode == 1) {
+            float kxy = cam_rate(0.2f, dt), kz = cam_rate(0.5f, dt);
+            g_ocam_ofs[0] += (t[0] - g_ocam_ofs[0]) * kxy;
+            g_ocam_ofs[1] += (t[1] - g_ocam_ofs[1]) * kxy;
+            g_ocam_ofs[2] += (t[2] - g_ocam_ofs[2]) * kz;
+        } else memcpy(g_ocam_ofs, t, sizeof(t));
+        for (int a = 0; a < 3; a++) {
+            eye[a] = c[a] + g_ocam_ofs[a];
+            float f = F[a] * cp - U[a] * sp;   /* drivercamrot x: rotate_x 0x5563d0 */
+            at[a] = eye[a] + f * 20.0f;
+            up[a] = U[a] * cp + F[a] * sp;
+        }
         return;
     }
+    if (mode >= 2 && mode <= 7) {
+        int heli = mode >= 5, var = heli ? mode - 5 : mode - 2;
+        float row[3] = {CAM_OFS[mode][0], CAM_OFS[mode][1], CAM_OFS[mode][2]};
+        float local[3] = {row[0], row[1], heli ? row[2] : row[2] - v->p->half[2]};
+        /* ground speed: max(|vf|, |vl|) + 0.25 min(|vf|, |vl|) */
+        const OCar *oc = &v->oc;
+        float vf = fabsf(oc->vel[0] * oc->ax[2][0] + oc->vel[1] * oc->ax[2][1] + oc->vel[2] * oc->ax[2][2]);
+        float vl = fabsf(oc->vel[0] * oc->ax[0][0] + oc->vel[1] * oc->ax[0][1] + oc->vel[2] * oc->ax[0][2]);
+        float gs = vl <= vf ? vf + vl * 0.25f : vf * 0.25f + vl;
+        float k = 0.1f, ky = 0.05f;
+        if (var) {
+            float kmax = var == 2 ? 0.05f : 0.1f, sv = gs / 900.0f;
+            if (sv > kmax) sv = kmax;
+            k = sv < 0.02f ? 0.02f : sv;
+        }
+        if (heli) { float pull = gs * 0.05f; local[2] = row[2] - (pull <= 2 ? pull : 2); }
+        /* slope from the centre line 3 slices (18 m) ahead (nodes: TrackNodes_Step) */
+        if (var && g_track.npath > 4) {
+            int n0 = v->path_idx < 0 ? 0 : v->path_idx >= g_track.npath ? g_track.npath - 1 : v->path_idx;
+            int n1 = n0 + (g_oai_reverse ? -3 : 3);
+            if (n1 < 0) n1 = 0;
+            if (n1 >= g_track.npath) n1 = g_track.npath - 1;
+            float sl = (g_track.path[n1].y - g_track.path[n0].y) * (heli ? 0.5f : 1.0f / 3.0f);
+            float lo = heli ? (var == 1 ? 0.25f : -0.75f) : (var == 1 ? 0.25f : -0.25f);
+            float hi = heli ? (var == 1 ? 1.25f : 3.0f) : (var == 1 ? 1.0f : 2.0f);
+            local[1] += sl < lo ? lo : sl > hi ? hi : sl;
+        }
+        float t[3];
+        for (int a = 0; a < 3; a++) t[a] = XF(local, a);
+        int settling = g_ocam_settle > 0;
+        if (settling) { k = 0.1f; ky = 0.1f; g_ocam_settle -= dt; }
+        float kh = cam_rate(k, dt), kv = cam_rate(ky, dt);
+        g_ocam_ofs[0] += (t[0] - g_ocam_ofs[0]) * kh;
+        g_ocam_ofs[1] += (t[1] - g_ocam_ofs[1]) * kv;
+        g_ocam_ofs[2] += (t[2] - g_ocam_ofs[2]) * kh;
+        if (!settling) {
+            float mind = heli ? 6.32f : 4.94f;
+            float l = sqrtf(g_ocam_ofs[0] * g_ocam_ofs[0] + g_ocam_ofs[1] * g_ocam_ofs[1] + g_ocam_ofs[2] * g_ocam_ofs[2]);
+            if (l > 1e-4f && l < mind) for (int a = 0; a < 3; a++) g_ocam_ofs[a] *= mind / l;
+        }
+        for (int a = 0; a < 3; a++) eye[a] = c[a] + g_ocam_ofs[a];
+        /* keep the camera out of walls and hills (the original's view corrections 0x4649e0/0x464330 are not
+           ported): pull it towards the car in front of the first wall, then above the ground */
+        float piv[3] = {c[0], c[1] + 0.6f, c[2]};
+        float tr = road_ray(&g_road, piv, eye);
+        if (tr < 1.0f) {
+            float len = sqrtf((eye[0] - piv[0]) * (eye[0] - piv[0]) + (eye[2] - piv[2]) * (eye[2] - piv[2]));
+            float f = len > 0.5f ? tr - 0.5f / len : 0;
+            if (f < 0.1f) f = 0.1f;
+            for (int a = 0; a < 3; a++) eye[a] = piv[a] + (eye[a] - piv[a]) * f;
+        }
+        float gh, gn[3];
+        if (road_ground(&g_road, eye[0], eye[1] + 0.5f, eye[2], &gh, gn, NULL) && eye[1] < gh + 0.6f) eye[1] = gh + 0.6f;
+        /* Camera_LookAt: forward = (car - eye) / 4 + lift */
+        float lift = mode <= 4 ? 0.325f : 0.4f;
+        float fw[3] = {(c[0] - eye[0]) * 0.25f, (c[1] - eye[1]) * 0.25f + lift, (c[2] - eye[2]) * 0.25f};
+        for (int a = 0; a < 3; a++) at[a] = eye[a] + fw[a];
+        return;
+    }
+#undef XF
     if (mode < 0 || mode >= CAM_NMODES) mode = 2;
     const float *o = CAM_OFS[mode];
     float sy = sinf(v->yaw), cy = cosf(v->yaw);   /* heading: forward (sy, 0, cy), right (-cy, 0, sy) in render space */
@@ -783,6 +872,7 @@ static const char *replay_store(const Setup *su) {
 
 static int g_fe_force;         /* autotest feforce */
 static int g_fe_idle;          /* autotest idle: the player does not drive */
+static FILE *g_camlog;         /* autotest camlog: per frame pose + camera of the player */
 static int g_fe_replay;        /* autotest fereplay */
 static int g_fe_auto_frames;   /* > 0: a front-end autotest race, ends after that many frames */
 /* knockout series: drivers stay with their participant; the last of the race is out */
@@ -978,12 +1068,21 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         uint64_t t_now = now_us();
         float dt = (t_now - t_prev) * 1e-6f;
         t_prev = t_now;
-        {   /* with VSync the frame time is the number of vblanks between the last two presents: the measured wall time
-               wanders by +-2 ms around it, which moved the world by uneven steps per shown frame (shaking cameras) */
-            static unsigned int dt_vc;
-            int nvb = (int)(g_last_vc - dt_vc);
-            dt_vc = g_last_vc;
-            if (g_vsync_mode != 3 && nvb >= 1 && nvb <= 6) dt = nvb * (1.0f / 59.94f);
+        {   /* With VSync every frame advances the world by the lock interval (the time it will be on screen), not by
+               the interval measured between the last presents: those are two frames old, and when the GE load makes
+               the intervals alternate (1, 2, 1 vblanks) the measured value moved each shown frame by the wrong amount
+               (strong judder on the PSP, PPSSPP does not show it). Missed vblanks are caught up one per frame. */
+            static unsigned int vc0;
+            static int sim_vb, sync_ok;
+            if (g_vsync_mode != 3) {
+                int real = (int)(g_last_vc - vc0);
+                int debt = real - sim_vb;
+                if (!sync_ok || debt > 30 || debt < -30) { vc0 = g_last_vc; sim_vb = 0; debt = 0; sync_ok = 1; }
+                int n = g_interval;
+                if (debt > g_interval) n++;
+                sim_vb += n;
+                dt = n * (1.0f / 59.94f);
+            } else sync_ok = 0;
         }
         if (dt > 0.1f) dt = 0.1f;
 
@@ -1113,7 +1212,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
 
         /* ---- camera ---- */
         float vd = g_vd_list[g_view];
-        float eye[3], look[3], up[3] = {0, 1, 0}, fovy = 55.0f;
+        float eye[3], look[3], up[3] = {0, 1, 0};
+        /* Camera_Set 0x465790: half horizontal field of view 37.5 degrees at 4:3 (vertical 59.8). The PSP is wider:
+           the original's horizontal view (vertical 47) cut the car off at the bottom of the screen, its vertical view
+           made the car small. 52 degrees vertical frames the chase cameras' car like the original's picture (about
+           27 % of the screen width, whole car visible). */
+        float fovy = 52.0f;
         int cam_mode = g_at_cam >= 0 && !g_cam_slot ? g_at_cam : g_cam_slots[g_cam_slot & 3];
         /* bumper and driver's view: the player's car is not part of the scene; the driver's view draws it with its
            cockpit after the scene (cockpit.c) */
@@ -1134,6 +1238,15 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 camera(g_rs.rp_watch, rp_modes[g_rs.rp_cam % RP_NCAMS], g_rs.rp_pause ? 0 : dt, eye, look, up);
             }
         } else camera(0, cam_mode, dt, eye, look, up);
+        if (g_camlog && !replaying) {
+            const Vehicle *lv = &g_veh[0];
+            fprintf(g_camlog, "%u %d %.4f %.3f %.3f %.3f %.4f %.4f %.4f %.4f %.4f %.4f %.3f %.3f %.3f %.4f %.4f %.4f %.2f\n",
+                    g_last_vc, cam_mode, dt, lv->rpos[0], lv->rpos[1], lv->rpos[2], lv->rax[2][0], lv->rax[2][1],
+                    lv->rax[2][2], lv->rax[1][0], lv->rax[1][1], lv->rax[1][2], eye[0], eye[1], eye[2],
+                    look[0] - eye[0], look[1] - eye[1], look[2] - eye[2], lv->speed);
+            static int camn;
+            if (++camn % 120 == 0) fflush(g_camlog);
+        }
         float proj[16];
         int b = frame & 1;
         SceneIn *inp = &in_buf[b];
@@ -1460,7 +1573,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         if (prev_fb >= 0) {
             if (g_vsync_mode == 0) {
                 avg_frame_ms = avg_frame_ms * 0.9f + (cpu_ms > ge_ms ? cpu_ms : ge_ms) * 0.1f;
-                if (g_interval == 1 && avg_frame_ms > 15.5f) g_interval = 2;
+                /* also drop to 30 fps when presents keep missing their vblank (GE time hovering at the limit) */
+                static int miss_seen;
+                static float miss_rate;
+                miss_rate = miss_rate * 0.97f + (g_missed != miss_seen ? 1.0f : 0.0f);
+                miss_seen = g_missed;
+                if (g_interval == 1 && (avg_frame_ms > 15.5f || miss_rate > 1.5f)) { g_interval = 2; miss_rate = 0; }
                 else if (g_interval == 2 && avg_frame_ms < 12.5f) g_interval = 1;
             } else {
                 g_interval = g_vsync_mode == 2 ? 2 : 1;
@@ -1799,6 +1917,11 @@ int main(int argc, char **argv) {
     if (keys && at.roof) g_race.roof = 1;
     if (keys && at.rearview) g_disp[DISP_REARVIEW] = 1;
     if (keys && at.idle) g_fe_idle = 1;
+    if (at.camlog && !g_camlog) {
+        char cp[320];
+        make_path(cp, sizeof(cp), "camlog.txt");
+        g_camlog = fopen(cp, "w");
+    }
     if (keys && at.fetrack[0])
         for (int i = 0; i < fg_ntrks(); i++) if (!strcasecmp(fg_trk_name(i), at.fetrack)) g_race.track = i;
     if (keys && at.felaps) g_race.laps = at.felaps;

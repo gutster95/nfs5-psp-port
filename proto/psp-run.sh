@@ -48,7 +48,8 @@ fetrack %s
 seconds %s
 camera %s
 idle %s
-' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" > "$HOST/autotest.txt" ;;
+camlog %s
+' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" "${CAMLOG:-0}" > "$HOST/autotest.txt" ;;
   *) rm -f "$HOST/autotest.txt" ;;
 esac
 
