@@ -65,6 +65,12 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
     sceGuAlphaFunc(GU_GREATER, 0x80, 0xff);
+    if (ck->dim) {   /* night: vertex colours x ambient light (no lights enabled, so no normals needed) */
+        sceGuEnable(GU_LIGHTING);
+        for (int l = 0; l < 4; l++) sceGuDisable(GU_LIGHT0 + l);
+        sceGuAmbient(0xFF000000u | ck->dim);
+        sceGuColorMaterial(GU_AMBIENT);
+    }
     float sm[16], loc[16];
     int have_steer = 0;
     /* hand frames 1..5 sweep the steering from full left to full right (steer +1 = left); the wheel model turns
@@ -86,7 +92,19 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
                 if (b[i].flags & (BATCH_WINDOW | BATCH_DRIVER | (ck->roof_down ? BATCH_ROOF_UP : BATCH_ROOF_DOWN))) continue;
                 if (b[i].pad[0] && b[i].pad[0] != hand_frame) continue;   /* hands: the steering frame only */
                 if (!set && b[i].part >= 1 && b[i].part <= 4) continue;   /* wheels are not seen from inside */
-                int part = b[i].part == 5 ? 5 : 0;
+                int part = b[i].part >= 5 && b[i].part <= 7 ? b[i].part : 0;
+                if (part != cur && (part == 6 || part == 7)) {
+                    /* gauge needle: turned about the dial's axis from its modelled rest angle to the dial angle */
+                    float tilt, nm[16];
+                    int16_t rest;
+                    memcpy(&tilt, &b[i].pad2, 4);
+                    memcpy(&rest, &b[i].pad[1], 2);
+                    float ang = (ck->gauge_a[part - 6] - (float)rest) * (3.14159265f / 180.0f);
+                    steer_matrix(loc, &b[i].px, tilt, ang);
+                    mul(nm, ck->m, loc);
+                    sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)nm);
+                    cur = part;
+                }
                 if (part != cur) {
                     if (part == 5) {
                         if (!have_steer) {
@@ -110,7 +128,52 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
             }
         }
     }
+    /* the windows: see-through, only their sphere-map reflection (the CarWindow material's layer) is added */
+    if (ck->env_tex[0] && m->env) {
+        const Batch *b = m->batches + m->lod_first[0];
+        int nb = (int)m->lod_count[0], on = 0;
+        for (int i = 0; i < nb; i++) {
+            if ((b[i].flags & (BATCH_ENV | BATCH_WINDOW)) != (BATCH_ENV | BATCH_WINDOW)) continue;
+            if (b[i].flags & (ck->roof_down ? BATCH_ROOF_UP : BATCH_ROOF_DOWN)) continue;
+            const EnvVert *ev = m->env;
+            if (ck->dverts && b[i].first < m->ndeform) {
+                if (!ck->denv) continue;
+                ev = ck->denv;
+            }
+            if (b[i].pad2 + b[i].count > m->nenv) continue;
+            const TexRec *t = ck->env_tex[(b[i].flags >> 12) & 3];
+            if (!t) continue;
+            if (!on) {
+                on = 1;
+                ScePspFVector3 r = {ck->cam_right[0], ck->cam_right[1], ck->cam_right[2]};
+                ScePspFVector3 u = {ck->cam_up[0], ck->cam_up[1], ck->cam_up[2]};
+                sceGuLight(0, GU_DIRECTIONAL, GU_DIFFUSE, &r);
+                sceGuLight(1, GU_DIRECTIONAL, GU_DIFFUSE, &u);
+                if (ck->dim) sceGuDisable(GU_LIGHTING);
+                sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)ck->m);
+                sceGuTexMapMode(GU_ENVIRONMENT_MAP, 0, 1);
+                sceGuEnable(GU_TEXTURE_2D);
+                sceGuEnable(GU_BLEND);
+                sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xFFFFFF);
+                sceGuDisable(GU_ALPHA_TEST);
+                sceGuDepthMask(GU_TRUE);
+                sceGuAmbientColor(ck->dim ? 0x30FFFFFFu : 0x90FFFFFFu);   /* material colour: reflection strength */
+            }
+            sceGuClutLoad(32, t->pal);
+            sceGuTexImage(0, t->w, t->h, t->w, tex_pixels(t));
+            sceGuTexFlush();
+            sceGuDrawArray(GU_TRIANGLES, GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D, b[i].count, NULL,
+                           ev + b[i].pad2);
+        }
+        if (on) {
+            sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+            sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+            sceGuAmbientColor(0xFFFFFFFFu);
+            if (ck->dim) sceGuEnable(GU_LIGHTING);
+        }
+    }
     sceGuDepthMask(GU_FALSE);
+    if (ck->dim) sceGuDisable(GU_LIGHTING);
     sceGuDisable(GU_BLEND);
     sceGuEnable(GU_ALPHA_TEST);
     sceGuEnable(GU_TEXTURE_2D);

@@ -16,6 +16,7 @@
 #include <string.h>
 #include <malloc.h>
 #include "game.h"
+#include "movie.h"
 
 #define RATE 44100
 #define BLOCK 512
@@ -35,25 +36,31 @@ typedef struct {
     int nsamp;
     const SndTable *tab;  /* 4 tables: ELT, ECT, CLT, CCT */
     const SndRec *rec;
+    int shift, horn;      /* extra samples (.snd version 2): gear shift one-shot, horn loop; -1 none */
     char name[16];
 } Bank;
 
 typedef struct { uint32_t off, len, ls, le, rate; } FxRec;
-enum { FX_SKID, FX_SCRAPE, FX_IMPACT, FX_N };
+/* squeal: slots 0x28..0x2f (index = slot - 0x28), rumble: 0x11..0x20 (index = surface class); empty records have len 0;
+   FxRec.rate carries the pitch range (PT tag 0x0a, semitones) in its top byte */
+enum { FX_SKID, FX_SCRAPE, FX_IMPACT, FX_SQUEAL, FX_RUMBLE, FX_N };
+#define FX_RATE(r) ((r)->rate & 0xFFFFFFu)
 static uint8_t *s_fx_blob;
 static const FxRec *s_fx_rec;
 static uint32_t s_fx_first[FX_N], s_fx_count[FX_N];
 
 #define NSHOT 8
-typedef struct { volatile int rec; uint32_t pos, step; int gl, gr; } Shot;   /* rec < 0: free */
+typedef struct { volatile int rec; const int16_t *pcm; uint32_t end, pos, step; int gl, gr; } Shot;   /* rec < 0: free */
 static Shot s_shot[NSHOT];
 static uint32_t s_shot_rng = 1;
 
 typedef struct {
     volatile int bank, mode;
-    volatile float rpm, redline, load, vol, pan, squeal, scrape;
-    uint32_t fx_pos[2];
-    int32_t fx_gain[2];
+    volatile float rpm, redline, load, vol, pan, squeal, scrape, squeal_pitch, rumble, rumble_pitch;
+    volatile int squeal_idx, rumble_idx, horn;   /* sample in FX_SQUEAL / FX_RUMBLE, -1: the plain skid loop / none */
+    uint32_t fx_pos[4];
+    int32_t fx_gain[4];
+    int fx_rec[4];   /* [3]: horn */                          /* record playing (a change restarts the loop) */
     uint32_t pos[4][8];
     int32_t gain[4][8];   /* Q15 of the previous block (ramped to the new value) */
     float cur_vol, cur_pan;
@@ -94,6 +101,12 @@ int audio_bank_load(const char *path, const char *name) {
     b->nsamp = (int)((uint32_t *)p)[2];
     b->tab = (const SndTable *)(p + 16);
     b->rec = (const SndRec *)(p + 16 + 4 * sizeof(SndTable));
+    uint32_t ver = ((uint32_t *)p)[1], ex = ((uint32_t *)p)[3];
+    b->shift = b->horn = -1;
+    if (ver >= 2 && ex > 0 && (int)ex + 2 <= b->nsamp) {
+        if (b->rec[ex].len > 1) b->shift = (int)ex;
+        if (b->rec[ex + 1].len > 1) b->horn = (int)ex + 1;
+    }
     strncpy(b->name, name, 15);
     b->name[15] = 0;
     return s_nbanks++;
@@ -127,9 +140,13 @@ int audio_sfx_load(const char *path) {
     if (!p || (int)fread(p, 1, n, f) != n) { fclose(f); free(p); return -2; }
     fclose(f);
     uint32_t *h = (uint32_t *)p;
-    if (memcmp(p, "NF5X", 4) || h[2] != FX_N) { free(p); return -3; }
-    for (int e = 0; e < FX_N; e++) { s_fx_first[e] = h[4 + 2 * e]; s_fx_count[e] = h[5 + 2 * e]; }
-    s_fx_rec = (const FxRec *)(p + 16 + 8 * FX_N);
+    if (memcmp(p, "NF5X", 4) || h[2] < 3 || h[2] > FX_N) { free(p); return -3; }
+    int ne = (int)h[2];   /* older files: skid, scrape, impact only */
+    for (int e = 0; e < FX_N; e++) {
+        s_fx_first[e] = e < ne ? h[4 + 2 * e] : 0;
+        s_fx_count[e] = e < ne ? h[5 + 2 * e] : 0;
+    }
+    s_fx_rec = (const FxRec *)(p + 16 + 8 * ne);
     s_fx_blob = p;
     for (int i = 0; i < NSHOT; i++) s_shot[i].rec = -1;
     return (int)h[3];
@@ -137,7 +154,38 @@ int audio_sfx_load(const char *path) {
 
 /* one-shot impact: strength 0..1 picks a harder sample and the pitch, vol/pan from the listener */
 /* option levels (Audio.EngineLevel / SfxLevel, 0..127 -> 0..1), read by the mixer */
-volatile float g_audio_engine = 1.0f, g_audio_sfx = 1.0f;
+volatile float g_audio_engine = 1.0f, g_audio_sfx = 1.0f, g_audio_speech = 1.0f;
+
+/* announcer clip (speech.c): mono 16-bit, centred; a new clip replaces the current one */
+static const int16_t *volatile s_sp;
+static volatile uint32_t s_sp_len, s_sp_step;
+static uint32_t s_sp_pos;
+
+void audio_speech_play(const int16_t *pcm, uint32_t n, uint32_t rate) {
+    s_sp = NULL;
+    s_sp_pos = 0;
+    s_sp_len = n;
+    s_sp_step = (uint32_t)((float)rate / RATE * (1 << FRAC));
+    if (pcm && n > 2) s_sp = pcm;
+}
+
+static void mix_speech(void) {
+    const int16_t *pcm = s_sp;
+    if (!pcm) return;
+    uint32_t end = (s_sp_len - 1) << FRAC, pos = s_sp_pos, step = s_sp_step;
+    int g = (int)(g_audio_speech * 256.0f);
+    for (int j = 0; j < BLOCK; j++) {
+        if (pos >= end) { s_sp = NULL; break; }
+        uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
+        int v = pcm[ip] + (((pcm[ip + 1] - pcm[ip]) * (int)fr) >> FRAC);
+        v = (v * g) >> 8;
+        s_acc[2 * j] += v;
+        s_acc[2 * j + 1] += v;
+        pos += step;
+    }
+    s_sp_pos = pos;
+    s_streams++;
+}
 
 void audio_sfx_impact(float strength, float vol, float pan) {
     if (!s_fx_blob || !s_fx_count[FX_IMPACT] || vol < 0.02f) return;
@@ -155,10 +203,35 @@ void audio_sfx_impact(float strength, float vol, float pan) {
     float g = vol * g_audio_sfx * (0.35f + 0.65f * (strength > 1 ? 1 : strength));
     Shot *s = &s_shot[slot];
     s->pos = 0;
-    s->step = (uint32_t)((float)r->rate / RATE * pitch * (1 << FRAC));
+    s->pcm = (const int16_t *)(s_fx_blob + r->off);
+    s->end = (r->len - 1) << FRAC;
+    s->step = (uint32_t)((float)FX_RATE(r) / RATE * pitch * (1 << FRAC));
     s->gl = (int)(g * (1.0f - pan * 0.6f) * 256);
     s->gr = (int)(g * (1.0f + pan * 0.6f) * 256);
     s->rec = s_fx_first[FX_IMPACT] + k;
+}
+
+/* gear shift of a car (engine bank sample, e.g. P993Shft): one-shot at the car's volume/pan */
+void audio_shift(int bank, float vol, float pan) {
+    if (bank < 0 || bank >= s_nbanks || vol < 0.03f) return;
+    const Bank *b = &s_banks[bank];
+    if (b->shift < 0) return;
+    int slot = -1;
+    for (int i = 0; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
+    if (slot < 0) return;
+    const SndRec *r = &b->rec[b->shift];
+    if (vol > 1) vol = 1;
+    if (pan < -1) pan = -1;
+    if (pan > 1) pan = 1;
+    float g = vol * g_audio_engine * 0.5f;
+    Shot *s = &s_shot[slot];
+    s->pos = 0;
+    s->pcm = (const int16_t *)(b->blob + r->off);
+    s->end = (r->len - 1) << FRAC;
+    s->step = (uint32_t)((float)r->rate / RATE * (1 << FRAC));
+    s->gl = (int)(g * (1.0f - pan * 0.6f) * 256);
+    s->gr = (int)(g * (1.0f + pan * 0.6f) * 256);
+    s->rec = 0x10000 + b->shift;
 }
 
 static void mix_shots(void) {
@@ -166,9 +239,8 @@ static void mix_shots(void) {
         Shot *s = &s_shot[i];
         int ri = s->rec;
         if (ri < 0) continue;
-        const FxRec *r = &s_fx_rec[ri];
-        const int16_t *pcm = (const int16_t *)(s_fx_blob + r->off);
-        uint32_t end = (r->len - 1) << FRAC, pos = s->pos;
+        const int16_t *pcm = s->pcm;
+        uint32_t end = s->end, pos = s->pos;
         for (int j = 0; j < BLOCK; j++) {
             if (pos >= end) { s->rec = -1; break; }
             uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
@@ -183,17 +255,16 @@ static void mix_shots(void) {
 }
 
 /* looped effect (skid/scrape) of a voice into s_mono; returns 1 if it played */
-static int mix_fx_loop(Voice *vo, int k, int ev, float amount, float pitch) {
-    int g1 = 0;
-    if (s_fx_blob && s_fx_count[ev]) g1 = (int)((amount > 1 ? 1 : amount) * 0.5f * g_audio_sfx * 32767.0f);
+/* looped sample in loop slot k of a voice into s_mono; key identifies the sample (a change restarts it) */
+static int mix_loop(Voice *vo, int k, int key, const int16_t *pcm, uint32_t ls0, uint32_t le0, uint32_t rate, int g1,
+                    float pitch) {
+    if (key != vo->fx_rec[k]) { vo->fx_rec[k] = key; vo->fx_pos[k] = 0; vo->fx_gain[k] = 0; }   /* new sample: fade in */
     int g0 = vo->fx_gain[k];
     vo->fx_gain[k] = g1;
     if (g0 < 64 && g1 < 64) { vo->fx_pos[k] = 0; return 0; }
-    const FxRec *r = &s_fx_rec[s_fx_first[ev]];
-    const int16_t *pcm = (const int16_t *)(s_fx_blob + r->off);
-    uint32_t step = (uint32_t)((float)r->rate / RATE * pitch * (1 << FRAC));
-    uint32_t le = r->le << FRAC, span = (r->le - r->ls) << FRAC, pos = vo->fx_pos[k];
-    if (pos >= le) pos = r->ls << FRAC;
+    uint32_t step = (uint32_t)((float)rate / RATE * pitch * (1 << FRAC));
+    uint32_t le = le0 << FRAC, span = (le0 - ls0) << FRAC, pos = vo->fx_pos[k];
+    if (pos >= le) pos = ls0 << FRAC;
     int dg = (g1 - g0) / BLOCK, g = g0;
     for (int i = 0; i < BLOCK; i++) {
         uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
@@ -206,6 +277,16 @@ static int mix_fx_loop(Voice *vo, int k, int ev, float amount, float pitch) {
     vo->fx_pos[k] = pos;
     s_streams++;
     return 1;
+}
+
+/* looped effect of sfx.snd (skid/squeal/scrape/rumble) */
+static int mix_fx_loop(Voice *vo, int k, int ev, int idx, float amount, float pitch) {
+    if (idx < 0 || (uint32_t)idx >= s_fx_count[ev]) idx = 0;
+    int ri = (int)s_fx_first[ev] + idx;
+    const FxRec *r = &s_fx_rec[ri];
+    int g1 = s_fx_count[ev] && r->len > 1 ? (int)((amount > 1 ? 1 : amount) * 0.5f * g_audio_sfx * 32767.0f) : 0;
+    if (r->len <= 1 || r->le <= r->ls) { vo->fx_gain[k] = 0; return 0; }
+    return mix_loop(vo, k, ri, (const int16_t *)(s_fx_blob + r->off), r->ls, r->le, FX_RATE(r), g1, pitch);
 }
 
 /* ---- mixer ---- */
@@ -287,8 +368,22 @@ static void mix_voice(Voice *vo, int maxslot) {
         }
     }
     if (s_fx_blob) {
-        any |= mix_fx_loop(vo, 0, FX_SKID, vo->squeal, 1.0f);
-        any |= mix_fx_loop(vo, 1, FX_SCRAPE, vo->scrape, 0.8f + 0.2f * vo->scrape);
+        int sqi = vo->squeal_idx;
+        if (sqi >= 0 && (uint32_t)sqi < s_fx_count[FX_SQUEAL])
+            any |= mix_fx_loop(vo, 0, FX_SQUEAL, sqi, vo->squeal, vo->squeal_pitch > 0 ? vo->squeal_pitch : 1.0f);
+        else any |= mix_fx_loop(vo, 0, FX_SKID, 0, vo->squeal, vo->squeal_pitch > 0 ? vo->squeal_pitch : 1.0f);
+        any |= mix_fx_loop(vo, 1, FX_SCRAPE, 0, vo->scrape, 0.8f + 0.2f * vo->scrape);
+        if (s_fx_count[FX_RUMBLE] && vo->rumble_idx >= 0)
+            any |= mix_fx_loop(vo, 2, FX_RUMBLE, vo->rumble_idx, vo->rumble, vo->rumble_pitch > 0 ? vo->rumble_pitch : 1.0f);
+    }
+    {   /* horn (engine bank sample, looped while held) */
+        int bk = vo->bank;
+        if (bk >= 0 && bk < s_nbanks && s_banks[bk].horn >= 0 && (vo->horn || vo->fx_gain[3])) {
+            const Bank *hb = &s_banks[bk];
+            const SndRec *r = &hb->rec[hb->horn];
+            int g1 = vo->horn ? (int)(0.5f * g_audio_engine * 32767.0f) : 0;
+            any |= mix_loop(vo, 3, 0x10000 + bk, (const int16_t *)(hb->blob + r->off), r->ls, r->le, r->rate, g1, 1.0f);
+        }
     }
     int sq = s_fx_blob ? 0 : (int)(vo->squeal * 2500.0f);
     if (sq > 0) {
@@ -330,7 +425,9 @@ static void mix_block(int16_t *out) {
         mix_voice(&s_v[v], maxslot);
     }
     if (s_fx_blob) mix_shots();
+    mix_speech();
     music_mix(s_acc, BLOCK, RATE);
+    movie_mix(s_acc, BLOCK, RATE);
     s_streams_avg = s_streams_avg * 0.95f + s_streams * 0.05f;
     for (int i = 0; i < BLOCK * 2; i++) {
         int s = s_acc[i];
@@ -360,6 +457,8 @@ int audio_start(void) {
     memset(s_v, 0, sizeof(s_v));
     for (int i = 0; i < NV; i++) {
         s_v[i].bank = -1;
+        s_v[i].squeal_idx = s_v[i].rumble_idx = -1;
+        s_v[i].fx_rec[0] = s_v[i].fx_rec[1] = s_v[i].fx_rec[2] = s_v[i].fx_rec[3] = -1;
         memset(s_v[i].pos, 0xFF, sizeof(s_v[i].pos));
     }
     s_ch = sceAudioChReserve(PSP_AUDIO_NEXT_CHANNEL, BLOCK, PSP_AUDIO_FORMAT_STEREO);
@@ -393,6 +492,34 @@ void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float 
     v->vol = vol;
     v->pan = pan < -1 ? -1 : pan > 1 ? 1 : pan;
     v->squeal = squeal > 1 ? 1 : squeal;
+}
+
+void audio_set_squeal_pitch(int i, float pitch) {
+    if (i < 0 || i >= NV) return;
+    s_v[i].squeal_pitch = pitch;
+}
+
+void audio_set_horn(int i, int on) {
+    if (i < 0 || i >= NV) return;
+    s_v[i].horn = on;
+}
+
+void audio_set_squeal_sample(int i, int idx) {
+    if (i < 0 || i >= NV) return;
+    s_v[i].squeal_idx = idx;
+}
+
+void audio_set_rumble(int i, int idx, float amount, float pitch) {
+    if (i < 0 || i >= NV) return;
+    s_v[i].rumble_idx = idx;
+    s_v[i].rumble = amount < 0 ? 0 : amount > 1 ? 1 : amount;
+    s_v[i].rumble_pitch = pitch;
+}
+
+int audio_fx_range(int rumble, int idx) {
+    int ev = rumble ? FX_RUMBLE : FX_SQUEAL;
+    if (!s_fx_blob || idx < 0 || (uint32_t)idx >= s_fx_count[ev]) return 0;
+    return (int)(s_fx_rec[s_fx_first[ev] + idx].rate >> 24);
 }
 
 void audio_set_scrape(int i, float scrape) {

@@ -14,6 +14,9 @@ int sceIoRemove(const char *file);
 #include "car3d.h"
 #include "factory.h"
 #include "replay.h"
+#include "movie.h"
+
+int g_fe_no_movies;   /* autotest `movies 0`: film boxes stay empty */
 
 FeRace g_race;
 static char s_base[256];
@@ -494,6 +497,15 @@ int fg_car_has(int cat, const char *acc) {
     return 1;
 }
 
+/* Controls sharing a place in the quick race / knockout car selection: the original shows the merged list's car
+   setup button (ID_MERGEDLISTCARSETUP, "garage", string 14707) for a car of the player's garage and the colour box
+   (GenericCar.Colour) for every other car, which cycles the colour in place */
+int fg_visible(const FeCtl *c) {
+    if (c->type == CT_GOTO && c->sid == 14707 && !strcmp(c->dest, "garage")) return fg_car_owned(g_race.car);
+    if (c->type == CT_COLORBOX && acc_is(c->acc, "GenericCar.Colour")) return !fg_car_owned(g_race.car);
+    return 1;
+}
+
 int fg_enabled(const FeCtl *c) {
     if (!fg_car_has(g_race.car, c->acc)) return 0;
     /* multiplayer is not part of the port */
@@ -512,6 +524,7 @@ void fg_enter(const char *screen, const char *cblist) {
     if (!strcmp(screen, "loadreplay")) rpl_scan();
     career_enter(screen);
     factory_enter(screen);
+    movie_close();   /* the next screen's film box opens its own */
 }
 
 int fg_can_race(const char *screen) { return factory_can_race(screen) || career_can_race(screen); }
@@ -638,13 +651,40 @@ int fg_draw_room(const char *room, const FeCtl *ctl, int n) {
     return s_room_active;
 }
 
+void fg_draw_movie(const FeCtl *c) {   /* film box / circle: the source picks the film as FEMovieBox 0x4cd190 */
+    static int demo_k, cur_audio = -1;
+    static const char *const demo[5] = {"er1pc-av", "er2pc-av", "er3pc-av", "er4pc-av", "ch6"};
+    static const char *const chron[5] = {"ch5", "ch3", "ch1", "ch2", "ch4"};   /* 0x507390 by RACEMODEL */
+    const char *src = !strncmp(c->acc, "Movie(", 6) ? c->acc + 6 : "";
+    const char *nm = NULL;
+    int loop = 0, demo_src = 0;
+    if (!strncmp(src, "demoloop", 8)) { nm = demo[demo_k % 5]; demo_src = 1; }
+    else if (!strncmp(src, "chroniclemain", 13)) {
+        int f = chronicle_family();
+        nm = chron[f >= 0 && f < 5 ? f : 0];
+        loop = !c->ex[0];
+    } else if (!strncmp(src, "chronicle", 9)) nm = NULL;   /* per-item films (0x699c98): not in the game data */
+    else nm = "er1pc-av";                                     /* careerfirst, tournament and others */
+    if (nm && !g_fe_no_movies) {
+        if (strcasecmp(movie_name(), nm) || cur_audio != c->ex[0]) {
+            movie_open(nm, c->ex[0], loop);
+            cur_audio = c->ex[0];
+        }
+        if (!movie_update() && demo_src) { demo_k++; cur_audio = -1; }
+        if (c->ex[1]) movie_draw_oval(c->x, c->y, c->w, c->h);
+        else movie_draw(c->x, c->y, c->w, c->h);
+    }
+}
+
 void fg_draw_ctl(const FeCtl *c, int focused) {
     (void)focused;
     char buf[96];
     switch (c->type) {
-    case CT_MOVIE:
+    case CT_MOVIE:   /* the film in its place of the layout order, then (credits) the scrolling text */
+        fg_draw_movie(c);
         if (!strcmp(fe_screen(), "credits")) credits_draw(c);
         break;
+
     case CT_CAR3D: {   /* the selected car turning in its paint (car3d.c); in a room it stands in the room */
         if (s_room_active) break;
         uint32_t paint = 0;

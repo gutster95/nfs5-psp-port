@@ -77,6 +77,8 @@ void career_enter(const char *screen);
 int career_can_race(const char *screen);
 int career_callback(const char *cb);
 int career_autoload(const char *name);
+void career_startup(void);
+int career_era_index(void);   /* 1..3 (Evolution era), 0 = none */   /* game start: player list before the main menu */
 const char *fg_base(void);               /* the program's folder ("ms0:/.../") */
 int career_give_car(int cat);            /* prize car into the profile's garage (0 = ok) */   /* autotest `profile <name>` */
 void career_draw_ctl(const FeCtl *c, int focused);
@@ -132,6 +134,8 @@ int chronicle_text(const char *acc, char *o, int n);
 int chronicle_step(const char *acc, int d);
 int chronicle_callback(const char *cb);
 int chronicle_draw_ctl(const FeCtl *c, int focused);
+int chronicle_family(void);
+extern int g_fe_no_movies;   /* RACEMODEL 0x5dba44: 0 race, 1 911, 2 356, 3 924, 4 914 */
 int chronicle_enabled(const FeCtl *c);   /* -1 = not ours */
 /* options.c */
 void options_init(const char *base);
@@ -144,6 +148,9 @@ int options_callback(const char *cb);
 int options_list(const char *acc, int i, char *o, int n);   /* CD player lists; -1 = not an options list */
 int options_list_sel(const char *acc, int set);             /* -2 = not an options list */
 extern int g_opt_view;
+/* analog stick (port option, Options > controllers > deadzone): steering sensitivity 1..10 (10 = linear as the
+   original, lower = flatter around the centre), steering and pedal dead zones in percent */
+extern int g_steer_sens, g_steer_dz, g_pedal_dz;
 /* the player's four camera slots (Camera.1..4: camera view 0..3 = BumperCam, BumperCam2, TailCam0, TailCam1) */
 extern int g_cam_slots[4];
 int options_draw_ctl(const FeCtl *c, int focused);

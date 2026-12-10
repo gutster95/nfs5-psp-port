@@ -17,7 +17,7 @@ int factory_draw_ctl(const FeCtl *c);                    /* 1 = drawn */
 
 /* the current mission as a race: track (nfs5.trk index), laps, scenario number (0 = plain race), the player's
    car/paint/parts and the opponents; returns the mission index or -1 */
-int factory_race_setup(CareerRace *cr, int *scene, int *night);
+int factory_race_setup(CareerRace *cr, int *scene, int *night, int *cops);   /* cops: nfs5.fac +0x26 */
 /* time / cone limits of the running mission for the HUD (0 = none) */
 void factory_limits(int *time_limit_s, int *cone_limit, int *cone_penalty_s);
 /* the mission is over: finished = the player reached the end (or the finish line), place 1.., time in s,

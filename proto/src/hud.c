@@ -68,6 +68,17 @@ static void img(FeImg *im, const char *file, int n) {
     fe_img_load(im, rel);
 }
 
+static float s_ck[6] = {-45, 1.35f, 200, -48, 0.5f, 600};   /* start, degrees per unit, units: km/h dial, tach */
+
+void hud_gauge_angles(float kmh, float rpm, float out[2]) {
+    float v[2] = {kmh, rpm * 0.1f};
+    for (int k = 0; k < 2; k++) {
+        const float *g = &s_ck[3 * k];
+        float x = v[k] < 0 ? 0 : v[k] > g[2] ? g[2] : v[k];
+        out[k] = g[0] + x * g[1];
+    }
+}
+
 void hud_setup(const uint8_t *car, int mph, int night) {
     free_all();
     load_layout();
@@ -86,6 +97,9 @@ void hud_setup(const uint8_t *car, int mph, int night) {
     s_speed.total = v[so + 1]; s_speed.start = v[so + 3]; s_speed.deg = v[so + 4] * 0.001f;
     img(&s_tach.dial, night ? "tachn" : "tach", v[12]);
     s_tach.total = v[13]; s_tach.start = v[15]; s_tach.deg = v[16] * 0.001f;
+    /* cockpit needles: the car's own km/h dial */
+    s_ck[0] = v[3]; s_ck[1] = v[4] * 0.001f; s_ck[2] = v[1];
+    s_ck[3] = v[15]; s_ck[4] = v[16] * 0.001f; s_ck[5] = v[13];
     int ns = v[14] >= 0 && v[14] < 5 ? v[14] : 0;
     img(&s_tach.needle, night ? "needlen" : "needle", ns);
     img(&s_tach.cap, night ? "needlen" : "needle", 5);

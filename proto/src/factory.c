@@ -279,7 +279,7 @@ int factory_draw_ctl(const FeCtl *c) {
     return 1;
 }
 
-int factory_race_setup(CareerRace *cr, int *scene, int *night) {
+int factory_race_setup(CareerRace *cr, int *scene, int *night, int *cops) {
     if (!factory_mode() || !career_has_profile() || all_done()) return -1;
     int m = current();
     const uint8_t *r = fac(m);
@@ -289,7 +289,8 @@ int factory_race_setup(CareerRace *cr, int *scene, int *night) {
     cr->laps = rd16(r + 0x22) > 0 ? rd16(r + 0x22) : 1;
     cr->direction = 0;
     *scene = rd16(r + 0x24);
-    *night = rd16(r + 0x28) == 2;
+    *cops = rd16(r + 0x26) != 0;
+    *night = rd16(r + 0x28) == 2 ? 2 : 0;   /* the original: night = (+0x28 == 2) (0x4fc59a, sete); 1 is day */
     cr->cat[0] = career_car_by_id(rd16(r + 0x70));
     if (cr->cat[0] < 0) cr->cat[0] = 0;
     const uint8_t *col = r + 0xa0;   /* A R G B like the car's paint entries: body colour */

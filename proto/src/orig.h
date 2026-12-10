@@ -34,6 +34,15 @@ typedef struct {
     uint8_t nv, winding;
 } OPoly;
 typedef struct { float a[3], b[3]; uint16_t word; } OEdge;
+/* track collision object (WTreeElem_CylinderObject / BoxObject, loader 0x4750b0) */
+typedef struct OObj {
+    uint8_t shape, flags;         /* 1 cylinder / 2 box; flags 1 drive-through, 2 smashes on contact, 0x80 smashed */
+    uint16_t id;                  /* contact code low word (animdefs radius) */
+    uint32_t tag;                 /* Base+0x44 FourCC */
+    float bmin[3], bmax[3];
+    float corner[4][2];           /* box footprint (x, z) */
+    float radius;                 /* broad radius (cylinder 0.25) */
+} OObj;
 typedef struct {
     OPoly *poly; int npoly;
     OEdge *edge; int nedge;
@@ -42,8 +51,11 @@ typedef struct {
     uint32_t *estart, *eidx;      /* per cell: edge indices */
     uint32_t *estamp; uint32_t stamp;
     int autobahn;                 /* g_TrackIsAutobahn */
+    struct OObj *obj; int nobj;   /* track objects (trees, pillars, boxes: .col v2) */
     int bytes;
 } OWorld;
+void oworld_objects_reset(OWorld *w);   /* smashed boxes back (race start) */
+extern int g_oobj_hits, g_osmash, g_oobj_near;      /* object contacts / smashed boxes (log) */
 int oworld_load(OWorld *w, const char *path);   /* 0 = ok */
 void oworld_free(OWorld *w);
 

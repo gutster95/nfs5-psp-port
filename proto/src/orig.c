@@ -336,7 +336,7 @@ int oworld_load(OWorld *w, const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     uint32_t h[4];
-    if (fread(h, 4, 4, f) != 4 || h[0] != 0x4c35464eu /* NF5L */ || h[1] != 1) { fclose(f); return -2; }
+    if (fread(h, 4, 4, f) != 4 || h[0] != 0x4c35464eu /* NF5L */ || (h[1] != 1 && h[1] != 2)) { fclose(f); return -2; }
     w->npoly = (int)h[2];
     w->nedge = (int)h[3];
     w->poly = malloc(sizeof(OPoly) * (w->npoly ? w->npoly : 1));
@@ -366,6 +366,21 @@ int oworld_load(OWorld *w, const char *path) {
         memcpy(&w->edge[i].word, rec, 2);
         memcpy(w->edge[i].a, rec + 4, 12);
         memcpy(w->edge[i].b, rec + 16, 12);
+    }
+    uint32_t nobj = 0;
+    if (h[1] >= 2 && fread(&nobj, 4, 1, f) == 1 && nobj > 0 && nobj < 100000) {
+        w->obj = calloc(nobj, sizeof(OObj));
+        for (uint32_t i = 0; w->obj && i < nobj; i++) {
+            uint8_t rec[68];
+            if (fread(rec, sizeof(rec), 1, f) != 1) break;
+            OObj *o = &w->obj[w->nobj++];
+            o->shape = rec[0]; o->flags = rec[1] & 3;
+            memcpy(&o->id, rec + 2, 2); memcpy(&o->tag, rec + 4, 4);
+            memcpy(o->bmin, rec + 8, 12); memcpy(o->bmax, rec + 20, 12);
+            memcpy(o->corner, rec + 32, 32);
+            memcpy(&o->radius, rec + 64, 4);
+        }
+        w->bytes += w->nobj * (int)sizeof(OObj);
     }
     fclose(f);
     w->cell = 8.0f;
@@ -402,7 +417,12 @@ int oworld_load(OWorld *w, const char *path) {
     return 0;
 }
 
+void oworld_objects_reset(OWorld *w) {
+    for (int i = 0; i < w->nobj; i++) w->obj[i].flags &= 3;
+}
+
 void oworld_free(OWorld *w) {
+    free(w->obj);
     free(w->poly); free(w->edge); free(w->estamp);
     free(w->pstart); free(w->pidx); free(w->estart); free(w->eidx);
     memset(w, 0, sizeof(*w));
@@ -1783,6 +1803,161 @@ static void barrier_pass(OCar *c, OWorld *wo) {
     }
 }
 
+/* ---- track objects (prsche-disasm original_track_objects.rs / original_track_pass.rs) ---- */
+/* 0x493f10 yaw kick + 0x493e40 damping, as barrier_pass */
+static void obj_kick_damp(OCar *c, float strength, const float *n) {
+    c->other_434 = 0;
+    if (!(strength >= 15.0f && c->vel_g[2] >= 20.0f)) {
+        float a = dot(n, c->gnd[2]), b = dot(n, c->gnd[0]);
+        float v = fminf(fabs87(a), fabs87(b)) * 0.25f;
+        if (a < 0) { if (b < 0) v = -v; }
+        else { if (b > 0) v = -v; v *= 0.5f; }
+        c->ang[1] = v;
+    }
+    vscale(c->vel, fbits(0x3f7f7cee));
+    for (int k = 0; k < 3; k++) c->vel_g[k] = dot(c->vel, c->ax[k]);
+    c->speed_35c = ground_speed(c->vel);
+}
+/* 0x498380: push out by n.((a - b).n), push x32 into the velocity, speed cap, kick, damping, Car_ApplyImpact 1 */
+int g_oobj_hits;   /* solid object contacts (log) */
+static void block_response(OCar *c, const float *n, const float *a, const float *b) {
+    g_oobj_hits++;
+    float g = n[0] * (a[0] - b[0]) + n[1] * (a[1] - b[1]) + n[2] * (a[2] - b[2]);
+    float push[3] = {n[0] * g, n[1] * g, n[2] * g};
+    for (int k = 0; k < 3; k++) c->pos[k] += push[k];
+    for (int i = 0; i < 4; i++) { c->w[i].point[0] += push[0]; c->w[i].point[2] += push[2]; }
+    float along = dot(c->vel, n), strength = -along;
+    c->impact_430 = fabs87(along * 3.0f);
+    for (int k = 0; k < 3; k++) c->vel[k] += push[k] * 32.0f;
+    float ax = fabs87(c->vel[0]), az = fabs87(c->vel[2]);
+    float est = ax <= az ? az + ax * 0.25f : ax + az * 0.25f;
+    if (est > 0) {
+        float cap = c->speed_35c / est;
+        if (cap < 1.0f) { vscale(c->vel, cap); c->impact_430 *= cap; }
+    }
+    obj_kick_damp(c, strength, n);
+    if (c->impact_430 > c->impact_max) c->impact_max = c->impact_430;
+    if (c->impact_430 > 10.0f) {
+        float r = dot(n, c->ax[0]), f = dot(n, c->ax[2]);
+        const float t = 0.95f;
+        int zone = f < -t ? 1 : f > t ? 5 : r < -t ? 3 : r > t ? 7 : f >= 0 ? (r >= 0 ? 4 : 6) : (r >= 0 ? 2 : 0);
+        apply_impact(c, c->impact_430, zone, 1);
+    }
+}
+static void cylinder_response(OCar *c, const OObj *o) {   /* Car_CollideCylinder 0x498aa0 */
+    float cc[3] = {(o->bmin[0] + o->bmax[0]) * 0.5f, 0, (o->bmin[2] + o->bmax[2]) * 0.5f};
+    float pos[3] = {c->pos[0], 0, c->pos[2]};
+    float v[3] = {pos[0] - cc[0], 0, pos[2] - cc[2]};
+    float dist = sqrtf(v[0] * v[0] + v[2] * v[2]);
+    if (dist <= 0.01f) return;
+    float n[3] = {v[0] / dist, 0, v[2] / dist};
+    float rr = fabs87(dot(n, c->ax[0])), rf = fabs87(dot(n, c->ax[2]));
+    float sa = rr <= 0.1f ? 10.0f : c->half[0] / rr;
+    float sf = rf <= 0.1f ? 10.0f : c->half[2] / rf;
+    float s = sa <= sf ? sa : sf, r = o->radius;
+    if (dist >= s + r) return;
+    if (c->speed_35c > 5.0f) {
+        float sp = sqrtf(dot(c->vel, c->vel));
+        if (sp > 0 && dot(n, c->vel) / sp > 0.5f && dist < 0.75f) vscale(n, -1.0f);
+    }
+    float surf[3] = {cc[0] + n[0] * r, 0, cc[2] + n[2] * r};
+    float body[3] = {pos[0] - n[0] * s, 0, pos[2] - n[2] * s};
+    block_response(c, n, surf, body);
+}
+/* 0x489cc0: xz crossing of segments p (the point on p) and q */
+static int xz_cross(const float *p0, const float *p1, const float *q0, const float *q1, float *out) {
+    float qx = p1[0] - p0[0], qz = p1[2] - p0[2], ex = q1[0] - q0[0], ez = q1[2] - q0[2];
+    float det = qx * ez - ex * qz;
+    if (det == 0) return 0;
+    float az = p0[2] - q0[2], ax = p0[0] - q0[0];
+    float t = (az * ex - ax * ez) / det;
+    if (!(t >= 0 && t <= 1)) return 0;
+    float u = (az * qx - ax * qz) / det;
+    if (!(u >= 0 && u <= 1)) return 0;
+    for (int k = 0; k < 3; k++) out[k] = (p1[k] - p0[k]) * t + p0[k];
+    return 1;
+}
+static int box_segment(const OObj *o, const float *s0, const float *s1, float *normal, float *point) {   /* 0x486d70 */
+    int count = 0, have = 0;
+    float f0[3] = {0, 0, 0}, f1[3] = {0, 0, 0};
+    normal[0] = normal[1] = normal[2] = 0;
+    for (int i = 0; i < 4; i++) {
+        float e0[3] = {o->corner[i][0], 0, o->corner[i][1]}, e1[3] = {o->corner[(i + 1) & 3][0], 0, o->corner[(i + 1) & 3][1]};
+        float x[3];
+        if (!xz_cross(e0, e1, s0, s1, x)) continue;
+        vcopy(point, x);
+        count++;
+        float dx = e1[0] - e0[0], dz = e1[2] - e0[2], l = sqrtf(dx * dx + dz * dz);
+        if (l > 0) { dx /= l; dz /= l; }
+        if (!have) { have = 1; vcopy(f0, e0); vcopy(f1, e1); normal[0] = -dz; normal[2] = dx; }
+        else {
+            float y[3];
+            if (xz_cross(e0, e1, f0, f1, y)) vcopy(point, y);
+            float sx = s1[0] - s0[0], sz = s1[2] - s0[2], sl = sqrtf(sx * sx + sz * sz);
+            if (sl > 0) { sx /= sl; sz /= sl; }
+            normal[0] = sz; normal[1] = 0; normal[2] = -sx;
+        }
+    }
+    return count;
+}
+static void box_response(OCar *c, const OObj *o) {   /* Car_CollideBox 0x498690 */
+    float fw[3], rt[3], dn[3], cr[4][3];
+    for (int k = 0; k < 3; k++) { fw[k] = c->ax[2][k] * c->half[2]; rt[k] = c->ax[0][k] * c->half[0]; dn[k] = -c->ax[1][k] * c->half[1]; }
+    for (int k = 0; k < 3; k++) {
+        cr[0][k] = c->pos[k] + dn[k] + fw[k] - rt[k];
+        cr[1][k] = c->pos[k] - dn[k] + fw[k] + rt[k];
+        cr[2][k] = c->pos[k] - dn[k] - fw[k] - rt[k];
+        cr[3][k] = c->pos[k] + dn[k] - fw[k] + rt[k];
+    }
+    static const uint8_t ed[4][2] = {{2, 0}, {0, 1}, {1, 3}, {3, 2}};   /* 0x5d0b6c */
+    int chosen = 0;
+    float best = 999.0f, cn[3] = {0, 0, 0}, cp[3] = {0, 0, 0}, normal[3], point[3] = {0, 0, 0};
+    for (int e = 0; e < 4; e++) {
+        float s0[3] = {cr[ed[e][0]][0], 0, cr[ed[e][0]][2]}, s1[3] = {cr[ed[e][1]][0], 0, cr[ed[e][1]][2]};
+        int n = box_segment(o, s0, s1, normal, point);
+        if (n > 1) { chosen = 1; vcopy(cn, normal); vcopy(cp, point); break; }
+        if (n == 1) {
+            float lim = c->speed_35c * 0.125f;
+            if (lim < 0.1f) lim = 0.1f;
+            float deepest = -99.0f;
+            for (int i = 0; i < c->npoints; i++) {
+                float d[3] = {c->world_points[i][0] - point[0], c->world_points[i][1] - point[1], c->world_points[i][2] - point[2]};
+                float depth = -dot(d, normal);
+                if (depth > -0.01f && depth > deepest) deepest = depth;
+            }
+            if (deepest < best && deepest > -0.01f && deepest < lim) { chosen = 1; best = deepest; vcopy(cn, normal); vcopy(cp, point); }
+        }
+    }
+    if (chosen) { g_oobj_hits++; body_point_contact(c, cn, cp, 0.1f); }
+}
+int g_osmash, g_oobj_near;   /* boxes smashed so far, broad-phase candidates (log) */
+extern int g_oobj_hits;
+static void object_pass(OCar *c, OWorld *wo) {
+    const float q = 5.0f;   /* QUERY_RADIUS */
+    for (int i = 0; i < wo->nobj; i++) {
+        OObj *o = &wo->obj[i];
+        if (c->pos[0] + q < o->bmin[0] || c->pos[0] - q > o->bmax[0] || c->pos[2] + q < o->bmin[2] ||
+            c->pos[2] - q > o->bmax[2]) continue;
+        if (c->pos[1] + 4.0f < o->bmin[1] || c->pos[1] - 4.0f > o->bmax[1]) continue;   /* port: other levels */
+        if (o->flags & 0x80) continue;                                                  /* smashed: gone */
+        g_oobj_near++;
+        /* Car_ObjectNearTest 0x498280 */
+        float d[3] = {(o->bmin[0] + o->bmax[0]) * 0.5f - c->pos[0], 0, (o->bmin[2] + o->bmax[2]) * 0.5f - c->pos[2]};
+        if (o->radius + c->half[0] < fabs87(dot(d, c->ax[0]))) continue;
+        if (o->radius + c->half[2] < fabs87(dot(d, c->ax[2]))) continue;
+        if (o->flags & 1) continue;   /* drive-through (bushes): the original only records the contact */
+        if (o->flags & 2) {   /* smashes (0x487290 with pieces): the box goes, the contact is recorded at 15 */
+            o->flags |= 0x80;
+            g_osmash++;
+            c->impact_430 = 15.0f;
+            if (c->impact_max < 15.0f) c->impact_max = 15.0f;
+            continue;
+        }
+        if (o->shape == 1) cylinder_response(c, o);
+        else box_response(c, o);
+    }
+}
+
 /* ---- car pairs (CarPair_Collide 0x4980d0) ---- */
 static int inside_box(const float *l, const float *e) {
     for (int i = 0; i < 3; i++) if (!(l[i] <= e[i] && -e[i] <= l[i])) return 0;
@@ -1961,6 +2136,7 @@ static void collide_pass(OCar **cars, int n, OWorld *wo) {   /* Car_CollideTick 
         OCar *a = cars[i];
         a->other_434 = 0;
         barrier_pass(a, wo);
+        if (wo->nobj) object_pass(a, wo);
         for (int j = 0; j < i; j++) {
             OCar *b = cars[j];
             float r = a->radius + b->radius;

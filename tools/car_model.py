@@ -187,6 +187,27 @@ def materials(d):
     return out
 
 
+def env_slots(d):
+    """material index -> sphere-map reflection slot 0..2 (carcmn.fsh SPC1..SPC3) of CarExtEnv/CarWindow materials
+    (R3DSpecularTextureLayer 0x445520: the float of the mt record's type-7 layer, < 0.05 slot 0, < 0.95 slot 1, else 2;
+    record: +8 u16 texture count, +10 u16 layer count, textures of 0x2c bytes from +0x20, then 16-byte layer headers
+    {type, offset, size, 0} and the parameter blob; prsche-disasm loader.rs material_env_slot)."""
+    out = {}
+    for raw, ln, cnt, t in m.misc(d):
+        if raw[2:4] != b'tm':
+            continue
+        ntex, nlay = struct.unpack_from('<HH', d, t + 8)
+        table = t + 0x20 + ntex * 0x2c
+        blob = table + nlay * 16
+        for k in range(nlay):
+            typ, off, size = struct.unpack_from('<III', d, table + k * 16)
+            if typ == 7 and size == 4:
+                v = struct.unpack_from('<f', d, blob + off)[0]
+                out[raw[0] | raw[1] << 8] = 0 if v < 0.05 else 1 if v < 0.95 else 2
+                break
+    return out
+
+
 def select_articles(d, style, flags=EXTERIOR_FLAGS):
     """Articles of the exterior for this style: list of (name, entries)."""
     arts = []
@@ -210,6 +231,57 @@ def select_articles(d, style, flags=EXTERIOR_FLAGS):
                 want = 0
         if typ == want:
             out.append((name, ents))
+    return out
+
+
+GLARE_DIRECTIONAL = {4, 5, 11}   # glare kinds whose type entry (0x5cd73c + 24 k) byte 0 is set: only seen head-on
+
+
+def glares(d, style):
+    """Light glares of a style: `Glare*` articles with an `ef` record of type 5 (R3DCar_DrawGlares 0x43d800), mirrored
+    copies (ef+0x50 & 8) expanded. Original left-handed space; dicts with pos, normal (unit B x A, facing out), size
+    (|A|), stretch (|B|), col0/col1 (ARGB of the two sprite passes), kind (ef+0x54), group (Base+0x50 / ef+0x56)."""
+    avail, arts = {}, []
+    for name, ents in m.articles(d):
+        bi = m.base_info(d, ents)
+        if bi is None:
+            continue
+        avail.setdefault(bi[0], set()).add(bi[1])
+        arts.append((name, ents, bi[0], bi[1]))
+    out, seen = [], set()
+    for name, ents, geo, typ in arts:
+        if not name.startswith('Glare'):
+            continue
+        ef = next((t for lv, c, lf, cnt, t in ents if c == b'ef'), None)
+        ba = next((t for lv, c, lf, cnt, t in ents if c == b'Ba'), None)
+        if ef is None or ba is None or struct.unpack_from('<I', d, ef)[0] != 5:
+            continue
+        want = 0 if geo == 0 else style['geo'].get(geo, 0)
+        if geo and want not in avail[geo]:
+            want = 0
+        if typ != want:
+            continue
+        pos = np.array(struct.unpack_from('<3f', d, ef + 0x08))
+        tr = next((t for lv, c, lf, cnt, t in ents if c == b'tr'), None)
+        if tr is not None:
+            pos = pos + np.array(struct.unpack_from('<3f', d, tr + 48))
+        a = np.array(struct.unpack_from('<3f', d, ef + 0x18))
+        b = np.array(struct.unpack_from('<3f', d, ef + 0x28))
+        key = (name, tuple(np.round(pos, 4)))
+        if key in seen:
+            continue
+        seen.add(key)
+        col0, col1, flags = struct.unpack_from('<III', d, ef + 0x48)
+        kind, mgroup = d[ef + 0x54], d[ef + 0x56]
+
+        def rec(p, a, b, group):
+            n = np.cross(b, a)
+            n = n / max(np.linalg.norm(n), 1e-9)
+            return dict(name=name, pos=p, normal=n, size=float(np.linalg.norm(a)), stretch=float(np.linalg.norm(b)),
+                        col0=col0, col1=col1, kind=kind, group=group)
+        out.append(rec(pos, a, b, d[ba + 0x50]))
+        if flags & 8:                   # 0x43dae8..: pos.x, A (all) and B.x negated
+            out.append(rec(pos * [-1, 1, 1], -a, b * [-1, 1, 1], mgroup))
     return out
 
 

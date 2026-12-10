@@ -221,6 +221,20 @@ void fe_img_draw(const FeImg *im, int x, int y, int w, int h, uint32_t abgr) {
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
 }
 
+/* image on triangles: v = n vertices (x, y, u, v), u/v in texels */
+void fe_img_tris(const FeImg *im, const float *v4, int n, uint32_t abgr) {
+    if (!im->px || n < 3) return;
+    bind_img(im, 1);
+    typedef struct { float u, v; uint32_t c; float x, y, z; } FV;
+    FV *v = sceGuGetMemory(n * sizeof(FV));
+    for (int i = 0; i < n; i++) {
+        v[i].u = v4[4 * i + 2]; v[i].v = v4[4 * i + 3]; v[i].c = abgr;
+        v[i].x = v4[4 * i]; v[i].y = v4[4 * i + 1]; v[i].z = 0;
+    }
+    sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, n, 0, v);
+    sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+}
+
 /* image mapped onto a quad: p = 4 screen points (x, y) for the corners top-left, top-right, bottom-right,
    bottom-left of the image */
 void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr) {
@@ -283,10 +297,13 @@ static char s_confirm[24];   /* a yes/no popup: callback run on X */
 static int s_frame;
 
 static int focusable(const FeCtl *c) {
+    if (!fg_visible(c)) return 0;
     switch (c->type) {
     case CT_GOTO: case CT_COMBO: case CT_COLORBOX: case CT_LIST: case CT_BOTTOMBTN: case CT_CHECK: case CT_TAB:
     case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CAMPIC: case CT_CHRONICON: case CT_CHRONSLIDER: case CT_CHRONBOX:
         return fg_enabled(c);
+    case CT_DEADZONE:   /* the stick rows (see stick_rows) */
+        return c->acc[0] != 0;
     case CT_BAR:   /* level bars of the options (left/right change them) */
         return fg_value(c->acc) >= 0 && !strncmp(c->acc, "Audio.", 6);
     default:
@@ -298,6 +315,27 @@ static void unload(Screen *s) {
     free(s->c);
     free(s->bg.blob);
     memset(s, 0, sizeof(*s));
+}
+
+/* the deadzone page (8 axis rows of a PC controller) shows the PSP stick options instead: the first three rows
+   (top down) become steering sensitivity, steering dead zone and pedal dead zone (Stick.Row0..2, options.c); the
+   other rows and their labels are hidden */
+static void stick_rows(Screen *s) {
+    static const char *names[3] = {"steering sensitivity", "steering dead zone", "pedal dead zone"};
+    for (int i = 0; i < s->n; i++) {
+        FeCtl *c = &s->c[i];
+        if (c->type != CT_DEADZONE) continue;
+        int row = 0;
+        for (int j = 0; j < s->n; j++) if (s->c[j].type == CT_DEADZONE && s->c[j].y < c->y) row++;
+        for (int j = 0; j < s->n; j++) {
+            FeCtl *l = &s->c[j];
+            if (l->type != CT_LABEL || l->x >= c->x || l->y < c->y - 1 || l->y > c->y + 1) continue;
+            if (row < 3) { l->sid = -1; snprintf(l->acc, sizeof(l->acc), "%s", names[row]); }
+            else l->type = 0;
+        }
+        if (row < 3) snprintf(c->acc, sizeof(c->acc), "Stick.Row%d", row);
+        else c->type = 0;
+    }
 }
 
 static int load_screen(Screen *s, const char *name) {
@@ -320,6 +358,8 @@ static int load_screen(Screen *s, const char *name) {
     s->c = malloc(cnt * sizeof(FeCtl) + 1);
     memcpy(s->c, d + 64, cnt * sizeof(FeCtl));
     free(d);
+    stick_rows(s);
+    options_filter(s->name, s->c, s->n);
     snprintf(rel, sizeof(rel), "lay/%s.bg", name);
     load_img(&s->bg, rel);
     /* the first focusable control in reading order */
@@ -482,6 +522,18 @@ static void draw_ctl(const FeCtl *c, int focused) {
         if (focused) outline(c->x - 2, c->y - 2, c->w + 4, c->h + 4, 0xFF00BBFF);
         break;
     }
+    case CT_DEADZONE: {   /* stick option row: bar with the value's knob, the value at the right end */
+        float v = fg_value(c->acc);
+        if (v < 0) break;
+        char vb[24];
+        int y = c->y + c->h / 2, w = c->w - 40;
+        fe_rect(c->x + 2, y - 1, w, 2, 0xFF606060);
+        fe_rect(c->x + 2, y - 1, (int)(w * v + 0.5f), 2, focused ? 0xFF00BBFF : 0xFFC0C0C0);
+        int kx = c->x + 2 + (int)((w - 4) * v + 0.5f);
+        fe_rect(kx, c->y - 2, 4, c->h + 4, focused ? 0xFF00BBFF : 0xFFFFFFFF);
+        if (fg_text(c->acc, vb, sizeof(vb))) fe_text(F7, c->x + c->w - 4, c->y - 2, vb, focused ? 0xFF00BBFF : 0xFF000000, 2);
+        break;
+    }
     case CT_SETSLIDER: {   /* car setup slider: track with the value's knob and the value text */
         float v = fg_value(c->acc);
         if (v < 0) break;
@@ -538,7 +590,7 @@ void fe_draw(void) {
     draw_img(&s_cur.bg, 0, 0);
     for (int i = 0; i < s_cur.n; i++) {
         const FeCtl *c = &s_cur.c[i];
-        if (c->type != CT_HEADER) draw_ctl(c, i == s_cur.focus);
+        if (c->type != CT_HEADER && fg_visible(c)) draw_ctl(c, i == s_cur.focus);
     }
     fg_draw_screen(s_cur.name);
     for (int i = 0; i < s_cur.n; i++)
@@ -642,7 +694,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
     }
     if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_SETBTN || c->type == CT_BAR ||
-                    c->type == CT_CHRONSLIDER) && fg_step(c->acc, lr)) lr = 0;
+                    c->type == CT_CHRONSLIDER || c->type == CT_DEADZONE) && fg_step(c->acc, lr)) lr = 0;
     if (lr) move_focus(lr, 0);
     if (ud && !move_focus(0, ud)) cycle_focus(ud);
     /* L/R triggers: focus to the left/right column (left/right change values) */

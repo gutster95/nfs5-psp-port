@@ -3,14 +3,14 @@
 # Usage: powershell -ExecutionPolicy Bypass -File proto\run_ppsspp_test.ps1 [-Name run] [-Mode shots|bench]
 #        [-Tracks all|alps,monaco1] [-Car 993] [-Timeout 1800]
 param([string]$Name = "run", [string]$Mode = "shots", [string]$Tracks = "all", [string]$Car = "993", [int]$Traffic = 0, [int]$Direction = 0, [int]$Camera = 2,
-      [int]$Timeout = 1800, [string]$Keys = "", [int]$Seconds = 10, [string]$FeTrack = "", [int]$FeLaps = 0, [int]$FeKoOpp = 0, [int]$FeForce = 0, [int]$FeReplay = 0,  [string]$FeScreen = "", [string]$Profile = "", [int]$Roof = 0, [int]$RearView = 0, [int]$Idle = 0, [int]$CamLog = 0)
+      [int]$Timeout = 1800, [string]$Keys = "", [int]$Seconds = 10, [string]$FeTrack = "", [int]$FeLaps = 0, [int]$FeKoOpp = 0, [int]$FeForce = 0, [int]$FeReplay = 0,  [string]$FeScreen = "", [string]$Profile = "", [int]$Roof = 0, [int]$RearView = 0, [int]$Idle = 0, [int]$CamLog = 0, [int]$Startup = 0, [int]$Lights = 0, [int]$Slice = -1, [int]$View = -1, [int]$Night = -1, [int]$WxNode = -1, [int]$Offroad = 0, [int]$Cops = 0, [int]$FxOff = 0, [int]$Intro = 0)
 $root = Split-Path -Parent $PSScriptRoot
 $game = "$root\emu\ppsspp\memstick\PSP\GAME\NFS5PROTO"
 New-Item -ItemType Directory -Force $game | Out-Null
 Copy-Item "$root\proto\src\EBOOT.PBP" $game -Force
 robocopy "$root\proto\data" "$game\data" /MIR /NJH /NJS /NFL /NDL /XF *.bin | Out-Null
 Remove-Item "$game\track.bin", "$game\car.bin" -ErrorAction SilentlyContinue
-"mode $Mode`ntracks $Tracks`ncar $Car`nseconds $Seconds`nme 0`ntraffic $Traffic`ndirection $Direction`ncamera $Camera`nkeys $Keys`nfetrack $FeTrack`nfelaps $FeLaps`nfekoopp $FeKoOpp`nfeforce $FeForce`nfereplay $FeReplay`nfescreen $FeScreen`nprofile $Profile`nroof $Roof`nrearview $RearView`nidle $Idle`ncamlog $CamLog" | Set-Content "$game\autotest.txt" -Encoding ascii
+"mode $Mode`ntracks $Tracks`ncar $Car`nseconds $Seconds`nme 0`ntraffic $Traffic`ndirection $Direction`ncamera $Camera`nkeys $Keys`nfetrack $FeTrack`nfelaps $FeLaps`nfekoopp $FeKoOpp`nfeforce $FeForce`nfereplay $FeReplay`nfescreen $FeScreen`nprofile $Profile`nroof $Roof`nrearview $RearView`nidle $Idle`ncamlog $CamLog`nstartup $Startup`nlights $Lights`nslice $Slice`nview $View`nnight $Night`nwxnode $WxNode`noffroad $Offroad`ncops $Cops`nfxoff $FxOff`nintro $Intro" | Set-Content "$game\autotest.txt" -Encoding ascii
 Remove-Item "$game\results.txt", "$game\shot_*.bmp" -ErrorAction SilentlyContinue
 $p = Start-Process "$root\emu\ppsspp\PPSSPPWindows64.exe" -ArgumentList "`"$game\EBOOT.PBP`"" -PassThru
 $t0 = Get-Date

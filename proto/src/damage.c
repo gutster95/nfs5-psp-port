@@ -54,6 +54,21 @@ int damage_update(CarDamage *d, const CarModel *m, int budget, int *done) {
     int n = (int)(i - d->cursor);
     d->cursor = i;
     if (i >= m->ndeform) {
+        /* the reflection stream follows the dented positions (same vertex order per ENV batch) */
+        if (m->env && !d->env) d->env = memalign(64, m->nenv * sizeof(EnvVert));
+        if (d->env) {
+            memcpy(d->env, m->env, m->nenv * sizeof(EnvVert));
+            for (int l = 0; l < 2; l++)
+                for (uint32_t b = m->lod_first[l]; b < m->lod_first[l] + m->lod_count[l]; b++) {
+                    const Batch *bt = &m->batches[b];
+                    if (!(bt->flags & BATCH_ENV) || bt->first + bt->count > m->ndeform || bt->pad2 + bt->count > m->nenv) continue;
+                    for (uint32_t k = 0; k < bt->count; k++) {
+                        EnvVert *ev = &d->env[bt->pad2 + k];
+                        const Vert *dv = &dst[bt->first + k];
+                        ev->x = dv->x; ev->y = dv->y; ev->z = dv->z;
+                    }
+                }
+        }
         d->cursor = 0;
         d->dirty = 0;
         d->ready = 1;
@@ -64,5 +79,6 @@ int damage_update(CarDamage *d, const CarModel *m, int budget, int *done) {
 
 void damage_free(CarDamage *d) {
     free(d->buf);
+    free(d->env);
     memset(d, 0, sizeof(*d));
 }

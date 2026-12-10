@@ -420,6 +420,10 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             k = int(c.get('accessornum', '0') or 0)
             ex[0], acc = k, 'CamSel(%d)' % k
             w, hh = int(c.get('width', '36') or 36), int(c.get('height', '18') or 18)
+        if t == 37:   # movie box / circle: film source (FEMovieBox 0x4cd190), sound on, circle
+            acc = 'Movie(%s)' % c.get('othersource', '')
+            ex[0] = 1 if c.get('audio', '0') == '1' else 0
+            ex[1] = 1 if c.get('id', '').upper() == 'NFS5.MOVIECIRCLE' else 0
         flags = medium & 0xff
         cb = c.get('callback', '')
         if not cb and not c.get('destination', '') and c.get('name', '') in ('ID_CREDSFWD', 'ID_CREDSBACK'):
@@ -658,10 +662,44 @@ def compile_panel_screens(root, art, out_dir, top, prefix, alias=None):
     return n
 
 
+def build_loading(root, out):
+    """Race loading screens (0x4a4b40..): era<k>.fsh = a 640x480 picture in 45 tiles (a row of 20 x 32x32, a row of
+    10 x 64x64, three rows of 5 x 128x128), MLoading.fsh = the bottom band (three pieces 256/256/128 x 158 at
+    y 322: LOADING text, empty progress bar, 8 frames). Composed and scaled to 480x272 -> fe/load/era<k>.img;
+    the progress bar (x 302, y 467, 6 high, 12.4 px per tenth, colour 0xffbb00) is drawn at run time."""
+    adir = find(root, 'FEData', 'Art')
+    band = [v for k, v in fsh_shapes(load(os.path.join(adir, 'MLoading.fsh')))][:3]
+    os.makedirs(os.path.join(out, 'load'), exist_ok=True)
+    n = 0
+    for era in range(4):
+        for suffix in ('', 'tr'):
+            f = os.path.join(adir, 'era%d%s.fsh' % (era, suffix))
+            if not os.path.exists(f):
+                continue
+            tiles = [v for k, v in fsh_shapes(load(f))]
+            img = Image.new('RGBA', (640, 480), (0, 0, 0, 255))
+            k = 0
+            for y, size in ((0, 32), (32, 64), (96, 128), (224, 128), (352, 128)):
+                for x in range(0, 640, size):
+                    if k < len(tiles) and tiles[k] is not None:
+                        img.paste(tiles[k].convert('RGBA'), (x, y))
+                    k += 1
+            for x, piece in zip((0, 256, 512), band):
+                if piece is not None:
+                    pc = piece.convert('RGBA')
+                    img.alpha_composite(pc, (x, 322))
+            a = np.array(img.resize((480, 272), Image.LANCZOS))
+            a[..., 3] = 255
+            write_image(a, os.path.join(out, 'load', 'era%d%s.img' % (era, suffix)))
+            n += 1
+    return n
+
+
 def main():
     root, out = sys.argv[1], sys.argv[2]
     if '--preview' not in sys.argv:
         print('layouts', build_fe(root, out))
+        print('loading screens', build_loading(root, out))
         return
     os.makedirs(out, exist_ok=True)
     strings = load_strings(root)

@@ -19,6 +19,8 @@ static FeImg s_icon[MAXI], s_pic;
 static int s_icon_year = -1, s_icon_fam = -1, s_pic_idx = -1;
 static const char FAM[5] = {'c', 'b', 'a', 'd', 'e'};
 
+int chronicle_family(void) { return s_fam; }
+
 static void index_load(void) {
     if (s_n >= 0) return;
     s_n = 0;

@@ -25,6 +25,7 @@ static TexRec **tex_table(uint8_t *p, int n) {
     for (int i = 0; i < n; i++) {
         t[i] = (TexRec *)p;
         int sz = sizeof(TexRec) + t[i]->w * t[i]->h;
+        for (uint32_t k = 1; k <= t[i]->pad[0] && k <= 7; k++) sz += (t[i]->w >> k) * (t[i]->h >> k);
         p += (sz + 15) & ~15;
     }
     return t;
@@ -83,7 +84,80 @@ int track_grow(Track *t, int add_groups, int add_verts) {
     return (int)first;
 }
 
+int track_cells(Track *t) {
+    free(t->cells);
+    free(t->cell_groups);
+    t->cells = NULL;
+    t->cell_groups = NULL;
+    t->ncells = 0;
+    if (t->ngroups <= 0) return 0;
+    const float CELL = 64.0f;
+    float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+    for (int i = 0; i < t->ngroups; i++) {
+        const Group *g = &t->groups[i];
+        if (g->cx < x0) x0 = g->cx;
+        if (g->cx > x1) x1 = g->cx;
+        if (g->cz < z0) z0 = g->cz;
+        if (g->cz > z1) z1 = g->cz;
+    }
+    int nx = (int)((x1 - x0) / CELL) + 1, nz = (int)((z1 - z0) / CELL) + 1;
+    if (nx < 1 || nz < 1 || nx * nz > 65536) return 0;
+    int *cnt = calloc((size_t)(nx * nz + 1), sizeof(int));
+    int *cell_of = malloc(sizeof(int) * (size_t)t->ngroups);
+    t->cell_groups = malloc(sizeof(uint32_t) * (size_t)t->ngroups);
+    if (!cnt || !cell_of || !t->cell_groups) { free(cnt); free(cell_of); free(t->cell_groups); t->cell_groups = NULL; return 0; }
+    for (int i = 0; i < t->ngroups; i++) {
+        const Group *g = &t->groups[i];
+        int cx = (int)((g->cx - x0) / CELL), cz = (int)((g->cz - z0) / CELL);
+        if (cx >= nx) cx = nx - 1;
+        if (cz >= nz) cz = nz - 1;
+        cell_of[i] = cz * nx + cx;
+        cnt[cell_of[i]]++;
+    }
+    int used = 0;
+    for (int k = 0; k < nx * nz; k++) used += cnt[k] > 0;
+    t->cells = malloc(sizeof(TrackCell) * (size_t)used);
+    int *slot = malloc(sizeof(int) * (size_t)(nx * nz));
+    if (!t->cells || !slot) {
+        free(cnt); free(cell_of); free(slot); free(t->cells); free(t->cell_groups);
+        t->cells = NULL; t->cell_groups = NULL;
+        return 0;
+    }
+    uint32_t pos = 0;
+    int n = 0;
+    for (int k = 0; k < nx * nz; k++) {
+        slot[k] = -1;
+        if (!cnt[k]) continue;
+        TrackCell *c = &t->cells[n];
+        c->x0 = c->y0 = c->z0 = 1e30f;
+        c->x1 = c->y1 = c->z1 = -1e30f;
+        c->first = pos;
+        c->count = 0;
+        pos += (uint32_t)cnt[k];
+        slot[k] = n++;
+    }
+    for (int i = 0; i < t->ngroups; i++) {
+        const Group *g = &t->groups[i];
+        TrackCell *c = &t->cells[slot[cell_of[i]]];
+        t->cell_groups[c->first + c->count++] = (uint32_t)i;
+        if (g->cx - g->r < c->x0) c->x0 = g->cx - g->r;
+        if (g->cy - g->r < c->y0) c->y0 = g->cy - g->r;
+        if (g->cz - g->r < c->z0) c->z0 = g->cz - g->r;
+        if (g->cx + g->r > c->x1) c->x1 = g->cx + g->r;
+        if (g->cy + g->r > c->y1) c->y1 = g->cy + g->r;
+        if (g->cz + g->r > c->z1) c->z1 = g->cz + g->r;
+    }
+    free(cnt);
+    free(cell_of);
+    free(slot);
+    t->ncells = n;
+    sceKernelDcacheWritebackAll();
+    return n;
+}
+
 void track_free(Track *t) {
+    free(t->cells);
+    free(t->cell_groups);
     free(t->tex);
     free(t->blob);
     memset(t, 0, sizeof(*t));
@@ -91,7 +165,8 @@ void track_free(Track *t) {
 
 int car_load(CarModel *c, const char *path) {
     memset(c, 0, sizeof(*c));
-    c->blob = load_blob(path, NULL);
+    int bsize = 0;
+    c->blob = load_blob(path, &bsize);
     if (!c->blob) return -1;
     if (memcmp(c->blob, "NF5C", 4)) { free(c->blob); c->blob = NULL; return -2; }
     uint32_t *h = (uint32_t *)c->blob;
@@ -102,6 +177,13 @@ int car_load(CarModel *c, const char *path) {
     for (int i = 0; i < 4; i++) { c->lod_first[i] = h[8 + i]; c->lod_count[i] = h[12 + i]; }
     c->nverts = h[4];
     c->dmg = (h[1] >= 3 && h[26]) ? (const int8_t *)(c->blob + h[26]) : NULL;
+    if (c->dmg) {   /* reflection vertices after the damage block: 'ENV0', u32 count, 8 pad, 16-byte vertices */
+        uint32_t o = (h[26] + h[4] * 4 + 15) & ~15u;
+        if (o + 16 <= (uint32_t)bsize && !memcmp(c->blob + o, "ENV0", 4)) {
+            uint32_t n = ((uint32_t *)(c->blob + o))[1];
+            if (o + 16 + n * sizeof(EnvVert) <= (uint32_t)bsize) { c->env = (const EnvVert *)(c->blob + o + 16); c->nenv = n; }
+        }
+    }
     c->ndeform = c->lod_count[2] ? c->batches[c->lod_first[2]].first : (uint32_t)c->nverts;
     c->npaints = h[16];
     for (int i = 0; i < 8; i++) c->paints[i] = h[17 + i];
@@ -109,11 +191,30 @@ int car_load(CarModel *c, const char *path) {
     c->int_first = h[27] & 0xFFFF; c->int_count = h[27] >> 16;
     if (c->int_first + c->int_count > (uint32_t)c->nbatches) c->int_first = c->int_count = 0;
     base_name(c->name, path);
+    /* light glares: <name>.glr next to the .car ('NF5G', u32 count, 44-byte records) */
+    char gp[320];
+    int n = (int)strlen(path);
+    if (n > 4 && n < (int)sizeof(gp)) {
+        memcpy(gp, path, n - 4);
+        strcpy(gp + n - 4, ".glr");
+        int gsize = 0;
+        c->glare_blob = load_blob(gp, &gsize);
+        if (c->glare_blob && (gsize < 8 || memcmp(c->glare_blob, "NF5G", 4) ||
+                              8 + ((uint32_t *)c->glare_blob)[1] * sizeof(Glare) > (uint32_t)gsize)) {
+            free(c->glare_blob);
+            c->glare_blob = NULL;
+        }
+        if (c->glare_blob) {
+            c->glares = (const Glare *)(c->glare_blob + 8);
+            c->nglares = (int)((uint32_t *)c->glare_blob)[1];
+        }
+    }
     sceKernelDcacheWritebackAll();
     return 0;
 }
 
 void car_free(CarModel *c) {
+    free(c->glare_blob);
     free(c->pages);
     free(c->blob);
     memset(c, 0, sizeof(*c));

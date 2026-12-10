@@ -225,6 +225,15 @@ float *career_tune(void) { return s_have_profile && P.nowned ? P.tune[P.sel] : N
 int career_has_profile(void) { return s_have_profile; }
 void career_pick_profile(void) { profiles_scan(); fe_goto("selectname"); }
 
+/* game start: the player list (selectname: load / new / remove) over the main menu; loading or creating a
+   profile returns to the main menu, GOBACK skips it */
+static int s_startup;
+void career_startup(void) {
+    profiles_scan();
+    s_startup = 1;
+    fe_goto("selectname");
+}
+
 const char *career_player_name(void) { return s_have_profile ? P.name : "Player"; }
 
 static const char *money(char *o, int n, int v);
@@ -466,6 +475,9 @@ static int repair_callback(const char *cb) {
 }
 
 /* ------------------------------------------------------------------ tournaments */
+/* era of the career for the loading screen: 1..3 (0x209..0x20b), 0 = none (0x4a4c1a) */
+int career_era_index(void) { return P.era >= 0x209 && P.era <= 0x20b ? P.era - 0x209 + 1 : 0; }
+
 static int s_evtype;   /* 0 era events, 1 club events */
 static int s_tsel;     /* selected record */
 static int s_rsel;     /* prerace: selected remaining race */
@@ -892,6 +904,7 @@ int career_callback(const char *cb) {
         profile_save();
         profiles_scan();
         fe_back(1);                            /* createplayer */
+        if (s_startup && !strcmp(fe_screen(), "selectname")) { s_startup = 0; fe_back(1); return -1; }
         if (g_race.mode == MODE_EVOLUTION) { fe_back(1); fe_goto("tournament"); }
         if (g_race.mode == MODE_FACTORY) { fe_back(1); fe_goto("factorydriver"); }
         return -1;
@@ -899,6 +912,7 @@ int career_callback(const char *cb) {
     if (!strcmp(cb, "SETNAMETHENBACK")) {
         if (s_name_sel < s_nnames && profile_load(s_names[s_name_sel]) == 0) {
             fe_back(1);
+            if (s_startup) { s_startup = 0; return -1; }
             if (g_race.mode == MODE_EVOLUTION) fe_goto("tournament");
             if (g_race.mode == MODE_FACTORY) fe_goto("factorydriver");
         }

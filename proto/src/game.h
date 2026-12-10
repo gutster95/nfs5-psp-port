@@ -79,6 +79,7 @@ typedef struct {
     int laps;
     float progress;                      /* laps * npath + slice + frac */
     float stuck_time, wall_time, wall_gap;
+    int watch_timer, watch_phase;        /* Car_ResetWatch 0x40f740: +0x1100 timer (32 Hz ticks), step parity */
     int dir;                             /* traffic: -1 drives against the centre-line direction */
     float hit[4];                        /* impacts since the last read: velocity change (m/s) at the front, rear,
                                             left, right (collected by the physics, consumed by the damage model) */
@@ -86,6 +87,8 @@ typedef struct {
     int ai;                              /* driven by the AI (original: steering smoothing, automatic box) */
     float cpos[3], cax[3][3], ppos[3], pax[3][3];   /* render pose after the last / previous 64 Hz step */
     float rpos[3], rax[3][3];            /* interpolated render pose of this frame */
+    float sup[3], sfwd[3];               /* render attitude low-passed (vehicles_interp): up, forward */
+    int s_ok;                            /* sup/sfwd valid (0 after a reset: snap)                    */
     const CarParams *p;
     WheelGeo wg[4];
     OCar oc;                             /* the original vehicle state */
@@ -107,10 +110,11 @@ int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<nam
 void vehicles_ai_setup(Vehicle *v, int nracers, int difficulty, const int *force);   /* opponents' drivers (force[i] >= 0: that nfs5.per record) */
 void vehicle_place_grid(Vehicle *v, const Track *t, int start, int racers, int g);   /* original start grid */
 int vehicles_node_at_slice(const Track *t, int slice);
-void vehicles_interp(Vehicle *v, int n, float alpha);       /* render pose between the last two steps */
+void vehicles_interp(Vehicle *v, int n, float alpha, float dt);       /* render pose between the last two steps */
 void car_wheels_from_model(const CarModel *m, WheelGeo *wg);
 void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, float lat);
 extern int g_free_roam;
+extern int g_resets;   /* Car_ResetWatch resets (log) */
 extern int g_hud_mirror;   /* hud.c: mirrored map (MIRROR races) */
 void vehicle_place_at(Vehicle *v, const Track *t, const float pos[3], const float fwd[3]);   /* original world pose */
 /* one 64 Hz scheduler step of the original model for all cars, then laps and resets */
@@ -128,11 +132,13 @@ typedef struct {
     int dirty;             /* 2 = new hit (restart the pass), 1 = pass in progress */
     uint32_t cursor;       /* next vertex of the current pass */
     int ready;             /* buf holds a complete pass */
+    EnvVert *env;          /* the reflection stream with the deformed positions (CarModel.env order) */
 } CarDamage;
 void damage_hit(CarDamage *d, float hit[4]);                 /* consumes Vehicle.hit */
 /* rebuilds up to `budget` vertices; returns vertices done, *done = 1 when a pass completed */
 int damage_update(CarDamage *d, const CarModel *m, int budget, int *done);
 #define damage_verts(d) ((d)->ready ? (const Vert *)(d)->buf : (const Vert *)0)
+#define damage_env(d) ((d)->ready ? (const EnvVert *)(d)->env : (const EnvVert *)0)
 void damage_free(CarDamage *d);
 
 /* ---- AI (ai.c) ---- */
@@ -158,7 +164,21 @@ int audio_banks_bytes(void);
 void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
                      float squeal);
 void audio_set_voices(int n);
+/* playback rate factor of the tyre squeal loop (1 = recorded pitch) */
+void audio_set_squeal_pitch(int i, float pitch);
+void audio_speech_play(const int16_t *pcm, uint32_t n, uint32_t rate);   /* NULL: stop */
+extern volatile float g_audio_speech;
+/* speech.c: race announcer (data/sound/speech.snd + speech.txt) */
+int speech_load(const char *snd_path, const char *txt_path);
+int speech_phrase_count(const char *phrase);
+void speech_say(const char *phrase, int idx);   /* phrase class without "phrase_k", lower case */
+void speech_stop(void);
 extern volatile float g_audio_engine, g_audio_sfx;   /* option levels 0..1 */
+void audio_set_horn(int i, int on);              /* horn loop of the car's engine bank while on */
+void audio_shift(int bank, float vol, float pan); /* gear shift one-shot of an engine bank */
+void audio_set_squeal_sample(int i, int idx);   /* squeal slot 0x28 + idx (by surface and tyres), -1: plain skid loop */
+void audio_set_rumble(int i, int idx, float amount, float pitch);   /* surface rumble 0x11 + idx, amount 0..1 */
+int audio_fx_range(int rumble, int idx);         /* pitch range of a squeal/rumble sample (semitones, PT tag 0x0a) */
 void audio_set_scrape(int i, float scrape);                  /* wall scrape loop 0..1 */
 int audio_sfx_load(const char *path);                        /* data/sound/sfx.snd; returns samples or < 0 */
 void audio_sfx_impact(float strength, float vol, float pan); /* one-shot crash sound */
@@ -213,6 +233,7 @@ typedef struct {
     int cones, cone_limit, mission;
 } HudInfo;
 void hud_setup(const uint8_t *car_record, int mph, int night);   /* nfs5.car record (NULL: default gauges) */
+void hud_gauge_angles(float kmh, float rpm, float out[2]);       /* cockpit needles: dial angles in degrees */
 void hud_draw(const HudInfo *h);
 void hud_countdown(float t);   /* 3..0 s left: the original 3-2-1 digits (inside fe_begin2d/fe_end2d) */
 

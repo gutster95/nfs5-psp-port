@@ -371,20 +371,29 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
         float c = cosf(cyaw), sn = sinf(cyaw);
         mm[0] = c; mm[2] = -sn; mm[8] = sn; mm[10] = c;
         /* floor shadow: the original projects FESH of Render/common.fsh (black, alpha 187) over the car's box
-           footprint onto the room (0x4e9d82: texture matrix 1 / (2 half x), 1 / (2 half z), offset 0.5); here a
-           blended quad on the floor under the car */
+           footprint onto the room (0x4e9d82: texture matrix 1 / (2 half x), 1 / (2 half z), offset 0.5). Here the
+           race shadow's SHAD texture (rounded corners, soft rim; user's choice) on a quad on the floor under the
+           car, untextured black if it is missing */
         mm[13] = 0.015f;
         sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
         static Vert sq[6] __attribute__((aligned(16)));
+        const TexRec *shad = fx_tex(TFX_SHAD);
         const float x0 = s_box[0], x1 = s_box[1], z0 = s_box[2], z1 = s_box[3];
         const float q[4][2] = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
         static const int ord[6] = {0, 1, 2, 0, 2, 3};
         for (int k = 0; k < 6; k++) {
-            sq[k].u = sq[k].v = 0; sq[k].c = 0xBB000000u;
+            sq[k].u = (ord[k] == 1 || ord[k] == 2) ? 1.0f : 0.0f; sq[k].v = ord[k] >= 2 ? 1.0f : 0.0f;
+            sq[k].c = shad ? 0xFFFFFFFFu : 0xBB000000u;
             sq[k].x = q[ord[k]][0]; sq[k].y = 0; sq[k].z = q[ord[k]][1];
         }
         sceKernelDcacheWritebackRange(sq, sizeof(sq));
-        sceGuDisable(GU_TEXTURE_2D);
+        if (shad) {
+            sceGuEnable(GU_TEXTURE_2D);
+            sceGuClutLoad(32, shad->pal);
+            sceGuTexImage(0, shad->w, shad->h, shad->w, tex_pixels(shad));
+            sceGuTexFlush();
+        } else sceGuDisable(GU_TEXTURE_2D);
+        sceGuDisable(GU_ALPHA_TEST);   /* the soft rim lies below the alpha test's 0x80 */
         sceGuEnable(GU_BLEND);
         sceGuDepthMask(GU_TRUE);
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, NULL, sq);

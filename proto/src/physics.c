@@ -256,6 +256,7 @@ static int nearest_slice(const Track *t, float x, float z) {
 static void place_orig(Vehicle *v, const Track *t, const float pos[3], const float ax[3][3], int slice) {
     const CarParams *p = v->p;
     OCar *c = &v->oc;
+    v->s_ok = 0;   /* drawn attitude: snap to the new pose */
     if (c->s != &p->os) {
         ocar_init(c, &p->os, p->half, (const float (*)[3])p->pts, p->npts, v->dir == 0);
         memcpy(c->part, p->part, sizeof(c->part));
@@ -310,6 +311,7 @@ void vehicle_place(Vehicle *v, const Track *t, const RoadGrid *g, int slice, flo
     v->lat = lat;
 }
 
+int g_resets;      /* Car_ResetWatch resets since the race start (log) */
 int g_free_roam;   /* Factory Driver courses: no reset when far from the centre line or at its end */
 
 /* a pose in the original world (Factory Driver start trigger, 0x410430): position and forward direction,
@@ -349,6 +351,7 @@ void vehicles_race_start(Vehicle *v, int n) {
     static OCar *cars[MAX_CARS];
     for (int i = 0; i < n && i < MAX_CARS; i++) cars[i] = &v[i].oc;
     orig_seed(8165);
+    oworld_objects_reset(&g_oworld);
     orig_race_start(cars, n);
 }
 
@@ -444,6 +447,41 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         /* barrier contact: wall_time runs while contacts keep coming (scrape sound, AI reset) */
         if (o->edge_contacts) { c->wall_time += 1.0f / 64; c->wall_gap = 0; }
         else if ((c->wall_gap += 1.0f / 64) > 0.3f) c->wall_time = 0;
+        /* Car_ResetWatch 0x40f740 (32 Hz, from Car_ContactEffectsTick 0x410280; prsche-disasm race/reset.rs): a car
+           without a track surface under it (support polygon with a surface nibble: exits that run out, the area
+           beyond the barriers), with its node's up turned away, or rolled, arms the 0xc0-tick timer; without a surface
+           it runs down 9 per tick (0.67 s). When it expires while the car is tilted (ground normal . car up <= 0.75)
+           or its controls are cut, and the car is not fine (0x40f5cd), the car goes back to the track
+           (Car_ResetToTrack 0x40f540; ours: the nearest centre-line slice). */
+        if ((c->watch_phase ^= 1) && !o->field_b50 && o->active_7f) {
+            const float *nu = g_oai.nnodes ? g_oai.node[c->oa.node].up : NULL;
+            float node_up = nu ? nu[0] * o->ax[1][0] + nu[1] * o->ax[1][1] + nu[2] * o->ax[1][2] : 1.0f;
+            int t0 = c->watch_timer, reset = 0;
+            if (t0 > 0) {
+                c->watch_timer = o->surface_464 == 0 ? t0 - 9 : t0 - 1;
+                if (o->ground_up_3a0 <= 0.75f || o->start_db0 == 0) {
+                    if (c->watch_timer < 1) {
+                        c->watch_timer = 0;
+                        int fine = node_up > 0.75f && o->ang[0] < 1.0f && o->ang[2] < 1.0f && o->surface_464 != 0 &&
+                                   !o->body.missing && o->wheels_off_418 < 6 && o->height_424 < 1.0f;
+                        reset = !fine;
+                    }
+                } else c->watch_timer = 0;
+            }
+            if (c->watch_timer < 1 && (node_up < 0.1f || o->surface_464 == 0)) c->watch_timer = 0xc0;
+            if (reset) {
+                c->watch_timer = 0;
+                g_resets++;
+                if (g_oai.nnodes) {   /* Car_PlaceOnNode 0x49b090: the locator node, facing along it */
+                    const OaNode *nd = &g_oai.node[c->oa.node];
+                    float ax[3][3], pos[3];
+                    for (int k = 0; k < 3; k++) { ax[0][k] = nd->lat[k]; ax[1][k] = nd->up[k]; ax[2][k] = nd->fwd[k]; }
+                    for (int k = 0; k < 3; k++) pos[k] = nd->pos[k] + nd->up[k] * (0.5f + c->p->half[1]);
+                    place_orig(c, t, pos, ax, -1);
+                } else vehicle_place(c, t, g, c->path_idx > 3 && c->path_idx < t->npath - 4 ? c->path_idx : 4, 0);
+                continue;
+            }
+        }
         /* laps: loop tracks wrap at the end of the centre line, point-to-point tracks restart at the start */
         int prev = c->path_idx;
         c->lat = path_track(t, &c->path_idx, c->px, c->pz, &c->path_frac);
@@ -475,16 +513,53 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
     }
 }
 
-/* interpolated pose for the frame: px/py/pz/yaw and the axes used by vehicle_matrices */
-void vehicles_interp(Vehicle *v, int n, float alpha) {
+/* interpolated pose for the frame: px/py/pz/yaw and the axes used by vehicle_matrices.
+   The original's attitude control (wheel_ground_and_attitude 0x499a70) sets pitch/roll rates at 32 Hz in
+   corrective pushes; integrated at 64 Hz and shown at 60 (or 30) fps they beat into a fine 5..16 Hz shake that grows
+   with speed and that every camera fixed to the body shows (the driver's view always shakes). The drawn attitude is
+   therefore low-passed: up with 60 ms, forward with 25 ms (heading lags 0.6 degrees at 25 deg/s). Visual only, the
+   simulation keeps its own state; a reset or a jump of more than ~25 degrees snaps. */
+static void v3norm(float *a) {
+    float l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    if (l > 1e-6f) { a[0] /= l; a[1] /= l; a[2] /= l; }
+}
+void vehicles_interp(Vehicle *v, int n, float alpha, float dt) {
     if (alpha < 0) alpha = 0;
     if (alpha > 1) alpha = 1;
+    float ku = dt > 0 ? 1.0f - expf(-dt / 0.060f) : 0, kf = dt > 0 ? 1.0f - expf(-dt / 0.025f) : 0;
     for (int i = 0; i < n; i++) {
         Vehicle *c = &v[i];
         for (int k = 0; k < 3; k++) {
             c->rpos[k] = c->ppos[k] + (c->cpos[k] - c->ppos[k]) * alpha;
             for (int j = 0; j < 3; j++) c->rax[k][j] = c->pax[k][j] + (c->cax[k][j] - c->pax[k][j]) * alpha;
         }
+        float *U = c->rax[1], *F = c->rax[2];
+        if (!c->s_ok || !isfinite(c->sup[0]) ||
+            c->sup[0] * U[0] + c->sup[1] * U[1] + c->sup[2] * U[2] < 0.9f ||
+            c->sfwd[0] * F[0] + c->sfwd[1] * F[1] + c->sfwd[2] * F[2] < 0.9f) {
+            memcpy(c->sup, U, sizeof(c->sup));
+            memcpy(c->sfwd, F, sizeof(c->sfwd));
+            c->s_ok = 1;
+        } else {
+            for (int k = 0; k < 3; k++) {
+                c->sup[k] += (U[k] - c->sup[k]) * ku;
+                c->sfwd[k] += (F[k] - c->sfwd[k]) * kf;
+            }
+        }
+        /* orthonormal frame: forward, up made perpendicular to it, side = up x forward with the old handedness */
+        float f[3] = {c->sfwd[0], c->sfwd[1], c->sfwd[2]}, u[3] = {c->sup[0], c->sup[1], c->sup[2]};
+        v3norm(f);
+        float d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+        for (int k = 0; k < 3; k++) u[k] -= f[k] * d;
+        v3norm(u);
+        float r[3] = {u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]};
+        if (r[0] * c->rax[0][0] + r[1] * c->rax[0][1] + r[2] * c->rax[0][2] < 0) { r[0] = -r[0]; r[1] = -r[1]; r[2] = -r[2]; }
+        /* keep the box centre where the physics has it: the pose's origin sits half a box height below it */
+        float hy = c->p ? c->p->half[1] : 0;
+        for (int k = 0; k < 3; k++) c->rpos[k] += (U[k] - u[k]) * hy;
+        memcpy(c->rax[0], r, sizeof(r));
+        memcpy(c->rax[1], u, sizeof(u));
+        memcpy(c->rax[2], f, sizeof(f));
         c->px = c->rpos[0]; c->py = c->rpos[1]; c->pz = c->rpos[2];
         c->yaw = atan2f(c->rax[2][0], c->rax[2][2]);
         /* wheel travel: the dynamics step changes it at 32 Hz in jumps of up to 15 cm; drawn low-passed so the

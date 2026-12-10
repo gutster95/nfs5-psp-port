@@ -45,6 +45,7 @@ void *fe_load_file(const char *rel, int *size);   /* data/fe/<rel>, 0-terminated
 int fe_img_load(FeImg *im, const char *rel);   /* 0 = ok */
 void fe_img_free(FeImg *im);
 void fe_img_draw(const FeImg *im, int x, int y, int w, int h, uint32_t abgr);
+void fe_img_tris(const FeImg *im, const float *v4, int n, uint32_t abgr);   /* n vertices x, y, u, v */
 void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr);
 
 /* 2D drawing helpers (also used by fe_game.c, race.c); fe_begin2d/fe_end2d wrap 2D drawing inside a 3D frame */
@@ -57,6 +58,9 @@ int fe_text_width(int font, const char *s);
 int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t abgr); /* word wrap, returns lines */
 int fe_font_line(int font);
 
+/* option pages: hide what has no meaning on the PSP (options.c), called when a screen is loaded */
+void options_filter(const char *screen, FeCtl *c, int n);
+
 /* bindings, implemented by fe_game.c */
 int fg_text(const char *acc, char *out, int n);
 float fg_list_col(const char *acc, int k);              /* centre of column k of a tab-separated list row (0..1) */         /* accessor value as text; 0 if unknown */
@@ -67,9 +71,11 @@ float fg_value(const char *acc);                        /* 0..1 for bars, < 0 un
 int fg_callback(const char *cb, const char *dest);      /* button pressed: returns an FE_ action;
                                                            -1 = stay (don't follow the destination) */
 int fg_enabled(const FeCtl *c);                         /* 0 = drawn disabled */
+int fg_visible(const FeCtl *c);                         /* 0 = not drawn, not focusable (controls sharing a place) */
 void fg_enter(const char *screen, const char *cblist);  /* a screen becomes current */
 int fg_can_race(const char *screen);                    /* START may start the race here */
-void fg_draw_ctl(const FeCtl *c, int focused);          /* game-drawn controls (3D car, pictures ...) */
+void fg_draw_ctl(const FeCtl *c, int focused);
+void fg_draw_movie(const FeCtl *c);                     /* film box / circle */          /* game-drawn controls (3D car, pictures ...) */
 int fg_draw_room(const char *room, const FeCtl *ctl, int n);    /* 3D room behind the layout (1 = drawn) */
 void fg_draw_screen(const char *screen);                /* game-drawn content of a screen, after its controls */
 #endif

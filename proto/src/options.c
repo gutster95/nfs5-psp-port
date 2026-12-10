@@ -14,7 +14,23 @@ typedef struct { const char *acc; int v; } Level;
 static Level s_lvl[5] = {{"Audio.MusicLevel", 0x7f}, {"Audio.SfxLevel", 0x7f}, {"Audio.EngineLevel", 0x7f},
                          {"Audio.SpeechLevel", 0x7f}, {"Audio.AmbientLevel", 0x7f}};
 static int s_mode, s_quality, s_cd_opt, s_cd_view;
-int g_opt_view = 1;
+int g_opt_view = 2;   /* 800 m: with mipmaps the GE has room; 500 m cut alps mountains into grey slabs */
+int g_steer_sens = 5, g_steer_dz = 15, g_pedal_dz = 25;
+
+/* the stick rows of the deadzone page (fe.c gives its DEADZONE controls the accessors Stick.Row0..2) */
+static int *stick_row(const char *acc) {
+    if (strncmp(acc, "Stick.Row", 9)) return NULL;
+    int r = acc[9] - '0';
+    return r == 0 ? &g_steer_sens : r == 1 ? &g_steer_dz : r == 2 ? &g_pedal_dz : NULL;
+}
+static void stick_clamp(void) {
+    if (g_steer_sens < 1) g_steer_sens = 1;
+    if (g_steer_sens > 10) g_steer_sens = 10;
+    if (g_steer_dz < 0) g_steer_dz = 0;
+    if (g_steer_dz > 50) g_steer_dz = 50;
+    if (g_pedal_dz < 0) g_pedal_dz = 0;
+    if (g_pedal_dz > 60) g_pedal_dz = 60;
+}
 /* cameras page (cameras.lay, FECameraSelect 0x4bf2a0 / FECameraPicture 0x4bf730): a select makes its slot the
    current one (Camera.Current); a picture puts its view into the current slot (0x4bf920) and is highlighted
    while any slot uses it. Defaults as config key 0x148: views 0, 1, 2, 3. */
@@ -52,6 +68,7 @@ void options_apply(void) {
     music_set_volume(0.55f * s_lvl[0].v / 127.0f);
     g_audio_sfx = s_lvl[1].v / 127.0f;
     g_audio_engine = s_lvl[2].v / 127.0f;
+    g_audio_speech = s_lvl[3].v / 127.0f;
 }
 
 void options_save(void) {
@@ -65,6 +82,7 @@ void options_save(void) {
             s_quality, s_cd_opt, s_cd_view, g_opt_view);
     for (int i = 0; i < DISP_N; i++) fprintf(f, "Display %d %d\n", i, g_disp[i]);
     for (int i = 0; i < 4; i++) fprintf(f, "Camera.%d %d\n", i + 1, g_cam_slots[i]);
+    fprintf(f, "Stick.Sensitivity %d\nStick.SteerDeadZone %d\nStick.PedalDeadZone %d\n", g_steer_sens, g_steer_dz, g_pedal_dz);
     if (s_npl >= 0) {
         fprintf(f, "CDPlayer.List %d", s_npl);
         for (int i = 0; i < s_npl; i++) fprintf(f, " %s", music_id(s_pl[i]));
@@ -74,6 +92,8 @@ void options_save(void) {
 }
 
 void options_init(const char *base) {
+    int def[DISP_N];
+    memcpy(def, g_disp, sizeof(def));
     snprintf(s_path, sizeof(s_path), "%ssave/options.cfg", base);
     FILE *f = fopen(s_path, "r");
     if (f) {
@@ -102,9 +122,15 @@ void options_init(const char *base) {
             if (!strcmp(k, "CDPlayer.View")) s_cd_view = a >= 0 && a < 3 ? a : 0;
             if (!strcmp(k, "Graphics.ViewDistance")) g_opt_view = a & 3;
             if (!strncmp(k, "Camera.", 7) && k[7] >= '1' && k[7] <= '4') g_cam_slots[k[7] - '1'] = a & 3;
+            if (!strcmp(k, "Stick.Sensitivity")) g_steer_sens = a;
+            if (!strcmp(k, "Stick.SteerDeadZone")) g_steer_dz = a;
+            if (!strcmp(k, "Stick.PedalDeadZone")) g_pedal_dz = a;
         }
         fclose(f);
     }
+    stick_clamp();
+    for (int i = 0; i < DISP_N; i++)   /* hidden HUD settings: always the PSP defaults */
+        if (i != DISP_UNITS && i != DISP_REARVIEW) g_disp[i] = def[i];
     options_apply();
     pl_apply();
 }
@@ -147,6 +173,7 @@ int options_text(const char *acc, char *o, int n) {
         else o[0] = 0;
         return 1;
     }
+    { int *p = stick_row(acc); if (p) { snprintf(o, n, p == &g_steer_sens ? "%d" : "%d%%", *p); return 1; } }
     if (acc_eq(acc, "Graphics.ViewDistance")) {
         static const char *vd[4] = {"300 m", "500 m", "800 m", "1200 m"};
         snprintf(o, n, "%s", vd[g_opt_view & 3]);
@@ -176,6 +203,7 @@ int options_text(const char *acc, char *o, int n) {
 }
 
 int options_step(const char *acc, int d) {
+    { int *p = stick_row(acc); if (p) { *p += p == &g_steer_sens ? d : d * 5; stick_clamp(); options_save(); return 1; } }
     for (int i = 0; i < 5; i++)
         if (acc_eq(acc, s_lvl[i].acc)) {
             int v = s_lvl[i].v + d * 8;
@@ -193,6 +221,62 @@ int options_step(const char *acc, int d) {
     if (!strncmp(acc, "CamSel(", 7)) { s_cam_cur = atoi(acc + 7) & 3; return 1; }
     if (!strncmp(acc, "CamPic(", 7)) { g_cam_slots[s_cam_cur] = atoi(acc + 7) & 3; options_save(); return 1; }
     return 0;
+}
+
+/* ---- option pages trimmed for the PSP (port decision) ----
+   Hidden: force feedback, predefined keys and advanced controls (horn, lights, turn signals, look keys: no buttons
+   for them), look behind and default controls; the PC graphics settings (resolution, wide screen, car detail,
+   lighting, world quality, gamma, lens flare, sky, headlights: fixed on the PSP) with their sub tabs, the top
+   graphics tab opens the page with the view distance; audio speech / ambient levels, 3D audio and quality (no
+   speech or ambience in the port, fixed 44.1 kHz stereo); the HUD settings except speed units and rear view mirror
+   (their values stay at the defaults, see options_init). A hidden control takes the controls of its row along
+   (labels, percent readouts: same y within 2 pixels, tabs excepted). */
+static int opt_hide(const char *screen, const FeCtl *c) {
+    static const char *acc[] = {"Graphics.Resolutions", "Graphics.WideScreen", "Graphics.CarDetail", "Graphics.CarChrome",
+                                "Graphics.SpecialFX", "Audio.AmbientLevel", "Audio.Mode", "Audio.Quality",
+                                "Controller.LookBehind"};
+    static const char *dest[] = {"opt_forcefeedback", "opt_funckeys", "opt_fluffctrl", "opt_graphicsettings"};
+    (void)screen;
+    if (c->type == CT_TAB) {
+        for (unsigned i = 0; i < sizeof(dest) / sizeof(dest[0]); i++) if (!strcmp(c->dest, dest[i])) return 1;
+        return !strcmp(c->dest, "opt_advgraphics") && c->y > 20;   /* the graphics sub tab (the top tab stays) */
+    }
+    if (!strcmp(c->cb, "DEFAULTCONTROLS")) return 1;
+    /* HUD: the PSP layout is fixed; only the speed units and the rear view mirror stay selectable */
+    if (!strncmp(c->acc, "Display.", 8)) return !acc_eq(c->acc, "Display.SpeedUnits") && !acc_eq(c->acc, "Display.RearView");
+    for (unsigned i = 0; i < sizeof(acc) / sizeof(acc[0]); i++) if (acc_eq(c->acc, acc[i])) return 1;
+    return 0;
+}
+
+void options_filter(const char *screen, FeCtl *c, int n) {
+    if (strncmp(screen, "opt_", 4)) return;
+    /* the rows of the setting column (combos), top down, before hiding: the kept ones move up into the first slots */
+    int slot[24], ns = 0, col = -1;
+    for (int i = 0; i < n; i++)
+        if (c[i].type == CT_COMBO && (col < 0 || c[i].x == col) && ns < 24) { col = c[i].x; slot[ns++] = c[i].y; }
+    for (int a = 1; a < ns; a++) for (int b = a; b > 0 && slot[b] < slot[b - 1]; b--) { int t = slot[b]; slot[b] = slot[b - 1]; slot[b - 1] = t; }
+    for (int i = 0; i < n; i++) {
+        if (!c[i].type || !opt_hide(screen, &c[i])) continue;
+        if (c[i].type != CT_TAB) {
+            for (int j = 0; j < n; j++)
+                if (j != i && c[j].type && c[j].type != CT_TAB && c[j].y >= c[i].y - 2 && c[j].y <= c[i].y + 2)
+                    c[j].type = 0;
+        }
+        c[i].type = 0;
+    }
+    for (int i = 0; i < n; i++)
+        if (c[i].type == CT_TAB && !strcmp(c[i].dest, "opt_advgraphics")) snprintf(c[i].dest, sizeof(c[i].dest), "opt_graphicsettings");
+    if (strcmp(screen, "opt_graphicsettings") && strcmp(screen, "opt_display")) return;
+    int k = 0;
+    for (int s = 0; s < ns; s++) {
+        int y = slot[s], ctl = -1;
+        for (int i = 0; i < n; i++) if (c[i].type == CT_COMBO && c[i].x == col && c[i].y == y) ctl = i;
+        if (ctl < 0) continue;   /* hidden */
+        int to = slot[k++];
+        if (to == y) continue;
+        for (int j = 0; j < n; j++)
+            if (c[j].type && c[j].type != CT_TAB && c[j].x <= col && c[j].y >= y - 2 && c[j].y <= y + 2) c[j].y += to - y;
+    }
 }
 
 int options_draw_ctl(const FeCtl *c, int focused) {
@@ -245,6 +329,7 @@ int options_list_sel(const char *acc, int set) {
 
 float options_value(const char *acc) {
     for (int i = 0; i < 5; i++) if (acc_eq(acc, s_lvl[i].acc)) return s_lvl[i].v / 127.0f;
+    { int *p = stick_row(acc); if (p) return p == &g_steer_sens ? (*p - 1) / 9.0f : *p / (p == &g_steer_dz ? 50.0f : 60.0f); }
     return -1;
 }
 

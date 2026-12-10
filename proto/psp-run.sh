@@ -35,7 +35,13 @@ car %s
 seconds 20
 camera %s
 rearview %s
-' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" "${CAMERA:-2}" "${REARVIEW:-0}" > "$HOST/autotest.txt" ;;
+fxoff %s
+hud %s
+me %s
+clip %s
+view %s
+night %s
+' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" "${CAMERA:-2}" "${REARVIEW:-0}" "${FXOFF:-0}" "${HUD:-2}" "${ME:-1}" "${CLIP:-1}" "${VIEW:--1}" "${NIGHT:--1}" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993

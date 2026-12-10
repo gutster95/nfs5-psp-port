@@ -45,7 +45,7 @@ Status: [ ] open, [~] partial, [x] done.
       list, splits, damage, place digits and the Display.* options, rear view mirror (second scene on the main CPU)
 - [x] Replays: recorded every race (pose samples at 20 Hz instead of the original's input log + re-simulation), "view replay" / "save replay" in the race summary, load replay screen (list, load, delete with confirmation), viewer with the tracks' TV cameras (<track>_cameras.scn, trigger -> camera as 0x413b80/0x413960), chase/far/bumper cameras, pause, speed x0.25..x2, observe next/previous car
 - [~] All 109 car variants from `nfs5.car`: models, own .sim, colours, body styles (record +0x1c0 = .tpg style k+1 -> `cars/<model>_s<k>.car`). Roof down (Car.Roof /
-      CABRIODOWN: folded top, open cockpit with seats and driver in the scene). Interior colour (CarInt grey pixels, second CLUT). Open: trim/stripe packages
+      CABRIODOWN: folded top, open cockpit with seats and driver in the scene). Interior colour (CarInt grey pixels, second CLUT). Paint/glass reflections (CarExtEnv sphere maps SPC1..3, LOD 0/1). Open: trim/stripe packages
 
 ### Modes
 - [x] Quick race (single race)
@@ -61,7 +61,9 @@ Status: [ ] open, [~] partial, [x] done.
       Prize cars: factoryvictory at each level end with the level's car (fac +0x10: 911 Carrera RS,
       Boxster, 911 Turbo in factory colours), ACCEPTPRIZECAR puts it into the garage.
       Course map: the scenario's gates in sequence (start green, end red), cones and props (own drawing).
-      Open: cops, weather, night lighting, original cone
+      Night (approx: dark tint, headlights, night dials). Rain/snow from the tracks' sky keys (all modes).
+      Police on patrol (.cop start points, traffic AI; pursuit AI not ported).
+      Open: mission weather index (+0x54), original night lighting, original cone
       physics (cones tip over as an approximation), prop collision
 
 ### Extras
@@ -75,7 +77,7 @@ Status: [ ] open, [~] partial, [x] done.
       continuous or random order, view elapsed/remaining/total remaining, play/stop/skip); races play the
       playlist as in the original (config key 0x3c, 0x4155f4). Credits: festrings 6000..6467 ('#' section, '!' role)
       scroll through the movie oval, forwards/backwards jump a page (buttons found by name ID_CREDSFWD/BACK)
-- [ ] Movies (`FEData/Movies/*.mad`, EA MAD) — needs a converter path
+- [~] Movies (`FEData/Movies/*.mad`, EA MAD, played as they are by `movie.c`): intro, demo loop, career, chronicle family films. Open: victory room era films, thunder
 
 ## Not planned
 - Multiplayer (all `Comms`, `PeerToPeer`, `udpip`, `serverlist`, chat screens).

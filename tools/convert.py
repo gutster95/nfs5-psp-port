@@ -101,8 +101,40 @@ def _palette(items, npaint):
     return pal
 
 
-def _encode(a, pm, pal, npaint, blended):
-    """index the pixels with the given palette (nearest colour, paint pixels -> grey ramp)"""
+MIP_LEVELS = 3   # smaller copies after the base image (tracks): the GE's texture cache misses less on far surfaces
+
+
+def _nearest(a, pal, npaint):
+    """palette indices (nearest RGBA colour among the entries from npaint on)"""
+    h, w = a.shape[:2]
+    cand = pal[npaint:].astype(np.int32)
+    px = a.reshape(-1, 4).astype(np.int32)
+    idx = np.empty(len(px), np.int32)
+    for i in range(0, len(px), 4096):
+        dd = ((px[i:i + 4096, None, :] - cand[None]) ** 2).sum(-1)
+        idx[i:i + 4096] = dd.argmin(1) + npaint
+    return idx.reshape(h, w).astype(np.uint8)
+
+
+def _mips(a, pal, npaint, cutout):
+    """swizzled mip levels of the RGBA image a (box filter, same palette); levels stay >= 16x8"""
+    out = []
+    img = Image.fromarray(a, 'RGBA')
+    h, w = a.shape[:2]
+    for k in range(1, MIP_LEVELS + 1):
+        lw, lh = w >> k, h >> k
+        if lw < 16 or lh < 8:
+            break
+        m = np.asarray(img.resize((lw, lh), Image.BOX)).copy()
+        if cutout:
+            m[..., 3] = np.where(m[..., 3] >= 128, 255, 0)
+        out.append(swizzle(_nearest(m, pal, npaint), lw, lh))
+    return out
+
+
+def _encode(a, pm, pal, npaint, blended, mips=False):
+    """index the pixels with the given palette (nearest colour, paint pixels -> grey ramp). mips: append up to
+    MIP_LEVELS smaller swizzled levels (count in the record's first pad word)"""
     h, w = a.shape[:2]
     cand = pal[npaint:].astype(np.int32)
     px = a.reshape(-1, 4).astype(np.int32)
@@ -120,15 +152,17 @@ def _encode(a, pm, pal, npaint, blended):
         flags |= 2
     elif (pal[np.unique(idx)][:, 3] < 128).any():
         flags |= 1
-    rec = struct.pack('<HHHHII', w, h, flags, npaint if pm.any() else 0, 0, 0) + pal.tobytes() + swizzle(idx, w, h)
+    levels = _mips(a, pal, npaint, bool(flags & 1)) if mips and not npaint else []
+    rec = struct.pack('<HHHHII', w, h, flags, npaint if pm.any() else 0, len(levels), 0) + pal.tobytes() + \
+        swizzle(idx, w, h) + b''.join(levels)
     return rec + b'\0' * (-len(rec) % 16)
 
 
-def tex_record(arr, maxsize, blended=False, paint_mask=None, force_opaque=False):
+def tex_record(arr, maxsize, blended=False, paint_mask=None, force_opaque=False, mips=False):
     """arr: HxWx4 uint8 RGBA. Returns the packed record (own palette)."""
     a, pm = _prep(arr, maxsize, paint_mask, force_opaque)
     npaint = 64 if pm.any() else 0
-    return _encode(a, pm, _palette([(a, pm)], npaint), npaint, blended)
+    return _encode(a, pm, _palette([(a, pm)], npaint), npaint, blended, mips)
 
 
 def rgba(c):
@@ -159,15 +193,41 @@ def track_sky(root, track):
 VEG_NAME = re.compile(r'TREE|SHRUB|BUSH(?!CLIF)|FOREST|OAK|PALM|PINE|FIR|VINE|HEDGE|PLANT|FOLIAGE')
 
 
+def uv_scroll_speed(mt):
+    """Scroll speed of a UVAnimate material (LayerUVAnimate::Apply 0x448cc0): the first layer of type 4..6 whose
+    parameters have mode 0. Record: 0x20 header (+8: u16 textures, u16 layers), 0x2c per texture, 16-byte layer
+    headers {type, offset, size, -}, then the parameter blob. The V coordinate scrolls by frac(t x speed x 0.0001),
+    t in 128 Hz ticks (water, waterfalls, rivers, the industrial conveyor)."""
+    if len(mt) < 12:
+        return 0
+    c = struct.unpack_from('<I', mt, 8)[0]
+    ntex, nl = c & 0xFFFF, c >> 16
+    h0 = 0x20 + ntex * 0x2C
+    blob = h0 + nl * 16
+    for i in range(nl):
+        h = h0 + i * 16
+        if h + 12 > len(mt):
+            return 0
+        ty, off, sz = struct.unpack_from('<3I', mt, h)
+        if not 4 <= ty <= 6 or sz < 8 or blob + off + 8 > len(mt):
+            continue
+        if struct.unpack_from('<I', mt, blob + off)[0] == 0:
+            return struct.unpack_from('<i', mt, blob + off + 4)[0]
+    return 0
+
+
 def build_track(root, track, out_path):
     d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
     imgs = fsh_images(load(os.path.join(root, 'GameData', 'Track', track + '.fsh')))
-    mat_tex, mat_shader, path = {}, {}, []
+    mat_tex, mat_shader, mat_scroll, path = {}, {}, {}, []
     for raw, ln, cnt, t in m.misc(d):
         if raw[2:4] == b'tm':
             k = raw[0] | raw[1] << 8
             mat_tex[k] = d[t + 0x28:t + 0x2C].decode('latin1')
             mat_shader[k] = d[t + 0x10:t + 0x20].split(b'\0')[0].decode('latin1')
+            sp = uv_scroll_speed(d[t:t + ln])
+            if sp:
+                mat_scroll[k] = sp
         elif raw == b'DmiS':
             for i in range(cnt):
                 pos = struct.unpack_from('<3f', d, t + i * 80 + 4)
@@ -251,6 +311,9 @@ def build_track(root, track, out_path):
             flags = 0x10 if prop else 1 if is_road else 0
             if mat_tex.get(p['mat']) in blend_tex:
                 flags |= 2
+            if not prop and p['mat'] in mat_scroll:     # UV animation: flag 0x20, signed speed in the pad word
+                flags |= 0x20
+                prop = mat_scroll[p['mat']] & 0xFFFFFFFF
             groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, prop))
             rec = np.zeros(n, VERT)
             rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
@@ -260,7 +323,8 @@ def build_track(root, track, out_path):
             st['groups'] += 1
             st['tris'] += n // 3
             st['dropped'] += p['dropped']
-    texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX, blended=n in blend_tex) for n in tex_names]
+    texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX, blended=n in blend_tex, mips=True)
+               for n in tex_names]
     # flag 8: vegetation (only meaningful together with a cut-out: the collision skips it)
     texrecs = [r[:4] + struct.pack('<H', struct.unpack_from('<H', r, 4)[0] | (8 if n in veg_tex else 0)) + r[6:]
                for r, n in zip(texrecs, tex_names)]
@@ -377,6 +441,9 @@ def build_car(root, car, out_path, style_idx=0):
     d, tpg, st = cm.load_car(root, car, style_idx)
     pages = cm.texture_pages(d, tpg, st, root)
     mats = cm.materials(d)
+    env_slot = cm.env_slots(d)   # CarExtEnv / CarWindow: sphere-map reflection slot
+    env_verts = []               # reflection pass vertices (LOD 1/2 = our LOD 0/1): s8 normal, pad, f32 xyz
+    nenv = 0
     arts = cm.select_articles(d, st)
     # which pages are blended (windows, shadows) / paintable (exterior)
     blended_pages, paint_pages = set(), set()
@@ -425,6 +492,30 @@ def build_car(root, car, out_path, style_idx=0):
         if ev[2] < 0:
             ev = -ev
         steer_tilt = float(np.arctan2(ev[1], ev[2]))                    # column pitch in the y/z plane
+    # gauge needles: Needle1* = speedometer (part 6), Needle2* = tachometer (part 7, the dial behind the steering
+    # wheel in every car); modelled about their own origin and placed by a 'tr' translation = pivot. Batch: pivot,
+    # pad2 = tilt of the dial face (axis (0, sin, cos)), short after the frame byte = rest angle in degrees
+    # (atan2(y, x) of the tip in model space, the HUD's dial angle convention: direction -(cos a, sin a) on screen)
+    needle_info = {}
+    for name, ents in int_arts:
+        if not name.startswith(('Needle1', 'Needle2')):
+            continue
+        have = m.lods(ents)
+        L = 1 if 1 in have else (min(have) if have else None)
+        tr = m.transform(d, ents, L) if L is not None else None
+        ms = m.mesh(d, ents, L) if L is not None else []
+        if tr is None or not ms:
+            continue
+        loc = np.concatenate([q['pos'] for q in ms]) * np.array([1, 1, -1])
+        tip = loc[np.argmax(np.linalg.norm(loc[:, :2], axis=1))]
+        tri = loc[:3]
+        nrm = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+        nrm = nrm / (np.linalg.norm(nrm) + 1e-9)
+        if nrm[2] < 0:
+            nrm = -nrm
+        pv = np.asarray(tr)[3, :3] * np.array([1, 1, -1])
+        needle_info[name] = (6 if name.startswith('Needle1') else 7, pv, float(np.arctan2(nrm[1], nrm[2])),
+                             int(round(np.degrees(np.arctan2(tip[1], tip[0])))))
     page_ids = sorted(k for k in pages if k in used)
     page_index = {k: i for i, k in enumerate(page_ids)}
     # all paintable pages share one palette, so a single paint CLUT per car instance colours all of them
@@ -492,13 +583,35 @@ def build_car(root, car, out_path, style_idx=0):
                     part = left if pos[:, 0].mean() > 0 else right
             pivot = pos.mean(0) if part else np.zeros(3)
             extra = 0
+            rest = 0
             if L == 'int' and p['part'].startswith('Steer'):
                 part, pivot = 5, steer_pivot          # part 5: steering wheel
                 extra = struct.unpack('<I', struct.pack('<f', steer_tilt))[0]
-            flags = (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
+            if L == 'int' and p['part'] in needle_info:
+                part, pivot, tilt, rest = needle_info[p['part']]
+                extra = struct.unpack('<I', struct.pack('<f', tilt))[0]
+            env = 0
+            if L in CAR_LODS[:2] and p['mat'] in env_slot and part == 0:
+                # reflection pass (R3DSpecularTextureLayer 0x445520): own vertex stream with normals, the batch's
+                # `extra` = its first vertex; flag 2048, slot in bits 12..13
+                if p.get('n') is not None:
+                    en = vn.astype(np.float64)
+                else:
+                    en = np.repeat(nrm, 3, axis=0)
+                    out_ = np.sign(((pos - [0, 0.6, 0]) * en).sum(1, keepdims=True))
+                    en = en * np.where(out_ == 0, 1, out_)
+                en = en / np.maximum(np.linalg.norm(en, axis=1, keepdims=True), 1e-9)
+                ev = np.zeros(n, np.dtype([('n', 'i1', 3), ('pad', 'u1'), ('p', '<f4', 3)]))
+                ev['n'] = np.clip(np.round(en * 127), -127, 127)
+                ev['p'] = pos
+                env_verts.append(ev.tobytes())
+                extra = nenv
+                nenv += n
+                env = 2048 | env_slot[p['mat']] << 12
+            flags = env | (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
                                         p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS) else 0)
-            batches.append(struct.pack('<IIhHBB2x3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
-                                       *pivot, extra))
+            batches.append(struct.pack('<IIhHBBh3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
+                                       rest, *pivot, extra))
             nvert += n
             tris[L] += n // 3
             if L != 'int':
@@ -518,15 +631,36 @@ def build_car(root, car, out_path, style_idx=0):
     hdr += struct.pack('<f', radius) + struct.pack('<I', off_dmg)
     hdr += struct.pack('<HH', int_first, int_count)     # cockpit batches (0 count: none)
     hdr += bytes(112 - len(hdr))
-    blob = bytearray(off_dmg + len(dblob))
+    eblob = b''.join(env_verts)
+    off_env = off_dmg + len(dblob)
+    off_env += -off_env % 16
+    blob = bytearray(off_env + (16 + len(eblob) if eblob else 0))
+    if eblob:   # reflection vertices: 'ENV0', u32 count, 8 bytes pad, 16-byte vertices
+        blob[off_env:off_env + 16] = struct.pack('<4sI8x', b'ENV0', nenv)
+        blob[off_env + 16:] = eblob
     blob[:112] = hdr
     blob[off_pages:off_pages + len(texblob)] = texblob
     blob[off_batches:off_batches + len(bblob)] = bblob
     blob[off_verts:off_dmg] = vblob
-    blob[off_dmg:] = dblob
+    blob[off_dmg:off_dmg + len(dblob)] = dblob
     with open(out_path, 'wb') as f:
         f.write(blob)
-    return dict(style=st['name'], tris=tris, pages=len(recs), kb=len(blob) // 1024)
+    ng = write_glares(d, st, out_path[:-4] + '.glr')
+    return dict(style=st['name'], tris=tris, pages=len(recs), kb=len(blob) // 1024, glares=ng)
+
+
+def write_glares(d, st, path):
+    """<car>.glr: 'NF5G', u32 count, records <3f3f2fIIBBBB> (position, facing normal in the .car space = z negated,
+    size |A|, stretch |B|, ARGB colours of the CARG / second pass, kind, light group, 1 = directional, pad)."""
+    gl = cm.glares(d, st)
+    out = struct.pack('<4sI', b'NF5G', len(gl))
+    for g in gl:
+        p, n = g['pos'] * [1, 1, -1], g['normal'] * [1, 1, -1]
+        out += struct.pack('<3f3f2fIIBBBB', *p, *n, g['size'], g['stretch'], g['col0'], g['col1'], g['kind'], g['group'],
+                           1 if g['kind'] in cm.GLARE_DIRECTIONAL else 0, 0)
+    with open(path, 'wb') as f:
+        f.write(out)
+    return len(gl)
 
 
 # ------------------------------------------------------------ physics data ---
@@ -567,15 +701,49 @@ def sim_model(stem):
     return next((m for p, m in SIM_MODELS if low.startswith(p.lower())), 'default')
 
 
+def build_intro_cams(root, track, out_path):
+    """Race intro camera moves (AnimCam, camera id 14; CRP misc 'CmAn', loader 0x471850): per track camera00..04,
+    each a name[8], 6 floats, f frame time (0.1), u32 frame count (121), then 52-byte frames: quaternion (x, y, z,
+    w), position, 6 more floats. The poses are relative to the player's car: the camera looks along its local -y,
+    local +z is up. -> tracks/<t>.cam: 'NF5A', u32 count, per move u32 frames, f frame time, then per frame eye,
+    forward, up (9 floats) in the .car model space (z negated: front +z)."""
+    d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
+    moves = []
+    for raw, ln, cnt, t in m.misc(d):
+        if raw != b'nAmC' or ln < 0x2c:
+            continue
+        dt = struct.unpack_from('<f', d, t + 0x24)[0]
+        n = struct.unpack_from('<I', d, t + 0x28)[0]
+        n = min(n, (ln - 0x2c) // 52)
+        fr = []
+        for k in range(n):
+            f = struct.unpack_from('<7f', d, t + 0x2c + 52 * k)
+            x, y, z, w = f[:4]
+            col1 = (2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w))
+            col2 = (2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y))
+            fr.append((f[4], f[5], -f[6], -col1[0], -col1[1], col1[2], col2[0], col2[1], -col2[2]))
+        moves.append((dt, fr))
+    out = struct.pack('<4sI', b'NF5A', len(moves))
+    for dt, fr in moves:
+        out += struct.pack('<If', len(fr), dt) + b''.join(struct.pack('<9f', *q) for q in fr)
+    with open(out_path, 'wb') as fh:
+        fh.write(out)
+    return len(moves)
+
+
 def build_collision(root, track, animdefs, out_path):
     """tracks/<name>.col: the original support polygons and barrier edges (tools/collision_data.py)."""
     d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
     polys, st = coll.track_support(d, animdefs)
     edges = coll.track_edges(load_raw(os.path.join(root, 'GameData', 'Track', track + '.edg')))
-    n = coll.write_track_col(out_path, polys, edges)
+    sim = ai_data.sim_chunks(d)
+    nodes = [ai_data.Node(sim[0][i:i + ai_data.NODE_SIZE]).pos for i in range(0, len(sim[0]), ai_data.NODE_SIZE)] if sim else []
+    fence = coll.fence_open_boundary(polys, edges, nodes)
+    objs = coll.track_objects(d, animdefs)
+    n = coll.write_track_col(out_path, polys, edges + fence, objs)
     ai = ai_data.write_track_ai(root, track, d, out_path[:-4] + '.ai')
     ai_data.write_track_ai(root, track, d, out_path[:-4] + '_b.ai', reverse=True)
-    return dict(support=n, edges=len(edges), skipped_special=st['special'], ai=ai)
+    return dict(support=n, edges=len(edges), fence=len(fence), skipped_special=st['special'], objects=len(objs), ai=ai)
 
 
 def load_raw(path):
@@ -661,7 +829,22 @@ def build_sound(root, bank, redline, out_path):
         recs.append(struct.pack('<5If', pos, len(pcm), ls, le, ea.rate(t), rpm))
         blobs.append(pcm.astype('<i2').tobytes())
         pos += len(pcm) * 2
-    hdr = b'NF5S' + struct.pack('<3I', 1, len(used), 0)
+    # extras after the table samples (version 2, header word 3 = first extra): gear shift (slot 2, one-shot, e.g.
+    # P993Shft) and horn (slot 3, looped from its loop start); empty records where a bank lacks them
+    first_extra = len(recs)
+    for slot in (2, 3):
+        t = ents.get(slot)
+        if t is None:
+            recs.append(struct.pack('<5If', pos, 0, 0, 0, 0, 0.0))
+            continue
+        pcm = ea.decode(bnk, t)
+        ls, le = t.get(0x86, 0), t.get(0x87, 0)
+        if le <= ls + 64 or le >= len(pcm):
+            ls, le = (0, 0) if slot == 2 else (0, len(pcm) - 1)
+        recs.append(struct.pack('<5If', pos, len(pcm), ls, le, ea.rate(t), 0.0))
+        blobs.append(pcm.astype('<i2').tobytes())
+        pos += len(pcm) * 2
+    hdr = b'NF5S' + struct.pack('<3I', 2, len(recs), first_extra)
     tb = b''.join(struct.pack('<8i', *idx) + b''.join(vols) for idx, vols in tables)
     base = len(hdr) + len(tb) + 24 * len(recs)
     recs = [struct.pack('<5If', *((struct.unpack('<5If', r)[0] + base,) + struct.unpack('<5If', r)[1:]))
@@ -671,7 +854,10 @@ def build_sound(root, bank, redline, out_path):
     return dict(samples=len(used), kb=(base + pos) // 1024)
 
 
-SFX_EVENTS = ('skid', 'scrape', 'impact')
+SFX_EVENTS = ('skid', 'scrape', 'impact', 'squeal', 'rumble')
+# fixed slot lists (index = position): squeal 0x28..0x2f picked by surface patch and tyre type (Sfx_PlayEvent
+# 0x4a93c0), surface rumble 0x11 + surface class (CarSound_Update 0x4aa050); missing slots stay as empty records
+SFX_FIXED = {'squeal': list(range(0x28, 0x30)), 'rumble': list(range(0x11, 0x21))}
 SFX_DEFAULT = (
     '# effect  slot[,slot...] of GameData/Sounds/SND_coll.bnk. skid/scrape as the original Sfx_PlayEvent 0x4a93c0',
     '# on the road (surface 1, patch 5): standard tyres 0x2a, body scrape 0x28 (slot 8 was a siren). The impact',
@@ -680,6 +866,39 @@ SFX_DEFAULT = (
     'scrape 40',
     'impact 48,49,53,57,61',
 )
+
+
+def build_speech(root, out_dir):
+    """Announcer clips of GameData/Speech/zzzxeng.viv -> sound/speech.snd: 'NF5V', u32 count, then per clip
+    name[32] (lower case, without .bnk), u32 data offset, u32 samples, u32 rate; then int16 PCM (mono). The phrase
+    classes (oneshots.txt: #Phrase_kCountdown ... with the clip names in order) -> sound/speech.txt."""
+    vf = _find(os.path.join(root, 'GameData', 'Speech'), 'zzzxeng.viv')
+    if not vf:
+        return None
+    files = dict(ea.viv_files(load_raw(vf)))
+    clips, blobs, pos = [], [], 0
+    for name in sorted(files):
+        if not name.lower().endswith('.bnk'):
+            continue
+        d = files[name]
+        ents = ea.bank_entries(d)
+        if not ents:
+            continue
+        t = ents[min(ents)]
+        pcm = ea.decode(d, t).astype(np.float32) * (t.get(0x06, 100) / 100.0)
+        pcm = np.clip(pcm, -32768, 32767).astype('<i2')
+        clips.append((name[:-4].lower().encode('latin1')[:31], pos, len(pcm), ea.rate(t)))
+        blobs.append(pcm.tobytes())
+        pos += len(pcm) * 2
+    base = 8 + 44 * len(clips)
+    out = struct.pack('<4sI', b'NF5V', len(clips))
+    out += b''.join(struct.pack('<32s3I', n, o + base, k, r) for n, o, k, r in clips) + b''.join(blobs)
+    with open(os.path.join(out_dir, 'speech.snd'), 'wb') as fh:
+        fh.write(out)
+    txt = files.get('oneshots.txt', b'').decode('latin1').lower().replace('"', '').replace(chr(13), '')
+    with open(os.path.join(out_dir, 'speech.txt'), 'w') as fh:
+        fh.write(txt)
+    return dict(clips=len(clips), kb=len(out) // 1024)
 
 
 def build_sfx(root, out_dir):
@@ -699,15 +918,24 @@ def build_sfx(root, out_dir):
     ents = ea.bank_entries(d)
     events, recs, blobs, pos = [], [], [], 0
     for ev in SFX_EVENTS:
-        slots = [k for k in want.get(ev, []) if k in ents]
+        slots = SFX_FIXED[ev] if ev in SFX_FIXED else [k for k in want.get(ev, []) if k in ents]
         events.append(struct.pack('<2I', len(recs), len(slots)))
         for k in slots:
+            if k not in ents:
+                recs.append([pos, 0, 0, 0, 0])   # empty record (slot missing in the bank)
+                continue
             t = ents[k]
             pcm = ea.decode(d, t)
+            # patch volume (PT tag 0x06; road squeal 50, scrape 97, engine samples 100) and tag 0x13 (127 for
+            # the effects used): the effects are scaled relative to the engine samples' 100 so that the mix
+            # keeps the original's balance (the squeal was twice as loud against the engine)
+            gain = t.get(0x06, 100) / 100.0 * t.get(0x13, 127) / 127.0
+            pcm = np.clip(pcm.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
             ls, le = t.get(0x86, 0), t.get(0x87, 0)
             if ev == 'impact' or le <= ls + 64 or le >= len(pcm):
                 ls, le = (0, 0) if ev == 'impact' else (0, len(pcm) - 1)
-            recs.append([pos, len(pcm), ls, le, ea.rate(t)])
+            # rate | pitch range (PT tag 0x0a, semitones of the voice controller, Voice_UpdatePitch 0x589f40) << 24
+            recs.append([pos, len(pcm), ls, le, ea.rate(t) | (min(t.get(0x0a, 0), 255) << 24)])
             blobs.append(pcm.astype('<i2').tobytes())
             pos += len(pcm) * 2
     base = 16 + 8 * len(events) + 20 * len(recs)
@@ -719,6 +947,62 @@ def build_sfx(root, out_dir):
 
 
 # ------------------------------------------------------------ main -----------
+FX_SHAPES = ('SHAD', 'SKDP', 'CARG', 'SPIK', 'GLNT')   # order = index at run time (main.c FX_*)
+FX_PARTICLES = ('rain', 'snow')   # Render/particle.fsh, appended after FX_SHAPES (TFX_RAIN, TFX_SNOW)
+FX_ENV = ('SPC1', 'SPC2', 'SPC3')   # CarModel/carcmn.fsh car reflection sphere maps (TFX_SPC1..3)
+
+
+def build_weather(root, track, out_path):
+    """Weather keys of the sky config Sky/<track>.bin (version 9; SkyManager_Ctor 0x45d800, prsche-disasm
+    nfs-formats weather.rs) -> tracks/<t>.wx ('NF5W', u32 count, then per key: i32 track node, f32 world fog
+    (density = value^3), u32 world fog colour ARGB, f32 rain, f32 snow, f32 lightning). Returns the key count,
+    0 when the track has no version-9 sky config."""
+    sky = os.path.join(root, 'GameData', 'Track', 'Sky')
+    names = {f.lower(): f for f in os.listdir(sky)}
+    f = names.get(track.lower() + '.bin')
+    if f is None:
+        return 0
+    d = open(os.path.join(sky, f), 'rb').read()
+    if len(d) < 0x1a5c + 0x30 or struct.unpack_from('<I', d, 0)[0] != 9:
+        return 0
+    keys = []
+    for i in range(400):
+        o = 0x1a5c + i * 0x30
+        node = struct.unpack_from('<i', d, o)[0]
+        if node < 0:
+            break
+        wf, = struct.unpack_from('<f', d, o + 8)
+        wc, = struct.unpack_from('<I', d, o + 0x14)
+        rain, light, snow = struct.unpack_from('<fff', d, o + 0x18)
+        keys.append(struct.pack('<ifIfff', node, wf, wc, rain, snow, light))
+    with open(out_path, 'wb') as fo:
+        fo.write(struct.pack('<4sI', b'NF5W', len(keys)) + b''.join(keys))
+    return len(keys)
+
+
+def build_fx(root, out_path):
+    """Race effect textures of Render/common.fsh -> fx/common.tex ('NF5P', u32 count, 16-aligned records):
+    SHAD = car shadow (R3DCar_DrawShadow 0x43b820), SKDP = skid marks."""
+    imgs = fsh_images(load(os.path.join(root, 'GameData', 'Render', 'common.fsh')))
+    recs = [tex_record(np.asarray(imgs[n].convert('RGBA')), 64, blended=True) for n in FX_SHAPES]
+    pimgs = fsh_images(load(os.path.join(root, 'GameData', 'Render', 'particle.fsh')))
+    for n in FX_PARTICLES:
+        a = np.asarray(pimgs[n].convert('RGBA')).copy()
+        if n == 'rain':   # the drop is a 1-texel streak at the texture's left/right edge: at 480x272 it vanishes,
+            col = np.maximum(a[:, 0], a[:, -1])   # so the streak goes to the middle, 4 texels wide (PSP readability)
+            a[:] = 0
+            for x in range(6, 10):
+                a[:, x] = col
+        recs.append(tex_record(a, 64, blended=True))
+    eimgs = fsh_images(load(os.path.join(root, 'GameData', 'CarModel', 'carcmn.fsh')))
+    for n in FX_ENV:
+        recs.append(tex_record(np.asarray(eimgs[n].convert('RGBA')), 64, blended=True))
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, 'wb') as f:
+        f.write(struct.pack('<4sI', b'NF5P', len(recs)) + b'\0' * 8 + b''.join(recs))
+    return len(recs)
+
+
 def main():
     root, out = sys.argv[1], sys.argv[2]
     args = sys.argv[3:]
@@ -737,11 +1021,29 @@ def main():
         cars = sorted(f[:-4] for f in os.listdir(cdir) if f.lower().endswith('.crp'))
     os.makedirs(os.path.join(out, 'tracks'), exist_ok=True)
     os.makedirs(os.path.join(out, 'cars'), exist_ok=True)
+    print('fx', build_fx(root, os.path.join(out, 'fx', 'common.tex')), flush=True)
+    # films (EA MAD, played as they are by movie.c): intro, chronicle, era films
+    mdir = os.path.join(root, 'FEData', 'Movies')
+    if os.path.isdir(mdir):
+        os.makedirs(os.path.join(out, 'movies'), exist_ok=True)
+        nm = 0
+        for f in sorted(os.listdir(mdir)):
+            if f.lower().endswith('.mad'):
+                dst = os.path.join(out, 'movies', f)
+                if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(os.path.join(mdir, f)):
+                    shutil.copyfile(os.path.join(mdir, f), dst)
+                nm += 1
+        print('movies', nm, flush=True)
     animdefs = coll.load_animdefs(os.path.join(tdir, 'animdefs.txt'))
     for t in tracks:
         if not coll_only:
             print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
         print('  collision', build_collision(root, t, animdefs, os.path.join(out, 'tracks', t + '.col')), flush=True)
+        print('  intro cameras', build_intro_cams(root, t, os.path.join(out, 'tracks', t + '.cam')), flush=True)
+        print('  weather keys', build_weather(root, t, os.path.join(out, 'tracks', t + '.wx')), flush=True)
+        cop = os.path.join(tdir, 'Cops', t + '.cop')   # police start points (count, then 5 x i32: 1, node, 0, dir, 1)
+        if os.path.exists(cop):
+            shutil.copyfile(cop, os.path.join(out, 'tracks', t + '.cop'))
         # Factory Driver scenarios (<track>_st<n>.scn, text): read at run time by mission.c,
         for f in os.listdir(tdir):
             # and the replay TV cameras (<track>_cameras.scn): replay.c
@@ -787,11 +1089,12 @@ def main():
             if b in done or (c not in cars and os.path.exists(os.path.join(out, 'sound', b + '.snd'))):
                 continue
             done.add(b)
-            sim = load_raw(os.path.join(out, 'cars', c + '.sim'))
+            sim = load_raw(os.path.join(out, 'cars', re.sub(r'_s[0-9]+$', '', c) + '.sim'))   # body styles: base model
             redline = struct.unpack_from('<f', sim, 148)[0] or 6500.0
             print('sound', b, 'for', c, build_sound(root, b, redline, os.path.join(out, 'sound', b + '.snd')),
                   flush=True)
     print('sfx', build_sfx(root, os.path.join(out, 'sound')), flush=True)
+    print('speech', build_speech(root, os.path.join(out, 'sound')), flush=True)
     # music: the streams stay in the game's format (decoded on the PSP)
     mdir = os.path.join(out, 'music')
     os.makedirs(mdir, exist_ok=True)

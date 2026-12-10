@@ -51,11 +51,28 @@ static int laps_done(const Race *r, const Vehicle *v, int i) {
     return c < 0 ? 0 : c;
 }
 
+/* announcer at the player's lap line (approximation: the original's choice among the clips of a class is not
+   decoded). Final lap: Phrase_kFinalLap (6 clips); a new best lap: Phrase_kBestLap; else Phrase_kLap, three sets of
+   eight ("your 2nd lap", "2nd lap", "lap 2") for laps 1..8, the set picked at random */
+static unsigned s_say_rng = 12345u;
+static int say_rand(int n) { s_say_rng = s_say_rng * 1103515245u + 12345u; return n > 0 ? (int)((s_say_rng >> 16) % (unsigned)n) : 0; }
+
+static void announce_lap(const Race *r, int done, int best) {
+    if (done == r->nlaps - 1) speech_say("finallap", say_rand(speech_phrase_count("finallap")));
+    else if (best) speech_say("bestlap", say_rand(speech_phrase_count("bestlap")));
+    else if (done < 8) speech_say("lap", say_rand(3) * 8 + done);
+}
+
 void race_update(Race *r, Vehicle *v, float dt) {
     if (r->ui == RUI_PAUSE || r->ui == RUI_CONFIRM || r->ui == RUI_REPLAY) return;
+    float t0 = r->t;
     r->t += dt;
     if (r->state == RS_COUNTDOWN) {
+        /* announcer (Phrase_kCountdown: "3", "2", "1", "go") with the digits */
+        for (int k = 0; k < 3; k++)
+            if (t0 <= (float)k && r->t > (float)k) speech_say("countdown", k);
         if (r->t >= COUNTDOWN) {
+            speech_say("countdown", 3);
             r->state = RS_RACE;
             r->t = 0;
             for (int i = 0; i < r->ncars; i++) {
@@ -72,9 +89,11 @@ void race_update(Race *r, Vehicle *v, float dt) {
         if (l > r->lap[i]) {
             float lt = r->clock - r->lap_t0[i];
             r->last[i] = lt;
+            int best = r->best[i] > 0 && lt < r->best[i];
             if (r->best[i] <= 0 || lt < r->best[i]) r->best[i] = lt;
             r->lap_t0[i] = r->clock;
             r->lap[i] = l;
+            if (i == 0 && l < r->nlaps) announce_lap(r, l, best);
             if (l >= r->nlaps) race_finish_car(r, v, i);
         }
     }
@@ -104,7 +123,13 @@ void race_finish_car(Race *r, Vehicle *v, int i) {
     r->fin_order[r->nfin++] = i;
     v[i].oc.field_b50 = 2;      /* finished: brakes to a stop */
     v[i].finished = 1;
-    if (i == 0) { r->state = RS_DONE; r->t = 0; }
+    if (i == 0) {
+        r->state = RS_DONE;
+        r->t = 0;
+        /* Phrase_kRacePlacing: "you won the race" / "you placed Nth" (2nd..8th) / "you placed last" */
+        int place = r->nfin, n = r->ncars;
+        if (!r->scenario) speech_say("raceplacing", place == 1 ? 0 : (place == n && n > 2) ? 9 : place <= 8 ? place : 9);
+    }
 }
 
 int race_position_of(const Race *r, const Vehicle *v, int i) {

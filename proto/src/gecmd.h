@@ -33,9 +33,19 @@ static inline void ge_draw(GeList *l, int prim, const void *verts, int count) {
 
 static inline int ge_log2(int v) { int r = 0; while ((1 << r) < v) r++; return r; }
 
-/* 8-bit swizzled texture with its 256-entry 8888 palette */
-static inline void ge_texture(GeList *l, const void *pixels, int w, int h, const void *clut) {
+/* 8-bit swizzled texture with its 256-entry 8888 palette; mips: number of smaller levels stored after the base
+   image (w/2 x h/2 ...), the GE picks the level by itself (TLEVEL auto) */
+static inline void ge_texture(GeList *l, const void *pixels, int w, int h, const void *clut, int nmip) {
     uint32_t c = (uint32_t)clut, t = (uint32_t)pixels;
+    ge_put(l, GE(GE_TMODE, ((uint32_t)nmip << 16) | 1));
+    uint32_t lt = t + (uint32_t)(w * h);
+    for (int k = 1; k <= nmip; k++) {
+        int lw = w >> k, lh = h >> k;
+        ge_put(l, GE(GE_TBP0 + k, lt));
+        ge_put(l, GE(GE_TBW0 + k, ((lt >> 8) & 0xF0000) | (uint32_t)lw));
+        ge_put(l, GE(GE_TSIZE0 + k, (ge_log2(lh) << 8) | ge_log2(lw)));
+        lt += (uint32_t)(lw * lh);
+    }
     ge_put(l, GE(GE_CBP, c));
     ge_put(l, GE(GE_CBPH, (c >> 8) & 0xF0000));
     ge_put(l, GE(GE_CLOAD, 32));
