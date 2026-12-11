@@ -271,21 +271,37 @@ static const float g_vd_list[] = {300, 500, 800, 1200};
 
 static CarParams g_params[MAX_CARS];
 static int g_bank[MAX_CARS];   /* engine sound bank per car */
+static int g_engine_start;     /* play the engine start sample on the next race frame */
 
-/* data/sound/cars.txt: "<car> <bank>" -> load the bank of a car */
-static int load_car_sound(const char *car) {
-    char p[320], line[96], bank[32] = "";
+/* engine mix parameters of a sim variant: data/sound/spl/<variant>.spl (13 ints, EngineAudio_Load 0x4acc10);
+   the mixer's defaults when missing */
+static void load_car_spl(int i, const char *variant) {
+    char p[320], v[64];
+    int32_t spl[13];
+    snprintf(v, sizeof(v), "%s", variant);
+    for (char *c = v; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
+    snprintf(p, sizeof(p), "%sdata/sound/spl/%s.spl", g_base, v);
+    FILE *f = fopen(p, "rb");
+    int ok = f && fread(spl, 4, 13, f) == 13;
+    if (f) fclose(f);
+    audio_set_engine_spl(i, ok ? spl : NULL);
+}
+
+/* data/sound/cars.txt: "<car> <bank> <spl variant>" -> load the bank of a car and set its mix parameters */
+static int load_car_sound(int i, const char *car) {
+    char p[320], line[128], bank[32] = "", spl[64] = "";
     snprintf(p, sizeof(p), "%sdata/sound/cars.txt", g_base);
     FILE *f = fopen(p, "r");
     if (!f) return -10;
     while (fgets(line, sizeof(line), f)) {
-        char c[48], b[32];
-        if (sscanf(line, "%47s %31s", c, b) == 2 && !strcmp(c, car)) { strcpy(bank, b); break; }
+        char c[48], b[32], s[64] = "";
+        if (sscanf(line, "%47s %31s %63s", c, b, s) >= 2 && !strcmp(c, car)) { strcpy(bank, b); strcpy(spl, s); break; }
     }
     fclose(f);
     if (!bank[0]) return -11;
+    load_car_spl(i, spl);
     snprintf(p, sizeof(p), "%sdata/sound/%s.snd", g_base, bank);
-    return audio_bank_load(p, bank);
+    return audio_bank_load(p, bank, i != 0);
 }
 static Vehicle g_veh[MAX_CARS];
 static Race g_rs;              /* race session of a front-end race */
@@ -624,12 +640,13 @@ static int load_race(const Setup *su, char *err, int errn) {
             car_params_load(&g_params[i], p, phy, i == 0 ? su->manual : 0, i == 0 && su->has_tune ? su->tune : NULL);
             char bank[64];
             snprintf(bank, sizeof(bank), "%sdata/sound/%s.snd", g_base, (const char *)fg_car(cat) + 0x179);
-            g_bank[i] = audio_bank_load(bank, (const char *)fg_car(cat) + 0x179);
-            if (g_bank[i] < 0) g_bank[i] = load_car_sound(g_cars[names[i]]);
+            g_bank[i] = audio_bank_load(bank, (const char *)fg_car(cat) + 0x179, i != 0);
+            if (g_bank[i] < 0) g_bank[i] = load_car_sound(i, g_cars[names[i]]);
+            load_car_spl(i, sim);   /* the variant's own mix parameters (GameData/Sounds/<sim variant>.spl) */
         } else {
             snprintf(p, sizeof(p), "%sdata/cars/%s.sim", g_base, g_cars[names[i]]);
             car_params_load(&g_params[i], p, NULL, i == 0 ? su->manual : 0, i == 0 && su->has_tune ? su->tune : NULL);
-            g_bank[i] = load_car_sound(g_cars[names[i]]);
+            g_bank[i] = load_car_sound(i, g_cars[names[i]]);
         }
         memset(&g_veh[i], 0, sizeof(g_veh[i]));
         g_veh[i].p = &g_params[i];
@@ -648,6 +665,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     place_mission(g_nrc);
     place_traffic();
     start_damage(su);
+    g_engine_start = 1;
     g_view = su->view;
     return 0;
 }
@@ -669,6 +687,7 @@ static void race_restart(const Setup *su) {
     g_rs.ko_laps = su->ko_laps;
     g_rs.title_sid = su->title_sid;
     g_rs.scenario = g_ms.active && g_ms.start >= 0;
+    g_engine_start = 1;
 }
 
 typedef struct {
@@ -1822,11 +1841,17 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             const Vehicle *v = &g_veh[i];
             float dx = v->px - eye[0], dy = v->py - eye[1], dz = v->pz - eye[2];
             float d = sqrtf(dx * dx + dy * dy + dz * dz) + 0.1f;
+            /* listener behind (+1) or in front of (-1) the car: the exterior views' group crossfade between the
+               exhaust (slots < 0x40) and engine bay recordings; as the original (0x4a7918..0x4a799e):
+               FixedDiv(dot(car - camera, car forward +0x37c), |car - camera|) clamped to +-1 */
+            audio_set_front_back(i, (dx * v->sfwd[0] + dy * v->sfwd[1] + dz * v->sfwd[2]) / d);
             int near = i == 0 && !replaying;   /* the player's car is heard from inside, except in the replay */
             float vol = near ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
             float pan = near ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             if (g_mirror) pan = -pan;
-            int mode = i ? 1 : cam_mode == 1 && !replaying ? 2 : 0;   /* cockpit tables in the driver's view */
+            /* original view modes (CarSound_Update 0x4aa050): 0 driver's view (cockpit tables), 1 bumper, 2 tail
+               cameras, 3 any other view and every other car */
+            int mode = i || replaying ? 3 : cam_mode == 1 ? 0 : cam_mode == 0 ? 1 : cam_mode <= 4 ? 2 : 3;
             float sq_pitch, sq = squeal_level(v, &sq_pitch);
             if (replaying) {   /* the replay samples carry only the slip, not the wheel skids */
                 sq = (v->slip * 2.0f < 1.0f ? v->slip * 2.0f : 1.0f) * 0.65f;
@@ -1840,8 +1865,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                               (pad.Buttons & PSP_CTRL_DOWN) ? 1 : 0);
             {   /* gear shift sound on every gear change (engine bank sample) */
                 static int last_gear[MAX_CARS];
-                if (!frozen && v->gear != last_gear[i] && last_gear[i] != 0 && v->gear != 0 && !v->out)
+                if (!frozen && v->gear != last_gear[i] && last_gear[i] != 0 && v->gear != 0 && !v->out) {
                     audio_shift(g_bank[i], vol, pan);
+                    if (v->gear > last_gear[i] && last_gear[i] >= 1) audio_engine_upshift(i);   /* throttle cut */
+                }
                 last_gear[i] = v->gear;
             }
             if (i == 0 && !replaying && !frozen && !v->out) {
@@ -1857,6 +1884,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 audio_sfx_impact((impact[i] - 2.5f) / 15.0f, i == 0 ? 0.9f : 1.2f / (1.0f + d / 10.0f), pan);
                 bench_impacts++;
             }
+        }
+        if (g_engine_start && !frozen) {   /* race start: the racers' start samples, the loops fade in */
+            for (int i = 0; i < g_nrc; i++) audio_engine_start(i);
+            g_engine_start = 0;
         }
         float sim_ms = (now_us() - t_sim0) * 1e-3f;
 
@@ -2678,7 +2709,14 @@ int main(int argc, char **argv) {
                     factory_race_done(g_rs.finish[0] > 0, race_position_of(&g_rs, g_veh, 0), g_rs.finish[0], g_ms.cones,
                                       g_veh[0].oc.damage);
                 if (fres && g_race.mode == MODE_FACTORY) { fprintf(fres, "%s screen=%s\n", factory_last_result(), fe_screen()); fflush(fres); }
-                if (fres) { fprintf(fres, "race track=%s car=%s opponents=%d traffic=%d cops=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents, g_ntr, g_ncop); fflush(fres); }
+                if (fres) {
+                    fprintf(fres, "race track=%s car=%s opponents=%d traffic=%d cops=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents, g_ntr, g_ncop);
+                    for (int i = 0; i < g_nrc + g_ntr; i++)   /* engine bank and .spl per car (pitch scale, bin scale, levels) */
+                        fprintf(fres, "engine car%d bank=%s spl=%d,%d,%d,%d,%d heap_kb_banks=%d\n", i, audio_bank_name(g_bank[i]),
+                                audio_engine_spl(i, 8), audio_engine_spl(i, 9), audio_engine_spl(i, 0), audio_engine_spl(i, 2), audio_engine_spl(i, 7),
+                                audio_banks_bytes() / 1024);
+                    fflush(fres);
+                }
                 if (g_me_msg[0]) { snprintf(msg, sizeof(msg), "%s (see me_error.txt)", g_me_msg); g_me_msg[0] = 0; fe_message(msg); }
             } else fe_message(msg);
             music_play("menu");

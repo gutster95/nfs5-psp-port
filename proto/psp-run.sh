@@ -24,7 +24,7 @@ cp -u "$PROJ/proto/data/index.txt" "$HOST/data/"
 cp -u "$PROJ"/proto/data/tracks/*.trk "$PROJ"/proto/data/tracks/*.col "$PROJ"/proto/data/tracks/*.ai "$HOST/data/tracks/"
 cp -u "$PROJ"/proto/data/cars/*.car "$PROJ"/proto/data/cars/*.sim "$PROJ"/proto/data/cars/*.phy "$HOST/data/cars/"
 mkdir -p "$HOST/data/ai" && cp -u "$PROJ"/proto/data/ai/* "$HOST/data/ai/"
-mkdir -p "$HOST/data/sound" "$HOST/data/music" && cp -u "$PROJ"/proto/data/sound/* "$HOST/data/sound/" && cp -u "$PROJ"/proto/data/music/* "$HOST/data/music/"
+mkdir -p "$HOST/data/sound" "$HOST/data/music" && cp -ru "$PROJ"/proto/data/sound/* "$HOST/data/sound/" && cp -u "$PROJ"/proto/data/music/* "$HOST/data/music/"
 cp -ru "$PROJ/proto/data/." "$HOST/data/"   # everything else (sims, fe, ai, ...): newer files only
 rm -f "$HOST/results.txt" "$HOST"/shot_*.bmp "$HOST/track.bin" "$HOST/car.bin"
 case "$MODE" in

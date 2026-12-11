@@ -17,7 +17,8 @@ track.trk (version 2)
           flags: 1 = road, 2 = blended
   verts (24 bytes): f32 u,v; u32 colour RGBA; f32 x,y,z   (right-handed: x mirrored)
   path: f32 x,y,z, fx,fy,fz per centre-line slice (6 m)
-sound/<bank>.snd: engine sound bank (see build_sound); sound/cars.txt: "<car> <bank>" per line
+sound/<bank>.snd: engine sound bank (see build_sound); sound/cars.txt: "<car> <bank> <spl variant>" per line;
+  sound/spl/<variant>.spl: per-variant engine mix parameters
 sound/sfx.snd: effect sounds (see build_sfx), slot choice in sound/sfx.txt
 music/<id>.sch: the game's music streams, copied unchanged from GameData/Music/zzzymus.viv (EA SCHl: 'SCHl' PT
   header, 'SCCl' block count, 'SCDl' blocks, 'SCEl' end; 32 kHz stereo EA-XA, see proto/src/music.c);
@@ -753,6 +754,8 @@ def load_raw(path):
 
 # ------------------------------------------------------------ engine sounds --
 TRAFFIC_BANK = 'sd8c'
+TRAFFIC_SPL = '944coupe25'   # traffic has no bank in the original; sd8c is the 944's, so its mix parameters
+SND_VERSION = 3
 
 
 def sim_sound_banks(root):
@@ -773,86 +776,125 @@ def sim_sound_banks(root):
     return out
 
 
+def car_sim_variant(car):
+    """converted car file name (body styles <model>_s<k> included) -> its representative .sim variant"""
+    return SIM_FILES.get(re.sub(r'_s[0-9]+$', '', car), '')
+
+
 def car_sound_bank(root, car, table):
-    return table.get(SIM_FILES.get(car, '').lower(), TRAFFIC_BANK)
+    return table.get(car_sim_variant(car).lower(), TRAFFIC_BANK)
 
 
-def build_sound(root, bank, redline, out_path):
-    """Engine sound bank -> .snd: the samples of the four crossfade tables (exterior load/coast, cockpit
-    load/coast) decoded to 16-bit PCM, their recording rpm, loop points and the tables' volume curves.
+def patch_base_rate(t):
+    """Playback rate of a bank patch at pitch 1.0 (0x1000): the engine plays every patch at note 60, so the rate
+    is detuned by (60 - root note) semitones + fine tune (PT 0x07, default 60; PT 0x10 signed cents), as
+    0x590420 does: (note - root) * 100 + fine cents."""
+    root_note = t.get(0x07, 60)
+    fine = t.get(0x10, 0)
+    if fine > 127:
+        fine -= 256
+    return ea.rate(t) * 2.0 ** (((60 - root_note) * 100 + fine) / 1200.0)
 
-    Format (little endian): 'NF5S', u32 version 1, u32 sample count, u32 0; 4 tables (ELT, ECT, CLT, CCT) of
-    8 x i32 sample index (-1 = unused) + 8 x 512 volume bytes (0..127 over the rpm axis, index = rpm * 447 /
-    redline: the curves are the same in every bank and were calibrated on the 993); then per sample
-    u32 data offset, u32 length, u32 loop start, u32 loop end, u32 rate, f32 recording rpm; then int16 data.
-    Recording rpm: the PT root note (0x07) + fine tune (0x10, 1/256 semitone) is the firing frequency of a six
-    (rpm / 20); octave errors are corrected toward the slot's expected share of the redline."""
+
+def patch_gain(t):
+    """Patch volume PT 0x0e (default 127; 0x599100 stores it at patch +0x14, 0x5905a5 scales the voice by it /127).
+    PT 0x06 and 0x13 are not volumes."""
+    return t.get(0x0e, 127) / 127.0
+
+
+def build_sound(root, bank, out_path):
+    """Engine sound bank -> .snd, laid out as EngineAudio_Load 0x4acc10 builds its 32 voices.
+
+    Format (little endian): 'NF5S', u32 version 3, u32 sample count, u32 lite size; i32 extra[8] = sample index
+    (-1 none) of: gear shift (slot 2), horn (3), engine start for view modes 0/1/2+ (slots 6..8), engine stop
+    (9..11, left empty: the port has no engine-off state);
+    32 voices (.ect 0..7 = exterior off-load, .elt 8..15 = exterior load, .cct 16..23, .clt 24..31 = cockpit),
+    524 bytes each: i32 sample index (-1 unused), u16 first bin, u16 end bin (the curve's active part: from the
+    first nonzero entry up to the next zero), u8 bank slot, 3 pad, u8 volume[512] (0..127 per rpm bin, zero
+    outside the active part);
+    then per sample u32 data offset, u32 length, u32 loop start, u32 loop end (0/0 = one-shot),
+    f32 rate at pitch 1.0 (detune applied), f32 patch gain; then int16 data.
+    Data order: exterior voice samples, gear shift, then cockpit-only samples, horn, start sounds. The first
+    'lite size' bytes of the file hold everything an opponent needs (exterior voices + shift): the runtime loads
+    only that for cars other than the player."""
     v = ea.viv_files(load_raw(_find(os.path.join(root, 'GameData', 'Sounds'), bank + '.viv')))
     bnk = v[bank + '.bnk']
     ents = ea.bank_entries(bnk)
-    expected = {0: 0.35, 1: 0.55, 2: 0.75, 3: 0.92}
-    used, tables = [], []
-    for ext in ('elt', 'ect', 'clt', 'cct'):
+    layers = []   # per voice: (slot, a, b, curve) or None
+    for ext in ('ect', 'elt', 'cct', 'clt'):
         t = v.get(bank + '.' + ext)
-        idx, vols = [], []
         for k in range(8):
             s = t[0x20 + k] if t else 255
-            off = struct.unpack_from('<I', t, 0x128 + 4 * k)[0] if t else 0
-            if s == 255 or not off or s not in ents:
-                idx.append(-1)
-                vols.append(bytes(512))
+            if s >= 0x80 or s not in ents:
+                layers.append(None)
                 continue
-            vol = t[0x128 + off:0x128 + off + 510]
-            key = (s, k % 4, ext[1] == 'c' and k % 4 == 0)
-            if key not in used:
-                used.append(key)
-            idx.append(used.index(key))
-            vols.append(bytes(vol) + bytes(512 - len(vol)))
-        tables.append((idx, vols))
+            at = 0x128 + 4 * k
+            curve = bytes(t[at + struct.unpack_from('<I', t, at)[0]:][:512])
+            curve += bytes(512 - len(curve))
+            a = next((i for i, x in enumerate(curve) if x), 512)
+            b = next((i for i in range(a, 512) if not curve[i]), 512)
+            layers.append((s, a, b, bytes(a) + curve[a:b] + bytes(512 - b)))
     recs, blobs, pos = [], [], 0
-    for slot, k, idle in used:
-        t = ents[slot]
-        pcm = ea.decode(bnk, t)
-        note = t.get(0x07)
-        fine = t.get(0x10, 0)
-        if fine > 127:
-            fine -= 256
-        exp = (0.13 if idle else expected[k]) * redline
-        rpm = 440.0 * 2 ** ((note + fine / 256.0 - 69) / 12) * 20 if note else exp
-        while rpm > exp * 1.42:
-            rpm /= 2
-        while rpm < exp / 1.42:
-            rpm *= 2
-        ls, le = t.get(0x86, 0), t.get(0x87, 0)
-        if le <= ls + 64 or le >= len(pcm):
-            ls, le = 0, len(pcm) - 1
-        recs.append(struct.pack('<5If', pos, len(pcm), ls, le, ea.rate(t), rpm))
-        blobs.append(pcm.astype('<i2').tobytes())
-        pos += len(pcm) * 2
-    # extras after the table samples (version 2, header word 3 = first extra): gear shift (slot 2, one-shot, e.g.
-    # P993Shft) and horn (slot 3, looped from its loop start); empty records where a bank lacks them
-    first_extra = len(recs)
-    for slot in (2, 3):
+    seen = {}   # (PT data offset, looped) -> record index: slots sharing one sample share the data
+    index = {}  # (slot, looped) -> record index
+
+    def add(slot, looped):
+        nonlocal pos
+        if (slot, looped) in index:
+            return index[(slot, looped)]
         t = ents.get(slot)
         if t is None:
-            recs.append(struct.pack('<5If', pos, 0, 0, 0, 0, 0.0))
-            continue
+            return -1
+        key = (t.get(0x88), looped)
+        if key in seen:
+            index[(slot, looped)] = seen[key]
+            return seen[key]
         pcm = ea.decode(bnk, t)
         ls, le = t.get(0x86, 0), t.get(0x87, 0)
-        if le <= ls + 64 or le >= len(pcm):
-            ls, le = (0, 0) if slot == 2 else (0, len(pcm) - 1)
-        recs.append(struct.pack('<5If', pos, len(pcm), ls, le, ea.rate(t), 0.0))
+        if not looped or le <= ls:
+            ls, le = 0, 0
+        elif le >= len(pcm) - 1:
+            le = len(pcm) - 2
+        recs.append([pos, len(pcm), ls, le, patch_base_rate(t), patch_gain(t)])
         blobs.append(pcm.astype('<i2').tobytes())
         pos += len(pcm) * 2
-    hdr = b'NF5S' + struct.pack('<3I', 2, len(recs), first_extra)
-    tb = b''.join(struct.pack('<8i', *idx) + b''.join(vols) for idx, vols in tables)
-    base = len(hdr) + len(tb) + 24 * len(recs)
-    recs = [struct.pack('<5If', *((struct.unpack('<5If', r)[0] + base,) + struct.unpack('<5If', r)[1:]))
-            for r in recs]
-    with open(out_path, 'wb') as fh:
-        fh.write(hdr + tb + b''.join(recs) + b''.join(blobs))
-    return dict(samples=len(used), kb=(base + pos) // 1024)
+        seen[key] = index[(slot, looped)] = len(recs) - 1
+        return len(recs) - 1
 
+    for ly in layers[:16]:
+        if ly:
+            add(ly[0], True)
+    extra = [add(2, False)] + [-1] * 7
+    lite_data = pos
+    for ly in layers[16:]:
+        if ly:
+            add(ly[0], True)
+    extra[1] = add(3, True)
+    extra[2:5] = [add(6, False), add(7, False), add(8, False)]
+    voices = [struct.pack('<ihhB3x', -1, 512, 512, 255) + bytes(512) if ly is None else
+              struct.pack('<ihhB3x', index[(ly[0], True)], ly[1], ly[2], ly[0]) + ly[3] for ly in layers]
+    base = 16 + 32 + len(b''.join(voices)) + 24 * len(recs)
+    hdr = b'NF5S' + struct.pack('<3I', SND_VERSION, len(recs), base + lite_data) + struct.pack('<8i', *extra)
+    rb = b''.join(struct.pack('<4I2f', r[0] + base, *r[1:]) for r in recs)
+    with open(out_path, 'wb') as fh:
+        fh.write(hdr + b''.join(voices) + rb + b''.join(blobs))
+    return dict(samples=len(recs), kb=(base + pos) // 1024, lite_kb=(base + lite_data) // 1024)
+
+
+def copy_spl(root, out_dir):
+    """Per-variant engine mix parameters GameData/Sounds/<sim variant>.spl (13 x i32, EngineAudio_Load 0x4acc10
+    copies them over its defaults) -> sound/spl/<variant lower case>.spl"""
+    sdir = os.path.join(root, 'GameData', 'Sounds')
+    os.makedirs(os.path.join(out_dir, 'spl'), exist_ok=True)
+    n = 0
+    for f in os.listdir(sdir):
+        if f.lower().endswith('.spl'):
+            d = load_raw(os.path.join(sdir, f))
+            if len(d) == 52:
+                with open(os.path.join(out_dir, 'spl', f.lower()), 'wb') as fh:
+                    fh.write(d)
+                n += 1
+    return n
 
 SFX_EVENTS = ('skid', 'scrape', 'impact', 'squeal', 'rumble')
 # fixed slot lists (index = position): squeal 0x28..0x2f picked by surface patch and tyre type (Sfx_PlayEvent
@@ -926,16 +968,15 @@ def build_sfx(root, out_dir):
                 continue
             t = ents[k]
             pcm = ea.decode(d, t)
-            # patch volume (PT tag 0x06; road squeal 50, scrape 97, engine samples 100) and tag 0x13 (127 for
-            # the effects used): the effects are scaled relative to the engine samples' 100 so that the mix
-            # keeps the original's balance (the squeal was twice as loud against the engine)
-            gain = t.get(0x06, 100) / 100.0 * t.get(0x13, 127) / 127.0
+            # patch volume PT 0x0e /127 (0x5905a5; squeal 0x2a 115, scrape/impacts 127), the same scale as the engine
+            # samples' (build_sound), so the mix keeps the original's balance
+            gain = patch_gain(t)
             pcm = np.clip(pcm.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
             ls, le = t.get(0x86, 0), t.get(0x87, 0)
             if ev == 'impact' or le <= ls + 64 or le >= len(pcm):
                 ls, le = (0, 0) if ev == 'impact' else (0, len(pcm) - 1)
-            # rate | pitch range (PT tag 0x0a, semitones of the voice controller, Voice_UpdatePitch 0x589f40) << 24
-            recs.append([pos, len(pcm), ls, le, ea.rate(t) | (min(t.get(0x0a, 0), 255) << 24)])
+            # rate at pitch 1.0 (detune applied) | pitch range (PT tag 0x0a, semitones of the voice controller, Voice_UpdatePitch 0x589f40) << 24
+            recs.append([pos, len(pcm), ls, le, int(round(patch_base_rate(t))) | (min(t.get(0x0a, 0), 255) << 24)])
             blobs.append(pcm.astype('<i2').tobytes())
             pos += len(pcm) * 2
     base = 16 + 8 * len(events) + 20 * len(recs)
@@ -1077,22 +1118,23 @@ def main():
         fh.write(load_raw(os.path.join(root, 'FEData', 'Data', 'nfs5.per')))
     if coll_only:
         return
-    # engine sounds: one .snd per bank, data/sound/cars.txt maps every converted car to its bank
-    os.makedirs(os.path.join(out, 'sound'), exist_ok=True)
+    # engine sounds: one .snd per bank that any catalogue variant uses (the runtime picks the variant's bank,
+    # nfs5.car +0x179, and its .spl); data/sound/cars.txt maps every converted car file to a bank and .spl for
+    # races without a catalogue record (benchmarks, traffic)
+    sdir = os.path.join(out, 'sound')
+    os.makedirs(sdir, exist_ok=True)
     banks = sim_sound_banks(root)
+    print('spl', copy_spl(root, sdir), flush=True)
     allcars = sorted(f[:-4] for f in os.listdir(os.path.join(out, 'cars')) if f.endswith('.car'))
-    done = set()
-    with open(os.path.join(out, 'sound', 'cars.txt'), 'w') as fh:
+    with open(os.path.join(sdir, 'cars.txt'), 'w') as fh:
         for c in allcars:
-            b = car_sound_bank(root, c, banks)
-            fh.write(c + ' ' + b + chr(10))
-            if b in done or (c not in cars and os.path.exists(os.path.join(out, 'sound', b + '.snd'))):
-                continue
-            done.add(b)
-            sim = load_raw(os.path.join(out, 'cars', re.sub(r'_s[0-9]+$', '', c) + '.sim'))   # body styles: base model
-            redline = struct.unpack_from('<f', sim, 148)[0] or 6500.0
-            print('sound', b, 'for', c, build_sound(root, b, redline, os.path.join(out, 'sound', b + '.snd')),
-                  flush=True)
+            sim = car_sim_variant(c).lower()
+            fh.write('%s %s %s%s' % (c, car_sound_bank(root, c, banks), sim if sim in banks else TRAFFIC_SPL, chr(10)))
+    for b in sorted(set(banks.values()) | {TRAFFIC_BANK}):
+        dst = os.path.join(sdir, b + '.snd')
+        if os.path.exists(dst) and load_raw(dst)[4:8] == struct.pack('<I', SND_VERSION) and not cars:
+            continue
+        print('sound', b, build_sound(root, b, dst), flush=True)
     print('sfx', build_sfx(root, os.path.join(out, 'sound')), flush=True)
     print('speech', build_speech(root, os.path.join(out, 'sound')), flush=True)
     # music: the streams stay in the game's format (decoded on the PSP)

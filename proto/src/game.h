@@ -155,14 +155,21 @@ void traffic_drive(AiDriver *ai, Vehicle *v, int self, int n, const Track *t, co
 /* ---- audio (audio.c) ---- */
 int audio_start(void);
 void audio_stop(void);
-/* engine sound bank (data/sound/<bank>.snd); returns a bank handle (same name -> same handle) or < 0 */
-int audio_bank_load(const char *path, const char *name);
+/* engine sound bank (data/sound/<bank>.snd); returns a bank handle (same name -> same handle) or < 0;
+   lite: exterior voices and gear shift only (other cars than the player) */
+int audio_bank_load(const char *path, const char *name, int lite);
+const char *audio_bank_name(int bank);
+int audio_engine_spl(int i, int k);   /* field k of car i's engine mix parameters */
 void audio_banks_free(void);
 int audio_banks_bytes(void);
-/* per car: bank handle, mode (0 player exterior, 1 opponent, 2 cockpit), engine rpm, redline rpm,
-   throttle 0..1, volume 0..1 (distance), pan -1..1, tyre squeal 0..1 */
+/* per car: bank handle, original view mode (0 cockpit, 1 bumper, 2 tail cameras, 3 other / opponents), engine
+   rpm, redline rpm, throttle 0..1, volume 0..1 (distance), pan -1..1, tyre squeal 0..1 */
 void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
                      float squeal);
+void audio_set_engine_spl(int i, const int32_t *spl);   /* the car variant's .spl (13 ints); NULL = defaults */
+void audio_set_front_back(int i, float fb);   /* listener behind (+1) .. in front of (-1) the car (modes 2, 3) */
+void audio_engine_upshift(int i);             /* throttle cut of an upshift (5 mixer updates) */
+void audio_engine_start(int i);               /* start sample, the loops fade in over its end */
 void audio_set_voices(int n);
 /* playback rate factor of the tyre squeal loop (1 = recorded pitch) */
 void audio_set_squeal_pitch(int i, float pitch);
