@@ -55,7 +55,9 @@ void factory_init(void) {
 }
 
 static int is_done(int i) { int16_t *d = career_fac_done(); return d && i >= 0 && i < 40 && d[i]; }
+extern int g_at_mission;       /* autotest: force a record */
 static int current(void) {     /* 0x51ae80: the first mission not passed (record 0 when all are) */
+    if (g_at_mission >= 0 && g_at_mission < s_nfac) return g_at_mission;
     for (int i = 0; i < s_nfac; i++) if (!is_done(i)) return i;
     return 0;
 }
@@ -290,6 +292,10 @@ int factory_race_setup(CareerRace *cr, int *scene, int *night, int *cops) {
     cr->direction = 0;
     *scene = rd16(r + 0x24);
     *cops = rd16(r + 0x26) != 0;
+    {   /* traffic cars: +0x54 indexes 0x5db448 {0, 2, 4, 8} (race setup 0x4fc5a4; earlier read as weather) */
+        static const int dens[4] = {0, 2, 4, 8};
+        cr->traffic = dens[rd16(r + 0x54) & 3];
+    }
     *night = rd16(r + 0x28) == 2 ? 2 : 0;   /* the original: night = (+0x28 == 2) (0x4fc59a, sete); 1 is day */
     cr->cat[0] = career_car_by_id(rd16(r + 0x70));
     if (cr->cat[0] < 0) cr->cat[0] = 0;

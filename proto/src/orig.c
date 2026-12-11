@@ -1591,6 +1591,15 @@ static void body_point_contact(OCar *c, const float *n, const float *pp, float k
     if (c->impact_430 > c->impact_max) c->impact_max = c->impact_430;
     impact_by_direction(c, n, 0);
 }
+/* sound event queue car +0x110c (0x40f020): kind, patch, volume; drained by main.c after the step */
+static void snd_push(OCar *c, int kind, int patch, float vol) {
+    if (c->nsnd >= 4) return;
+    c->snd_kind[c->nsnd] = (uint8_t)kind;
+    c->snd_patch[c->nsnd] = (uint8_t)patch;
+    c->snd_vol[c->nsnd] = vol;
+    c->nsnd++;
+}
+
 static WheelGround ground_contact_tick(OCar *c, const OWorld *wo) {   /* Car_GroundContactTick 0x49bd40 */
     WheelGround wg = {{0, 0, 0}, {0, 1, 0}, 0};
     if (!c->active_7f || !c->ground_on_7c || c->frozen_7d) return wg;
@@ -1641,7 +1650,10 @@ static WheelGround ground_contact_tick(OCar *c, const OWorld *wo) {   /* Car_Gro
             c->vel[0] *= 0.95f; c->vel[2] *= 0.95f;
             vscale(c->ang, 0.95f);
         }
-        if (g_odamage && c->ground_up_3a0 < -0.86f && c->flip_504 < 40.0f && c->field_b50 == 0) c->flip_504 = 40.0f;
+        if (g_odamage && c->ground_up_3a0 < -0.86f && c->damage[8] < 40.0f && c->field_b50 == 0) {   /* 0x49c095 */
+            snd_push(c, 4, 3, 40.0f);
+            c->damage[8] = 40.0f;
+        }
     }
     if (c->vel[0] != 0 || c->vel[1] != 0 || c->vel[2] != 0) { vcopy(c->vel_dir, c->vel); normalize(c->vel_dir); }
     else vcopy(c->vel_dir, c->ax[2]);
@@ -1676,6 +1688,8 @@ static void track_locate(OCar *c, const OWorld *wo) {   /* Car_TrackLocate 0x49a
 static void apply_zone_damage(OCar *c, float strength, int zone) {
     float v = strength * 0.5f, d = v > 100.0f ? 100.0f : v;
     float *dm = c->damage;
+    /* 0x4945bb: an even zone (lights, roof) passing 30 queues kind 4 (slot 0x20, breaking glass) at volume d */
+    if (!(zone & 1) && zone <= 8 && d > 30.0f && dm[zone] < 30.0f) snd_push(c, 4, 3, d);
     if (dm[zone] > d) d = dm[zone];
     dm[zone] = d;
 #define SPREAD(t, x, y) do { float mean_ = ((x) + (y)) * 0.5f; if (dm[t] <= mean_) dm[t] = mean_; } while (0)
@@ -1795,6 +1809,13 @@ static void barrier_pass(OCar *c, OWorld *wo) {
         float strength = -dot(c->vel, n);
         if (strength <= 0) return;
         float reported = c->speed_35c * 0.125f > strength ? c->speed_35c * 0.083333336f : strength;
+        {   /* 0x4940d5: the edge's kind word (0x10..0x60, else 0x60) -> scrape 0x15.. when sliding along, else hit 8.. */
+            unsigned k = e->word;
+            if (k < 0x10 || k > 0x60) k = 0x60;
+            int idx = (k & 15) ? 6 : (int)(k - 0x10) >> 4;
+            int slide = c->speed_35c * 0.125f > strength;
+            c->code_438 = 0x40000u | (idx == 6 ? 0x1fu : (unsigned)((slide ? 0x15 : 8) + idx));
+        }
         float impulse = strength * 1.1f;
         for (int k = 0; k < 3; k++) { c->vel[k] += n[k] * impulse; c->pos[k] += corr[k]; }
         for (int i = 0; i < 4; i++) { c->w[i].point[0] += corr[0]; c->w[i].point[2] += corr[2]; }
@@ -1962,16 +1983,22 @@ static void object_pass(OCar *c, OWorld *wo) {
         float d[3] = {(o->bmin[0] + o->bmax[0]) * 0.5f - c->pos[0], 0, (o->bmin[2] + o->bmax[2]) * 0.5f - c->pos[2]};
         if (o->radius + c->half[0] < fabs87(dot(d, c->ax[0]))) continue;
         if (o->radius + c->half[2] < fabs87(dot(d, c->ax[2]))) continue;
-        if (o->flags & 1) continue;   /* drive-through (bushes): the original only records the contact */
+        if (o->flags & 1) {   /* drive-through (bushes): above 2 m/s the contact is recorded at 15, code 0x6000f (0x498ed2) */
+            if (c->speed_35c > 2.0f) { c->impact_430 = 15.0f; c->code_438 = 0x6000f; }
+            continue;
+        }
         if (o->flags & 2) {   /* smashes (0x487290 with pieces): the box goes, the contact is recorded at 15 */
             o->flags |= 0x80;
             g_osmash++;
             c->impact_430 = 15.0f;
+            c->code_438 = 0x50000u | c->type_44c;   /* 0x498f21: the car's own +0x44c (0 for cars) */
             if (c->impact_max < 15.0f) c->impact_max = 15.0f;
             continue;
         }
+        float before = c->impact_430;
         if (o->shape == 1) cylinder_response(c, o);
         else box_response(c, o);
+        if (c->impact_430 != before) { c->code_438 = 0x50000u | o->id; c->other_434 = 0; }   /* 0x498a44 / 0x498db6 */
     }
 }
 
@@ -2127,6 +2154,8 @@ static int apply_impulse(OCar *a, OCar *b, const float *pt, const float *n) {
     float lb = b->impact_430 < 80.0f ? b->inv_mass : b->inv_mass * 1.25f;
     for (int k = 0; k < 3; k++) a->vel[k] += imp[k] * la;
     a->other_434 = 1;
+    a->code_438 = (b->flags_52c & 0x80) ? 0x50000u | b->type_44c : 0x50003u;   /* 0x496ca0 */
+    b->code_438 = (a->flags_52c & 0x80) ? 0x50000u | a->type_44c : 0x50003u;
     float dir[3] = {a->pos[0] - b->pos[0], a->pos[1] - b->pos[1], a->pos[2] - b->pos[2]};
     if ((n[0] == 0 && n[1] == 0 && n[2] == 0) || dot(dir, dir) < 1e-8f) { dir[0] = 0; dir[1] = 1; dir[2] = 0; }   /* port: + coincident */
     else normalize(dir);
@@ -2162,6 +2191,93 @@ static void pair_collide(OCar *a, OCar *b, OWorld *wo) {
         if (!(b->flags_52c & 0x80)) barrier_pass(b, wo);
     }
 }
+/* Car_ContactEffectsTick 0x40f891 (32 Hz): an impact above 1.5 becomes a sound event: class = code >> 16 (bit 28
+   cleared) -> kind 0x5cc518, sound code: barriers (class 4) and others the code's low byte, ground classes <= 3 the
+   surface patch 0x5cc4d8, objects (class 5) the low byte when another car was hit, else 0x5cc534[low byte] (track
+   objects: their animdefs radius); volume = impact / 8 (objects x 8). Then the contact is cleared. Not ported: the
+   sparks of barrier hits (0x43f4c0), the reset-watch arming. */
+static void contact_sound_tick(OCar *c) {
+    static const uint8_t kind_tab[7] = {3, 0, 0, 3, 3, 3, 3};
+    static const uint8_t surf_patch[16] = {10, 5, 7, 12, 13, 12, 6, 9, 11, 10, 5, 8, 7, 7, 7, 10};
+    static const uint8_t obj_patch[6] = {19, 18, 17, 20, 16, 14};
+    if (c->impact_430 > 1.5f && c->code_438) {
+        uint32_t code = c->code_438 & 0xefff0000u, low = c->code_438 & 0xff;
+        int cls = (int)(code >> 16);
+        float vol = c->impact_430 * 0.125f;
+        int patch;
+        if (cls == 4) patch = (int)low;
+        else if (cls <= 3) patch = surf_patch[low & 15];
+        else if (cls == 5) { vol *= 8.0f; patch = c->other_434 ? (int)low : (low < 6 ? obj_patch[low] : 0x13); }
+        else patch = (int)low;
+        if (c->nsnd < 4) {
+            c->snd_kind[c->nsnd] = cls < 7 ? kind_tab[cls] : 3;
+            c->snd_patch[c->nsnd] = (uint8_t)patch;
+            c->snd_vol[c->nsnd] = vol;
+            c->nsnd++;
+        }
+    }
+    if (c->impact_430 > 1.5f || c->code_438) { c->impact_430 = 0; c->other_434 = 0; c->code_438 = 0; }
+}
+
+static int pick3(int base, int mem) {   /* 0x4a9380: rand() % 3, not the same as last time for this memory */
+    static uint8_t last[40];
+    static uint32_t r = 12345;
+    r = r * 1103515245u + 12345u;
+    int k = (int)((r >> 16) % 3);
+    if (k == last[mem]) { k++; if (k == 3) k = 0; }
+    last[mem] = (uint8_t)k;
+    return base + k;
+}
+int orig_contact_slot(int kind, int p) {   /* 0x4a8e60 for the sound events (kinds 0, 3, 4, 0x1e) */
+    if (kind == 0x1e) return 0x13;
+    if (kind == 4) return 0x20;
+    if (kind == 0) {
+        switch (p) {
+        case 5: case 8: case 9: return pick3(0x40, 0);
+        case 0xa: return pick3(0x43, 8);
+        case 0xb: return pick3(0x50, 9);
+        case 7: return pick3(0x46, 3);
+        case 0xc: return pick3(0x4c, 10);
+        case 0x12: return pick3(0x73, 5);
+        case 0x11: return pick3(0x76, 13);
+        case 0x14: return pick3(0x79, 15);
+        case 0x10: return pick3(0x56, 14);
+        case 3: return pick3(0x30, 1);
+        case 0: return pick3(0x40, 2);
+        default: return -1;
+        }
+    }
+    if (kind != 3) return -1;
+    switch (p) {
+    case 0xd: case 5: case 7: return pick3(0x3c, 12);
+    case 0xa: case 0xb: return pick3(0x36, 8);
+    case 0xc: return pick3(0x39, 30);
+    case 9: return pick3(0x33, 11);
+    case 8: return pick3(0x30, 1);
+    case 0x13: return pick3(0x70, 5);
+    case 0x12: return pick3(0x73, 5);
+    case 0x11: return pick3(0x76, 13);
+    case 0x14: return pick3(0x79, 15);
+    case 0x10: return pick3(0x56, 14);
+    case 0xe: return pick3(0x53, 7);
+    case 0xf: return pick3(0x7c, 6);
+    case 0x15: return pick3(0x60, 16);
+    case 0x16: return pick3(0x63, 16);
+    case 0x17: case 0x18: return pick3(0x66, 20);
+    case 0x19: return pick3(0x69, 21);
+    case 0x1a: return pick3(0x6c, 22);
+    case 3: return pick3(0x30, 1);
+    case 0: return pick3(0x40, 2);
+    default: return -1;
+    }
+}
+int orig_contact_level(int p, float vol) {   /* 0x4a942a: voice volume of a one-shot */
+    int v;
+    if (p >= 0x15 && p <= 0x1a) { v = (int)(vol * 127.0f * 0.6f); return v < 2 ? 2 : v > 127 ? 127 : v; }
+    v = (int)(vol * 6.3f);
+    return (v < 2 ? 2 : v > 63 ? 63 : v) + 0x40;
+}
+
 static void collide_pass(OCar **cars, int n, OWorld *wo) {   /* Car_CollideTick 0x498ff0 */
     for (int i = 0; i < n; i++) {
         OCar *a = cars[i];
@@ -2189,6 +2305,7 @@ static const OSpecs s_no_specs;
 static void smack_init(OSmack *o) {   /* 0x4a1280 + 0x49b510 + 0x4a1510: at rest on its record, asleep, not hit */
     OCar *c = &o->car;
     memset(c, 0, sizeof(*c));
+    c->type_44c = o->type;
     c->s = &s_no_specs;
     vcopy(c->pos, o->pos0);
     memcpy(c->ax, o->ax0, sizeof(c->ax));
@@ -2349,6 +2466,7 @@ void orig_step(OCar **cars, int n, const OWorld *w) {
             }
             collide_pass(all, na, wo);
         } else collide_pass(cars, n, wo);
+        for (int i = 0; i < n; i++) contact_sound_tick(cars[i]);
     }
     for (int i = 0; i < n; i++) { integrate_position(cars[i]); integrate_orientation(cars[i]); }
     for (int i = 0; i < wo->nsmk; i++) {

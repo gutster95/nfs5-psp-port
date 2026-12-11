@@ -338,6 +338,30 @@ static void stick_rows(Screen *s) {
     }
 }
 
+/* slider bars (x, y, w, h; deadzone / volume rows, at most 14 pixels high; combo columns smear) that no control covers any more: each pixel column of the rect (+2 around) takes the
+   background pixel just above it, so the bars of hidden option rows disappear into the page */
+static void patch_hidden_rows(Screen *s, short (*rc)[4], int nr) {
+    Img *im = &s->bg;
+    if (!im->px || !(im->flags & 1)) return;
+    int changed = 0;
+    for (int r = 0; r < nr; r++) {
+        int x0 = rc[r][0] - 2, y0 = rc[r][1] - 2, x1 = rc[r][0] + rc[r][2] + 2, y1 = rc[r][1] + rc[r][3] + 2, used = 0;
+        for (int i = 0; i < s->n && !used; i++) {
+            const FeCtl *c = &s->c[i];
+            if (!c->type || c->type == CT_TAB || c->type == CT_LABEL) continue;
+            used = c->x < x1 && c->x + c->w > x0 && c->y < y1 && c->y + c->h > y0;
+        }
+        if (used || y0 < 1) continue;
+        if (x0 < 0) x0 = 0;
+        if (x1 > im->w) x1 = im->w;
+        if (y1 > im->h) y1 = im->h;
+        for (int y = y0; y < y1; y++)
+            memcpy(im->px + (size_t)y * im->bw + x0, im->px + (size_t)(y0 - 1) * im->bw + x0, (size_t)(x1 - x0));
+        changed = 1;
+    }
+    if (changed) sceKernelDcacheWritebackRange(im->px, (unsigned)im->bw * im->h);
+}
+
 static int load_screen(Screen *s, const char *name) {
     unload(s);
     char rel[64];
@@ -358,10 +382,18 @@ static int load_screen(Screen *s, const char *name) {
     s->c = malloc(cnt * sizeof(FeCtl) + 1);
     memcpy(s->c, d + 64, cnt * sizeof(FeCtl));
     free(d);
+    /* option pages: the rows hidden for the PSP leave empty bars in the background; remember the control rects */
+    int nr = 0, opt = !strncmp(name, "opt_", 4);
+    short (*rc)[4] = opt ? malloc(sizeof(short[4]) * (s->n + 1)) : NULL;
+    if (rc)
+        for (int i = 0; i < s->n; i++)
+            if ((s->c[i].type == CT_DEADZONE || s->c[i].type == CT_SETSLIDER || s->c[i].type == CT_BAR || s->c[i].type == CT_SETBTN) && s->c[i].h <= 16)
+                { rc[nr][0] = s->c[i].x; rc[nr][1] = s->c[i].y; rc[nr][2] = s->c[i].w; rc[nr][3] = s->c[i].h; nr++; }
     stick_rows(s);
     options_filter(s->name, s->c, s->n);
     snprintf(rel, sizeof(rel), "lay/%s.bg", name);
     load_img(&s->bg, rel);
+    if (rc) { patch_hidden_rows(s, rc, nr); free(rc); }
     /* the first focusable control in reading order */
     s->focus = -1;
     int best = 1 << 30;

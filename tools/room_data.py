@@ -96,6 +96,8 @@ def build_room(root, name, files, sun, sundir, amb, out_path):
                 flags = 2 if bl else 0
                 if f == 'trackwall' and art.startswith('Panel'):
                     flags |= 16          # flip panel: shows the selected track's picture (trackpic_<track>.tex)
+                if name == 'victory' and page == 5:
+                    flags |= 32          # DoorLit on image.fsh (persistent page): the era film (0x4fec40), UVs 192x144 of 256
                 batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, 0, 0, 0, 0, 0))
                 nvert += n
                 tris += n // 3

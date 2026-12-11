@@ -88,8 +88,10 @@ void weather_free(void) {
     s_nkey = 0;
 }
 
+static void lightning_reset(void);
 int weather_load(const char *path) {
     weather_free();
+    lightning_reset();
     memset(s_sys, 0, sizeof(s_sys));
     s_have_last = 0;
     {   /* sine table, one turn in 128 steps (rotation by 2 pi / 128) */
@@ -161,15 +163,30 @@ void weather_at(int node, int nnodes, float *rain, float *snow) {   /* 0x45a560 
 /* lightning (0x45ccf0 / 0x45cd90): with the node's intensity >= 0.04 a flash starts with probability
    ticks x [1/30, 1/15, 1/10] (levels < 0.33, < 0.66, else; 64 Hz ticks) and lasts (1 + rand) x 60 ticks; its
    strength rand x [0.2, 0.1, 0.1] + [0.4, 0.3, 0.2]. The original draws a flash in the sky at a random bearing
-   (0x45cef0, not decoded) and plays a thunder 10 % of the time; here the frame is brightened (a double flicker at the
+   (0x45cef0, not decoded). Thunder: 10 % of the flashes (rand < 0.1) arm 0x4a8340: after 0x87 - [40, 80, 126][level]
+   ticks of the 32 Hz audio tick (0x4a8380: 3.0 / 1.7 / 0.28 s) one of thunder_991..999 (0x3df + rand % 9) plays at
+   full level; the third argument (rand x 65535) is taken as the pan here. Otherwise the frame is brightened (a double flicker at the
    start of the flash, approximation). */
 static struct { int active; float t, end, amp; } s_fl;
 static int s_nflash;
+static struct { float wait; int k; float pan; } s_th = {-1, -1, 0};
+static int s_nthunder;
+int weather_thunders(void) { return s_nthunder; }
+static void lightning_reset(void) { s_fl.active = 0; s_th.wait = -1; s_th.k = -1; s_nflash = s_nthunder = 0; }
+int weather_thunder(float *pan) {
+    if (s_th.wait >= 0 || s_th.k < 0) return -1;
+    int k = s_th.k;
+    s_th.k = -1;
+    *pan = s_th.pan;
+    s_nthunder++;
+    return k;
+}
 int weather_flashes(void) { return s_nflash; }
 static void lightning_step(float light, float ticks) {
     static const float chance[3] = {1.0f / 30.0f, 1.0f / 15.0f, 0.1f};
     static const float base[3] = {0.4f, 0.3f, 0.2f}, var[3] = {0.2f, 0.1f, 0.1f};
     s_fl.t += ticks;
+    if (s_th.wait >= 0) s_th.wait -= ticks * 0.5f;   /* 32 Hz ticks */
     if (s_fl.active) {
         if (s_fl.t > s_fl.end) s_fl.active = 0;
         return;
@@ -182,6 +199,12 @@ static void lightning_step(float light, float ticks) {
         s_fl.t = 0;
         s_fl.end = (rnd() + 1.0f) * 60.0f;
         s_fl.amp = rnd() * var[lv] + base[lv];
+        if (rnd() < 0.1f && s_th.wait < 0 && s_th.k < 0) {
+            static const int lvl[3] = {40, 80, 126};
+            s_th.wait = (float)(0x87 - lvl[lv]);
+            s_th.k = (int)(rnd() * 9.0f) % 9;
+            s_th.pan = rnd() * 2.0f - 1.0f;
+        }
     }
 }
 

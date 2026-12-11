@@ -99,6 +99,8 @@ typedef struct {
     int nparts[8];
     float part_dmg[20];            /* the player's part damage (0..100) */
     const float *tune;             /* the player's car setup (tune.c order), NULL = defaults */
+    int traffic;                   /* traffic cars (absolute count, as the original's race setup 0x4fc0b0 output) */
+    int ntcat, tcat[8];            /* traffic models (catalogue indices), 0 = the default eas/eden mix */
 } CareerRace;
 int career_race_setup(CareerRace *cr);
 int career_testdrive_setup(CareerRace *cr);   /* -1 = no test drive pending */      /* -1 = no career race pending */

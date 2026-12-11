@@ -97,10 +97,9 @@ typedef struct OCar {
     float ground_41c, ground_vy_420, height_424, height_428;
     int surface_464;
     float gnd[3][3];                           /* ground frame rows right / normal / forward +0x490 */
-    float damage[10];                          /* zone damage +0x4e4 (0..100) */
+    float damage[10];                          /* zone damage +0x4e4 (0..100); [8] = +0x504, roof (set to 40 upside down) */
     const uint8_t *part[20];                   /* installed parts +0x768 (nfs5.prt records), NULL = empty slot */
     float part_dmg[20];                        /* their damage +0x164 during the race (see opart_damage_begin) */
-    float flip_504;
     uint8_t flags_52c, flags_52d;
     int field_540, field_544, limiter_548;
     float boost_54c;
@@ -131,6 +130,10 @@ typedef struct OCar {
     int edge_contacts;                         /* barrier contacts since the last read */
     float mass, inv_mass, inertia, inv_inertia, radius;   /* collision view (sim mass / 128, I = 6m) */
     int other_434;                             /* pair contact flag of the last impact */
+    uint32_t code_438;                         /* contact code of the impact (class << 16 | sound code), 0x40f891 */
+    uint32_t type_44c;                         /* object cars: contact sound code (Car_InitObjectShape 0x4a1280) */
+    /* contact sound events of Car_ContactEffectsTick 0x40f891 (32 Hz), drained by the game: kind, patch, volume */
+    uint8_t nsnd; uint8_t snd_kind[4], snd_patch[4]; float snd_vol[4];
 } OCar;
 /* smackable object (animdefs kSmackable): the original runs it as a flag-0x80 "object car" in the car list
    (prsche-disasm original_smackable.rs): asleep (+0x7d = frozen_7d) until a real car is within 10 m, part of the car
@@ -147,7 +150,11 @@ typedef struct OSmack {
     OOwner own;
     uint32_t version;              /* bumped when the pose changes (the renderer rebuilds the object's groups) */
 } OSmack;
-extern int g_osmack_hits;          /* smackables hit since the race start (log) */
+extern int g_osmack_hits;
+/* SND_coll.bnk slot of a contact sound (0x4a8e60: kind 0/3 by sound code, three variants without a direct repeat);
+   -1 none. level = voice volume 0..127 (Sfx_PlayEvent 0x4a93c0) of an event volume */
+int orig_contact_slot(int kind, int patch);
+int orig_contact_level(int patch, float vol);          /* smackables hit since the race start (log) */
 /* adds a smackable at rest (mission props: Factory Driver cones); returns its index or -1. The array may move. */
 int oworld_add_smack(OWorld *w, const float pos[3], const float ax[3][3], const float half[3], float mass, uint32_t tag,
                      uint16_t type);

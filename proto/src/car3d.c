@@ -302,11 +302,29 @@ static int room_clip(const Vert *v, int n, Vert **out) {
     return m;
 }
 
+const FeImg *g_room_film;
+
 static void room_draw(int from, int to, int blended) {
     const Batch *b = s_room.batches;
     for (int i = from; i < to; i++) {
         const TexRec *t = (b[i].page >= 0 && b[i].page < s_room.npages) ? s_room.pages[b[i].page] : NULL;
         if ((b[i].flags & 16) && s_npics) t = s_pics[(int)(s_pic_t / 4.0f) % s_npics];   /* next picture every 4 s */
+        const FeImg *film = (b[i].flags & 32) ? g_room_film : NULL;
+        if (film) {   /* the film frame (ABGR, rows of bw) as the page's top-left texels, as the original copies it */
+            sceKernelDcacheWritebackRange(film->px, (unsigned)film->bw * film->h * 4);
+            sceGuEnable(GU_TEXTURE_2D);
+            sceGuTexMode(GU_PSM_8888, 0, 0, 0);
+            sceGuTexImage(0, 256, 256, film->bw, film->px);
+            sceGuTexFlush();
+            if (!blended) sceGuDisable(GU_ALPHA_TEST);
+            Vert *cv;
+            int m = room_clip(s_room.verts + b[i].first, b[i].count, &cv);
+            if (m > 0)
+                sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
+                               m, NULL, cv);
+            sceGuTexMode(GU_PSM_T8, 0, 0, 1);
+            continue;
+        }
         if (t) {
             sceGuEnable(GU_TEXTURE_2D);
             sceGuClutLoad(32, t->pal);

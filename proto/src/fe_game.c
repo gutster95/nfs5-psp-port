@@ -646,6 +646,15 @@ int fg_draw_room(const char *room, const FeCtl *ctl, int n) {
     for (int i = 0; i < n && cat < 0; i++)
         if (ctl[i].type == CT_CAR3D) cat = car3d_cat(&ctl[i], &paint);
     frame++;
+    g_room_film = NULL;
+    if (!strcmp(name, "victory") && !g_fe_no_movies) {   /* the era film on the room's screen (0x4fec04..0x4fec8e) */
+        static const char *const era_film[3] = {"er2pc-av", "er3pc-av", "er4pc-av"};
+        int k = career_era_index() - 1;
+        const char *nm = era_film[k >= 0 && k < 3 ? k : 0];
+        if (strcasecmp(movie_name(), nm)) movie_open(nm, 0, 1);
+        movie_update();
+        g_room_film = movie_frame();
+    }
     s_room_active = car3d_room(s_base, name, cat >= 0 ? fg_car_model(cat) : NULL, cat >= 0 ? fg_car_style(cat) : 0,
                                paint, fg_trk_name(g_race.track), frame / 60.0f);
     return s_room_active;

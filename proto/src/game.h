@@ -105,10 +105,14 @@ void car_params_parts(const uint8_t *const *parts, int n, const float *dmg);   /
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
 /* objects.c: track groups of smackables / smashing boxes (group flag 0x40) follow their objects */
-int objects_setup(Track *t, const OWorld *w);               /* after mission props; returns the matched groups */
+int objects_setup(Track *t, const OWorld *w, const char *smp);   /* after mission props; returns the matched groups;
+                                                                    smp = tracks/<t>.smp (crate pieces) */
+extern int g_anims, g_anim_verts;                               /* ambient animations (.anm), their vertices */
+extern int g_debris_sets;                                       /* smashing boxes with a piece set */
 extern int g_objects_flagged, g_objects_bytes;
-int objects_update(Track *t, const OWorld *w);              /* after the physics steps; groups rebuilt */
+int objects_update(Track *t, const OWorld *w, float dt);    /* after the physics steps (dt = their time); groups rebuilt */
 void objects_free(void);
+void objects_animate(Track *t, float dt);   /* ambient article animations (.anm) by dt seconds, every frame */
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
 extern OaTrack g_oai;                                       /* the original AI's node graph and tables */
 int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<name>.ai, ai/drivers.per */
@@ -193,7 +197,8 @@ void audio_set_rumble(int i, int idx, float amount, float pitch);   /* surface r
 int audio_fx_range(int rumble, int idx);         /* pitch range of a squeal/rumble sample (semitones, PT tag 0x0a) */
 void audio_set_scrape(int i, float scrape);                  /* wall scrape loop 0..1 */
 int audio_sfx_load(const char *path);                        /* data/sound/sfx.snd; returns samples or < 0 */
-void audio_sfx_impact(float strength, float vol, float pan); /* one-shot crash sound */
+void audio_sfx_thunder(int k, float pan);                    /* thunder sample 0..8 */
+void audio_sfx_contact(int slot, float vol, float pan);      /* original contact sound, SND_coll slot 0x30..0x7f */
 float audio_cpu_ms(void);   /* average main-CPU time of the mixer per 11.6 ms block */
 float audio_streams(void);  /* average number of resampled sample streams per block */
 

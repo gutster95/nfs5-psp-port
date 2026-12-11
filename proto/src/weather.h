@@ -15,6 +15,8 @@ void weather_frame(int b, float dt, const float view[16], const float eye[3], co
 int weather_draw(int b, const float view_rebased[16]);
 float weather_flash(void);
 int weather_flashes(void);
+int weather_thunder(float *pan);
+int weather_thunders(void);           /* thunders played (log) */      /* thunder sample 0..8 due now (once), else -1 */
 float weather_fog(uint32_t *abgr);    /* world fog at the last node: density per metre (0 none) and colour */            /* flashes started so far (log) */            /* lightning: frame brightening 0..1 now */
 int weather_particles(void);          /* live particles (both systems), for the log */
 

@@ -1257,6 +1257,22 @@ int career_race_setup(CareerRace *cr) {
     cr->laps = rd16(rc + 2) > 0 ? rd16(rc + 2) : 1;
     cr->direction = rc[4] ? 1 : 0;
     cr->n = trn_nopp(t) + 1;
+    /* traffic (race setup 0x4fc0b0, Evolution branch 0x4fc5bf): with the flag +0x380 the record lists the traffic
+       models (7 x u16 car ids from +0x382) and every nonzero id is one traffic car; else +0xe0 indexes the table
+       0x5db458 {0, 2, 4, 8}. Only the open road events (+0xe9) have any: the 356 Challenge 4 cars, 914/944/Turbo
+       Trophy and AWD Challenge their 7 listed ones. */
+    const uint8_t *tr = trn(t);
+    if (tr && tr[0x380]) {
+        for (int k = 0; k < 7; k++) {
+            int id = rd16(tr + 0x382 + 2 * k), ci = id ? car_by_id(id) : -1;
+            if (!id) continue;
+            cr->traffic++;
+            if (ci >= 0 && cr->ntcat < 8) cr->tcat[cr->ntcat++] = ci;
+        }
+    } else if (tr) {
+        static const int dens[4] = {0, 2, 4, 8};
+        cr->traffic = dens[rd16(tr + 0xe0) & 3];
+    }
     if (P.cur_car >= 0 && P.cur_car < P.nowned) {
         const OwnedCar *c = &P.car[P.cur_car];
         cr->tune = P.tune[P.cur_car];

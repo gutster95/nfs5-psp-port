@@ -61,16 +61,17 @@ static const int32_t s_spl_default[13] = {0x32, 0, 0x46, 0x14, 0x40, 0x80, 0x80,
 typedef struct { uint32_t off, len, ls, le, rate; } FxRec;
 /* squeal: slots 0x28..0x2f (index = slot - 0x28), rumble: 0x11..0x20 (index = surface class); empty records have len 0;
    FxRec.rate carries the pitch range (PT tag 0x0a, semitones) in its top byte */
-enum { FX_SKID, FX_SCRAPE, FX_IMPACT, FX_SQUEAL, FX_RUMBLE, FX_N };
+/* ONESHOT: contact sounds, SND_coll slots 0x30..0x7f (index = slot - 0x30), chosen by orig_contact_slot */
+enum { FX_SKID, FX_SCRAPE, FX_IMPACT, FX_SQUEAL, FX_RUMBLE, FX_ONESHOT, FX_THUNDER, FX_N };   /* IMPACT: empty since the original contact sounds */
 #define FX_RATE(r) ((r)->rate & 0xFFFFFFu)
 static uint8_t *s_fx_blob;
 static const FxRec *s_fx_rec;
 static uint32_t s_fx_first[FX_N], s_fx_count[FX_N];
 
 #define NSHOT 8
+#define NCONTACT 2   /* shots 0..1: contact sounds (the original plays them on one channel, 0x33: a new one replaces it) */
 typedef struct { volatile int rec; const int16_t *pcm; uint32_t end, pos, step; int gl, gr; } Shot;   /* rec < 0: free */
 static Shot s_shot[NSHOT];
-static uint32_t s_shot_rng = 1;
 
 typedef struct {
     volatile int bank, mode;   /* mode = original view mode: 0 cockpit, 1 bumper, 2 tail cameras, 3 other */
@@ -228,28 +229,52 @@ static void mix_speech(void) {
     s_streams++;
 }
 
-void audio_sfx_impact(float strength, float vol, float pan) {
-    if (!s_fx_blob || !s_fx_count[FX_IMPACT] || vol < 0.02f) return;
+/* thunder k (0..8, track.viv thunder_991..999) at full level (0x4a8380 plays it at 0x7f) */
+void audio_sfx_thunder(int k, float pan) {
+    if (!s_fx_blob || k < 0 || (uint32_t)k >= s_fx_count[FX_THUNDER]) return;
     int slot = -1;
-    for (int i = 0; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
-    if (slot < 0) return;
-    s_shot_rng = s_shot_rng * 1103515245u + 12345u;
-    uint32_t c = s_fx_count[FX_IMPACT];
-    int k = (int)((s_shot_rng >> 16) % c);
-    const FxRec *r = &s_fx_rec[s_fx_first[FX_IMPACT] + k];
-    float pitch = 0.9f + 0.2f * ((s_shot_rng >> 8) & 255) / 255.0f;
-    if (vol > 1) vol = 1;
-    if (pan < -1) pan = -1;
-    if (pan > 1) pan = 1;
-    float g = vol * g_audio_sfx * (0.35f + 0.65f * (strength > 1 ? 1 : strength));
+    for (int i = NCONTACT; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
+    if (slot < 0) slot = NSHOT - 1;
+    const FxRec *r = &s_fx_rec[s_fx_first[FX_THUNDER] + k];
+    if (r->len < 2) return;
+    float g = g_audio_sfx;
     Shot *s = &s_shot[slot];
+    s->rec = -1;
     s->pos = 0;
     s->pcm = (const int16_t *)(s_fx_blob + r->off);
     s->end = (r->len - 1) << FRAC;
-    s->step = (uint32_t)((float)FX_RATE(r) / RATE * pitch * (1 << FRAC));
+    s->step = (uint32_t)((float)FX_RATE(r) / RATE * (1 << FRAC));
     s->gl = (int)(g * (1.0f - pan * 0.6f) * 256);
     s->gr = (int)(g * (1.0f + pan * 0.6f) * 256);
-    s->rec = s_fx_first[FX_IMPACT] + k;
+    s->rec = s_fx_first[FX_THUNDER] + k;
+}
+
+/* contact sound (Sfx_PlayEvent 0x4a93c0 -> Sfx_Play channel 0x33): SND_coll slot at volume vol (level / 127 x the
+   listener's distance factor), replacing the contact sound that is playing */
+void audio_sfx_contact(int slot, float vol, float pan) {
+    static int last;
+    if (!s_fx_blob || vol < 0.01f) return;
+    int k;
+    if (slot >= 0x30 && slot < 0x80 && (uint32_t)(slot - 0x30) < s_fx_count[FX_ONESHOT]) k = (int)s_fx_first[FX_ONESHOT] + slot - 0x30;
+    else if (slot >= 0x11 && slot <= 0x20 && (uint32_t)(slot - 0x11) < s_fx_count[FX_RUMBLE]) k = (int)s_fx_first[FX_RUMBLE] + slot - 0x11;
+    else return;
+    const FxRec *r = &s_fx_rec[k];
+    if (r->len < 2) return;
+    if (vol > 1) vol = 1;
+    if (pan < -1) pan = -1;
+    if (pan > 1) pan = 1;
+    float g = vol * g_audio_sfx;
+    s_shot[last].rec = -1;
+    last ^= 1;
+    Shot *s = &s_shot[last];
+    s->rec = -1;
+    s->pos = 0;
+    s->pcm = (const int16_t *)(s_fx_blob + r->off);
+    s->end = (r->len - 1) << FRAC;
+    s->step = (uint32_t)((float)FX_RATE(r) / RATE * (1 << FRAC));
+    s->gl = (int)(g * (1.0f - pan * 0.6f) * 256);
+    s->gr = (int)(g * (1.0f + pan * 0.6f) * 256);
+    s->rec = k;
 }
 
 /* gear shift of a car (engine bank sample, e.g. P993Shft): one-shot at the car's volume/pan */
@@ -258,7 +283,7 @@ void audio_shift(int bank, float vol, float pan) {
     const Bank *b = &s_banks[bank];
     if (b->ex[EX_SHIFT] < 0) return;
     int slot = -1;
-    for (int i = 0; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
+    for (int i = NCONTACT; i < NSHOT; i++) if (s_shot[i].rec < 0) { slot = i; break; }
     if (slot < 0) return;
     const SndRec *r = &b->rec[b->ex[EX_SHIFT]];
     if (vol > 1) vol = 1;

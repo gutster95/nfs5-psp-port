@@ -23,7 +23,7 @@ typedef struct {
 } RpCar;                   /* 52 bytes */
 
 #define RP_MAGIC 0x4C50524E   /* "NRPL" */
-#define RP_VERSION 1
+#define RP_VERSION 2          /* 2: + track object events after the car samples (1 still loads) */
 #define TWO_PI 6.2831853f
 
 static uint8_t *s_buf;     /* frames: float t + ncars * RpCar */
@@ -33,10 +33,128 @@ static float s_next;
 static RpCar *frame_car(int f, int i) { return (RpCar *)(s_buf + (size_t)f * s_fsize + 4 + i * sizeof(RpCar)); }
 static float frame_t(int f) { float t; memcpy(&t, s_buf + (size_t)f * s_fsize, 4); return t; }
 
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* track object events */
+typedef struct {
+    float t;
+    uint16_t idx;          /* OSmack or OObj index */
+    uint8_t kind, pad;     /* 0 smackable pose, 1 box smashed */
+    float pos[3];
+    int16_t ax[9], pad2;
+} RpObj;                   /* 40 bytes */
+#define RP_OBJ_CAP 16384   /* 640 KB */
+static RpObj *s_ob;
+static int s_nob, s_ob_built;   /* events, events linked by s_onext */
+static int32_t *s_onext;        /* next event of the same object, -1 none */
+static uint32_t *s_over;        /* recording: last recorded version per smackable */
+static uint8_t *s_obox;         /* recording: box smash recorded */
+static int s_novr, s_nobx;
+static float s_onext_t;         /* recording: next sample time */
+static float s_ot = -1;         /* playback: time of the last apply */
+static int s_ocur;              /* playback: events applied */
+static int32_t *s_ostate;       /* playback: current event per smackable */
+static int s_nostate;
+
+static void world_free(void) {
+    free(s_ob); free(s_onext); free(s_over); free(s_obox); free(s_ostate);
+    s_ob = NULL; s_onext = NULL; s_over = NULL; s_obox = NULL; s_ostate = NULL;
+    s_nob = s_ob_built = s_novr = s_nobx = s_nostate = 0;
+    s_onext_t = 0; s_ot = -1; s_ocur = 0;
+}
+
 void replay_free(void) {
     free(s_buf);
     s_buf = NULL;
     s_cap = s_n = s_ncars = 0;
+    world_free();
+}
+
+int replay_world_events(void) { return s_nob; }
+
+void replay_record_world(const OWorld *w, float t) {
+    if (!w || t < s_onext_t) return;
+    s_onext_t = t + 1.0f / REPLAY_HZ;
+    if (!s_ob) {
+        s_ob = malloc(sizeof(RpObj) * RP_OBJ_CAP);
+        s_over = calloc((size_t)w->nsmk + 1, 4);
+        s_obox = calloc((size_t)w->nobj + 1, 1);
+        if (!s_ob || !s_over || !s_obox) { world_free(); s_onext_t = 1e30f; return; }
+        s_novr = w->nsmk; s_nobx = w->nobj;
+        for (int i = 0; i < s_novr; i++) s_over[i] = w->smk[i].version;
+    }
+    for (int i = 0; i < s_novr && i < w->nsmk && s_nob < RP_OBJ_CAP; i++) {
+        const OSmack *o = &w->smk[i];
+        if (o->version == s_over[i]) continue;
+        s_over[i] = o->version;
+        RpObj *e = &s_ob[s_nob++];
+        memset(e, 0, sizeof(*e));
+        e->t = t; e->idx = (uint16_t)i; e->kind = 0;
+        memcpy(e->pos, o->car.pos, 12);
+        for (int k = 0; k < 9; k++) e->ax[k] = (int16_t)clampi((int)(o->car.ax[k / 3][k % 3] * 32767.0f), -32767, 32767);
+    }
+    for (int i = 0; i < s_nobx && i < w->nobj && s_nob < RP_OBJ_CAP; i++) {
+        if (s_obox[i] || !(w->obj[i].flags & 0x80)) continue;
+        s_obox[i] = 1;
+        RpObj *e = &s_ob[s_nob++];
+        memset(e, 0, sizeof(*e));
+        e->t = t; e->idx = (uint16_t)i; e->kind = 1;
+    }
+}
+
+static void world_reset(OWorld *w) {   /* objects back to their rest poses, boxes whole */
+    for (int i = 0; i < w->nsmk; i++) {
+        OSmack *o = &w->smk[i];
+        memcpy(o->car.pos, o->pos0, 12);
+        memcpy(o->car.ax, o->ax0, sizeof(o->ax0));
+        o->version++;
+    }
+    for (int i = 0; i < w->nobj; i++) w->obj[i].flags &= 0x7f;
+    for (int i = 0; i < s_nostate; i++) s_ostate[i] = -1;
+    s_ocur = 0;
+}
+
+void replay_apply_world(OWorld *w, float t) {
+    if (!w || !s_nob) return;
+    if (s_ob_built != s_nob || s_nostate != w->nsmk) {   /* link each event to the next one of its object */
+        free(s_onext); free(s_ostate);
+        s_onext = malloc(sizeof(int32_t) * (size_t)s_nob);
+        s_nostate = w->nsmk;
+        s_ostate = malloc(sizeof(int32_t) * ((size_t)s_nostate + 1));
+        int32_t *last = malloc(sizeof(int32_t) * ((size_t)s_nostate + 1));
+        if (!s_onext || !s_ostate || !last) { free(last); free(s_onext); free(s_ostate); s_onext = NULL; s_ostate = NULL; s_nob = 0; return; }
+        for (int i = 0; i < s_nostate; i++) last[i] = -1;
+        for (int k = 0; k < s_nob; k++) {
+            s_onext[k] = -1;
+            if (s_ob[k].kind != 0 || s_ob[k].idx >= s_nostate) continue;
+            if (last[s_ob[k].idx] >= 0) s_onext[last[s_ob[k].idx]] = k;
+            last[s_ob[k].idx] = k;
+        }
+        free(last);
+        s_ob_built = s_nob;
+        s_ot = -1;
+    }
+    if (t < s_ot || s_ot < 0) world_reset(w);
+    s_ot = t;
+    for (; s_ocur < s_nob && s_ob[s_ocur].t <= t; s_ocur++) {
+        const RpObj *e = &s_ob[s_ocur];
+        if (e->kind == 1) { if (e->idx < w->nobj) w->obj[e->idx].flags |= 0x80; }
+        else if (e->idx < s_nostate) s_ostate[e->idx] = s_ocur;
+    }
+    for (int i = 0; i < s_nostate; i++) {   /* moving objects: interpolate toward their next sample */
+        int k = s_ostate[i];
+        if (k < 0) continue;
+        const RpObj *a = &s_ob[k], *b = s_onext[k] >= 0 ? &s_ob[s_onext[k]] : a;
+        float u = b->t > a->t ? (t - a->t) / (b->t - a->t) : 0;
+        if (u > 1) u = 1;
+        if (b != a && b->t - a->t > 0.2f) u = 0;   /* the object rested in between */
+        OSmack *o = &w->smk[i];
+        for (int c = 0; c < 3; c++) o->car.pos[c] = a->pos[c] + (b->pos[c] - a->pos[c]) * u;
+        for (int c = 0; c < 9; c++) o->car.ax[c / 3][c % 3] = (a->ax[c] + (b->ax[c] - a->ax[c]) * u) * (1.0f / 32767.0f);
+        o->version++;
+        if (b == a || u >= 1) s_ostate[i] = -2 - k;   /* settled: not touched again until the next event */
+    }
+    for (int i = 0; i < s_nostate; i++) if (s_ostate[i] <= -2) s_ostate[i] = -1;
 }
 
 int replay_begin(int ncars) {
@@ -53,8 +171,6 @@ int replay_begin(int ncars) {
     s_next = 0;
     return s_buf != NULL;
 }
-
-static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 void replay_record(const Vehicle *v, const CarDamage *d, float t) {
     if (!s_buf || t < s_next || s_n >= s_cap) return;
@@ -142,9 +258,11 @@ int replay_save(const char *path, const ReplayInfo *info, const void *hdr, int h
     FILE *f = fopen(path, "wb");
     if (!f) return -2;
     uint32_t h[6] = {RP_MAGIC, RP_VERSION, (uint32_t)hdr_len, (uint32_t)s_ncars, (uint32_t)s_n, sizeof(RpCar)};
+    uint32_t nob[2] = {(uint32_t)s_nob, sizeof(RpObj)};
     int ok = fwrite(h, sizeof(h), 1, f) == 1 && fwrite(info, sizeof(*info), 1, f) == 1 &&
              fwrite(hdr, 1, hdr_len, f) == (size_t)hdr_len &&
-             fwrite(s_buf, s_fsize, s_n, f) == (size_t)s_n;
+             fwrite(s_buf, s_fsize, s_n, f) == (size_t)s_n &&
+             fwrite(nob, sizeof(nob), 1, f) == 1 && (!s_nob || fwrite(s_ob, sizeof(RpObj), s_nob, f) == (size_t)s_nob);
     fclose(f);
     return ok ? 0 : -3;
 }
@@ -153,7 +271,7 @@ int replay_load(const char *path, void *hdr, int hdr_len) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     uint32_t h[6];
-    if (fread(h, sizeof(h), 1, f) != 1 || h[0] != RP_MAGIC || h[1] != RP_VERSION || (int)h[2] != hdr_len ||
+    if (fread(h, sizeof(h), 1, f) != 1 || h[0] != RP_MAGIC || h[1] < 1 || h[1] > RP_VERSION || (int)h[2] != hdr_len ||
         h[5] != sizeof(RpCar) || h[3] < 1 || h[3] > MAX_CARS) { fclose(f); return -2; }
     ReplayInfo info;
     if (fread(&info, sizeof(info), 1, f) != 1 || fread(hdr, 1, hdr_len, f) != (size_t)hdr_len) { fclose(f); return -3; }
@@ -164,6 +282,13 @@ int replay_load(const char *path, void *hdr, int hdr_len) {
     if (!s_buf) { fclose(f); return -4; }
     s_cap = s_n = (int)h[4];
     int ok = fread(s_buf, s_fsize, s_n, f) == (size_t)s_n;
+    uint32_t nob[2];
+    if (ok && h[1] >= 2 && fread(nob, sizeof(nob), 1, f) == 1 && nob[1] == sizeof(RpObj) && nob[0] && nob[0] <= RP_OBJ_CAP) {
+        s_ob = malloc(sizeof(RpObj) * nob[0]);
+        if (s_ob && fread(s_ob, sizeof(RpObj), nob[0], f) == nob[0]) s_nob = (int)nob[0];
+        else { free(s_ob); s_ob = NULL; }
+        s_onext_t = 1e30f;   /* loaded: no recording on top */
+    }
     fclose(f);
     if (!ok) { replay_free(); return -5; }
     return 0;
@@ -173,7 +298,7 @@ int replay_peek(const char *path, ReplayInfo *info) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     uint32_t h[6];
-    int ok = fread(h, sizeof(h), 1, f) == 1 && h[0] == RP_MAGIC && h[1] == RP_VERSION && fread(info, sizeof(*info), 1, f) == 1;
+    int ok = fread(h, sizeof(h), 1, f) == 1 && h[0] == RP_MAGIC && h[1] >= 1 && h[1] <= RP_VERSION && fread(info, sizeof(*info), 1, f) == 1;
     fclose(f);
     if (!ok) return -2;
     info->track[sizeof(info->track) - 1] = info->desc[sizeof(info->desc) - 1] = 0;

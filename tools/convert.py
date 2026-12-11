@@ -217,6 +217,52 @@ def uv_scroll_speed(mt):
     return 0
 
 
+ANIM_FRAME_TIME = 0.1   # ambient article animations: not in the data; the CmAn intro moves of the same export use 0.1 s
+
+
+def quat_rows(q):
+    """Row-vector rotation of an 'An tq' quaternion (x, y, z, w): world = v @ quat_rows(q) + pos (as the `tr` matrix)."""
+    x, y, z, w = (float(a) for a in q)
+    r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                  [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                  [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]], np.float32)
+    return r.T
+
+
+def article_anim(d, ents):
+    """Frames (quaternion, position) of an animated track article ('An' level 'tq': 52-byte world poses; vans,
+    church bell, rescue helicopter and blades, cranes, workers ...), None if it has none."""
+    an = next(((cnt, t) for lv, c, lf, cnt, t in ents if c == b'An' and lv == 0x7174), None)
+    if an is None or an[0] < 2:
+        return None
+    return np.array([struct.unpack_from('<7f', d, an[1] + k * 52) for k in range(an[0])], np.float32)
+
+
+def anim_deltas(anim, mtr, g_first, ng, groups):
+    """Per frame the motion from the placed vertices (row-vector placement mtr) to the frame's pose, in the .trk
+    space (x mirrored): p' = A p + b, 12 floats (A row-major, b). The groups' bounding spheres grow to cover the path."""
+    S = np.diag([-1.0, 1.0, 1.0])
+    At = mtr[:3, :3].T.astype(np.float64)
+    bt = mtr[3, :3].astype(np.float64)
+    Ati = np.linalg.inv(At)
+    out = []
+    for f in anim:
+        Ak = quat_rows(f[:4]).T.astype(np.float64)
+        D = S @ Ak @ Ati @ S
+        e = S @ f[4:7].astype(np.float64) - D @ (S @ bt)
+        out.append((D, e))
+    for g in range(g_first, g_first + ng):
+        c = np.array(struct.unpack_from('<3f', groups[g], 0))
+        r = struct.unpack_from('<f', groups[g], 12)[0]
+        cs = np.array([D @ c + e for D, e in out])
+        cm = cs.mean(axis=0)
+        r2 = float(np.linalg.norm(cs - cm, axis=1).max()) + r
+        fl = struct.unpack_from('<H', groups[g], 26)[0] | 0x100   # 0x100: animated (objects.c moves it)
+        groups[g] = struct.pack('<4f', *cm, r2) + groups[g][16:26] + struct.pack('<H', fl) + groups[g][28:]
+    return struct.pack('<IIIf', g_first, ng, len(out), ANIM_FRAME_TIME) + b''.join(
+        struct.pack('<12f', *D.reshape(-1), *e) for D, e in out)
+
+
 def build_track(root, track, out_path):
     d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
     imgs = fsh_images(load(os.path.join(root, 'GameData', 'Track', track + '.fsh')))
@@ -283,6 +329,7 @@ def build_track(root, track, out_path):
             blend_tex.add(n)
     groups, verts = [], []
     nvert = 0
+    anims = []
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
     animdefs = coll.load_animdefs(os.path.join(root, 'GameData', 'Track', 'animdefs.txt'))
     for name, ents in m.articles(d):
@@ -306,6 +353,12 @@ def build_track(root, track, out_path):
         mtr = None if prop else m.transform(d, ents, 0)
         if mtr is not None and np.allclose(mtr, np.eye(4, dtype=np.float32)):
             mtr = None
+        anim = None if prop else article_anim(d, ents)
+        if anim is not None and mtr is None:   # animated without `tr`: modelled about its origin, placed by frame 0
+            mtr = np.eye(4, dtype=np.float32)
+            mtr[:3, :3] = quat_rows(anim[0, :4])
+            mtr[3, :3] = anim[0, 4:7]
+        g_first = len(groups)
         for p in m.mesh(d, ents, 0):
             raw = p['pos'] if mtr is None else (p['pos'] @ mtr[:3, :3] + mtr[3, :3]).astype(np.float32)
             pos = raw * np.array([-1.0, 1.0, 1.0], np.float32)
@@ -337,6 +390,8 @@ def build_track(root, track, out_path):
             st['groups'] += 1
             st['tris'] += n // 3
             st['dropped'] += p['dropped']
+        if anim is not None and len(groups) > g_first:
+            anims.append(anim_deltas(anim, mtr, g_first, len(groups) - g_first, groups))
     texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX, blended=n in blend_tex, mips=True)
                for n in tex_names]
     # flag 8: vegetation (only meaningful together with a cut-out: the collision skips it)
@@ -369,7 +424,13 @@ def build_track(root, track, out_path):
     blob[off_path:] = pblob
     with open(out_path, 'wb') as f:
         f.write(blob)
-    st.update(textures=len(texrecs), path=len(main), mb=round(len(blob) / 1e6, 2))
+    anm_path = out_path[:-4] + '.anm'
+    if anims:   # 'NF5M', u32 count, per article: u32 first group, u32 groups, u32 frames, f32 frame time, frames x 12 f
+        with open(anm_path, 'wb') as f:
+            f.write(b'NF5M' + struct.pack('<I', len(anims)) + b''.join(anims))
+    elif os.path.exists(anm_path):
+        os.remove(anm_path)
+    st.update(textures=len(texrecs), path=len(main), mb=round(len(blob) / 1e6, 2), anims=len(anims))
     return st
 
 
@@ -623,7 +684,7 @@ def build_car(root, car, out_path, style_idx=0):
                 nenv += n
                 env = 2048 | env_slot[p['mat']] << 12
             flags = env | (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
-                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS) else 0)
+                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS + ('Decal', 'Needle')) else 0)
             batches.append(struct.pack('<IIhHBBh3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
                                        rest, *pivot, extra))
             nvert += n
@@ -713,6 +774,44 @@ SIM_MODELS = [('356A', '356A'), ('356B', '356B'), ('356', '356'), ('550', '550a'
 def sim_model(stem):
     low = stem.lower()
     return next((m for p, m in SIM_MODELS if low.startswith(p.lower())), 'default')
+
+
+def build_smash_pieces(root, track, out_path):
+    """Pieces of a smashing crate (animdefs BBOX: PIECE sections with QuatGroup=BX01..BX15): library articles
+    (Base bit 0x8000, template groups with the same FourCC in the .trk) with an 'An' entry of level 'tq' = 31
+    52-byte frames (quaternion x, y, z, w, position, scale, ...) relative to the crate's origin (bottom centre; the
+    first frame is the assembled crate). The frame time is not in the data: it is fitted to gravity from the
+    pieces' fall (about 0.026 s). -> tracks/<t>.smp: 'NF5Q', u32 pieces, u32 frames, f32 frame time, then per piece
+    u32 FourCC and frames x 7 floats (quaternion, position) in the original space. Returns the piece count."""
+    d = load(os.path.join(root, 'GameData', 'Track', track + '.crp'))
+    txt = open(os.path.join(root, 'GameData', 'Track', 'animdefs.txt'), 'r', encoding='latin1').read()
+    txt = re.sub(r'//[^\n]*', '', txt)
+    sec = re.search(r'tag\s*=\s*BBOX\s*;(.*?)SECTION\s*:\s*ANIM', txt, re.S | re.I)
+    want = {struct.unpack('<I', g.upper().encode('latin1')[:4].ljust(4, b'\0'))[0]
+            for g in re.findall(r'QuatGroup\s*=\s*(\w+)', sec.group(1) if sec else '')}
+    pieces = []
+    for name, ents in m.articles(d):
+        base = next((t for lv, c, lf, cnt, t in ents if c == b'Ba'), None)
+        an = next(((cnt, t) for lv, c, lf, cnt, t in ents if c == b'An' and lv == 0x7174), None)
+        if base is None or an is None or not struct.unpack_from('<I', d, base)[0] & 0x8000:
+            continue
+        tag = struct.unpack_from('<I', d, base + 0x44)[0]
+        if tag not in want:
+            continue
+        fr = np.array([struct.unpack_from('<7f', d, an[1] + k * 52) for k in range(an[0])], np.float32)
+        pieces.append((tag, fr))
+    if not pieces:
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        return 0
+    nf = min(len(f) for _, f in pieces)
+    d2 = np.median(np.concatenate([np.diff(f[:nf, 5], 2)[:nf - 6] for _, f in pieces]))
+    dt = float(np.sqrt(-d2 / 9.81)) if d2 < 0 else 1.0 / 30
+    with open(out_path, 'wb') as fh:
+        fh.write(b'NF5Q' + struct.pack('<IIf', len(pieces), nf, dt))
+        for tag, f in pieces:
+            fh.write(struct.pack('<I', tag) + f[:nf].astype('<f4').tobytes())
+    return len(pieces)
 
 
 def build_intro_cams(root, track, out_path):
@@ -911,17 +1010,18 @@ def copy_spl(root, out_dir):
                 n += 1
     return n
 
-SFX_EVENTS = ('skid', 'scrape', 'impact', 'squeal', 'rumble')
+SFX_EVENTS = ('skid', 'scrape', 'impact', 'squeal', 'rumble', 'oneshot', 'thunder')
 # fixed slot lists (index = position): squeal 0x28..0x2f picked by surface patch and tyre type (Sfx_PlayEvent
 # 0x4a93c0), surface rumble 0x11 + surface class (CarSound_Update 0x4aa050); missing slots stay as empty records
-SFX_FIXED = {'squeal': list(range(0x28, 0x30)), 'rumble': list(range(0x11, 0x21))}
+# contact sounds 0x30..0x7f (index = slot - 0x30), picked as the original's 0x4a8e60 (orig.c orig_contact_slot)
+SFX_FIXED = {'squeal': list(range(0x28, 0x30)), 'rumble': list(range(0x11, 0x21)), 'oneshot': list(range(0x30, 0x80))}
 SFX_DEFAULT = (
     '# effect  slot[,slot...] of GameData/Sounds/SND_coll.bnk. skid/scrape as the original Sfx_PlayEvent 0x4a93c0',
-    '# on the road (surface 1, patch 5): standard tyres 0x2a, body scrape 0x28 (slot 8 was a siren). The impact',
-    '# slots are still guessed from the spectra. Edit and run convert.py again (--tracks none --cars none).',
+    '# on the road (surface 1, patch 5): standard tyres 0x2a, body scrape 0x28 (slot 8 was a siren). Contact',
+    '# sounds use the original selection (event oneshot); impact is unused. Edit and run convert.py again.',
     'skid 42',
     'scrape 40',
-    'impact 48,49,53,57,61',
+    'impact',
 )
 
 
@@ -971,25 +1071,33 @@ def build_sfx(root, out_dir):
         line = line.split('#')[0].split()
         if len(line) == 2 and line[0] in SFX_EVENTS:
             want[line[0]] = [int(x) for x in line[1].split(',') if x.strip()]
-    d = load_raw(os.path.join(root, 'GameData', 'Sounds', 'SND_coll.bnk'))
-    ents = ea.bank_entries(d)
+    d0 = load_raw(os.path.join(root, 'GameData', 'Sounds', 'SND_coll.bnk'))
+    ents = ea.bank_entries(d0)
+    # thunder: track.viv thunder_991..999.bnk (ids 0x3df + rand % 9, 0x4a8340), one sample each
+    tv = ea.viv_files(open(os.path.join(root, 'GameData', 'Sounds', 'track.viv'), 'rb').read())
+    thunder = [(tv['thunder_%d.bnk' % i], ea.bank_entries(tv['thunder_%d.bnk' % i])[0]) for i in range(991, 1000)]
     events, recs, blobs, pos = [], [], [], 0
     for ev in SFX_EVENTS:
-        slots = SFX_FIXED[ev] if ev in SFX_FIXED else [k for k in want.get(ev, []) if k in ents]
-        events.append(struct.pack('<2I', len(recs), len(slots)))
-        for k in slots:
-            if k not in ents:
+        if ev == 'thunder':
+            src = thunder
+        else:
+            slots = SFX_FIXED[ev] if ev in SFX_FIXED else [k for k in want.get(ev, []) if k in ents]
+            src = [(d0, ents[k]) if k in ents else None for k in slots]
+        events.append(struct.pack('<2I', len(recs), len(src)))
+        for it in src:
+            if it is None:
                 recs.append([pos, 0, 0, 0, 0])   # empty record (slot missing in the bank)
                 continue
-            t = ents[k]
+            d, t = it
             pcm = ea.decode(d, t)
             # patch volume PT 0x0e /127 (0x5905a5; squeal 0x2a 115, scrape/impacts 127), the same scale as the engine
             # samples' (build_sound), so the mix keeps the original's balance
             gain = patch_gain(t)
             pcm = np.clip(pcm.astype(np.float32) * gain, -32768, 32767).astype(np.int16)
             ls, le = t.get(0x86, 0), t.get(0x87, 0)
-            if ev == 'impact' or le <= ls + 64 or le >= len(pcm):
-                ls, le = (0, 0) if ev == 'impact' else (0, len(pcm) - 1)
+            one = ev in ('impact', 'oneshot', 'thunder')
+            if one or le <= ls + 64 or le >= len(pcm):
+                ls, le = (0, 0) if one else (0, len(pcm) - 1)
             # rate at pitch 1.0 (detune applied) | pitch range (PT tag 0x0a, semitones of the voice controller, Voice_UpdatePitch 0x589f40) << 24
             recs.append([pos, len(pcm), ls, le, int(round(patch_base_rate(t))) | (min(t.get(0x0a, 0), 255) << 24)])
             blobs.append(pcm.astype('<i2').tobytes())
@@ -1096,6 +1204,7 @@ def main():
             print('track', t, build_track(root, t, os.path.join(out, 'tracks', t + '.trk')), flush=True)
         print('  collision', build_collision(root, t, animdefs, os.path.join(out, 'tracks', t + '.col')), flush=True)
         print('  intro cameras', build_intro_cams(root, t, os.path.join(out, 'tracks', t + '.cam')), flush=True)
+        print('  smash pieces', build_smash_pieces(root, t, os.path.join(out, 'tracks', t + '.smp')), flush=True)
         print('  weather keys', build_weather(root, t, os.path.join(out, 'tracks', t + '.wx')), flush=True)
         cop = os.path.join(tdir, 'Cops', t + '.cop')   # police start points (count, then 5 x i32: 1, node, 0, dir, 1)
         if os.path.exists(cop):

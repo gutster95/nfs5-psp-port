@@ -4,7 +4,7 @@
  * and up to 0x19000 bytes of 8-byte events, 0x413fd0 / 0x414060) and simulates the race again. Our game step
  * is not deterministic across frames (traffic, damage and audio run per frame), so the replay keeps the cars'
  * poses instead: 20 samples per second of every car (render pose, wheels, engine, damage zones), played back
- * with interpolation.
+ * with interpolation. Moved track objects (signs, cones, smashed boxes) are kept as an event stream.
  *
  * TV cameras: GameData/Track/<track>_cameras.scn (CAMERA_ELEMENT v4 + TRIGGER_ELEMENT type 6). A camera
  * trigger passed by the watched car switches to the camera it links (trigger field 11 = element index),
@@ -25,6 +25,13 @@ float replay_length(void);
 int replay_ncars(void);
 /* playback: writes the poses at time t into the vehicles (render fields only) and the damage zones */
 void replay_apply(Vehicle *v, CarDamage *d, float t);
+
+/* track objects (port addition; the original re-simulates them): smackables that moved (pose at most every
+   1 / REPLAY_HZ s) and boxes that smashed, as a time-ordered event stream next to the car samples */
+void replay_record_world(const OWorld *w, float t);
+/* playback: the objects' poses at time t (interpolated), smashed boxes; going back in time resets them first */
+void replay_apply_world(OWorld *w, float t);
+int replay_world_events(void);
 
 /* save/load: an info block (shown in the load list), a caller header (race setup), the samples */
 typedef struct {
