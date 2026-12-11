@@ -140,12 +140,13 @@ int track_cells(Track *t) {
         const Group *g = &t->groups[i];
         TrackCell *c = &t->cells[slot[cell_of[i]]];
         t->cell_groups[c->first + c->count++] = (uint32_t)i;
-        if (g->cx - g->r < c->x0) c->x0 = g->cx - g->r;
-        if (g->cy - g->r < c->y0) c->y0 = g->cy - g->r;
-        if (g->cz - g->r < c->z0) c->z0 = g->cz - g->r;
-        if (g->cx + g->r > c->x1) c->x1 = g->cx + g->r;
-        if (g->cy + g->r > c->y1) c->y1 = g->cy + g->r;
-        if (g->cz + g->r > c->z1) c->z1 = g->cz + g->r;
+        float r = g->r + ((g->flags & 0x40) ? 20.0f : 0.0f);   /* objects that can be knocked away (objects.c) */
+        if (g->cx - r < c->x0) c->x0 = g->cx - r;
+        if (g->cy - r < c->y0) c->y0 = g->cy - r;
+        if (g->cz - r < c->z0) c->z0 = g->cz - r;
+        if (g->cx + r > c->x1) c->x1 = g->cx + r;
+        if (g->cy + r > c->y1) c->y1 = g->cy + r;
+        if (g->cz + r > c->z1) c->z1 = g->cz + r;
     }
     free(cnt);
     free(cell_of);

@@ -284,18 +284,31 @@ def build_track(root, track, out_path):
     groups, verts = [], []
     nvert = 0
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
+    animdefs = coll.load_animdefs(os.path.join(root, 'GameData', 'Track', 'animdefs.txt'))
     for name, ents in m.articles(d):
         is_road = name.startswith('RD')
         # library articles (Base word bit 0x8000: cones, arrows, vehicles ... placed by the scenario .scn
         # files) are templates in their own coordinates: group flag 0x10, FourCC (Base +0x44) in the pad word
-        prop = 0
+        prop, dyn = 0, 0
         for lv, cid, lf, cnt, t in ents:
             if cid == b'Ba':
                 if struct.unpack_from('<I', d, t)[0] & 0x8000:
                     prop = struct.unpack_from('<I', d, t + 0x44)[0] or 0xFFFFFFFF
+                else:
+                    # smackables (signs, cones, parked trucks) and boxes that smash: group flag 0x40, the runtime
+                    # moves or hides them (matched to the .col objects by position)
+                    ad = coll.anim_def(animdefs, struct.unpack_from('<I', d, t + 0x44)[0])
+                    dyn = 0x40 if ad and (ad[1] == 3 or (ad[1] == 2 and ad[4] and not ad[3])) else 0
                 break
+        # placed articles (signs, crates, hydrants, alps OBJ0/1 ...) are modelled about their own origin and put in place by
+        # their `tr` matrix (row vectors, translation in row 3), as the collision data does; library props stay
+        # templates. Until 2026-12-11 the matrix was not applied: all of them stood at the world origin.
+        mtr = None if prop else m.transform(d, ents, 0)
+        if mtr is not None and np.allclose(mtr, np.eye(4, dtype=np.float32)):
+            mtr = None
         for p in m.mesh(d, ents, 0):
-            pos = p['pos'] * np.array([-1.0, 1.0, 1.0], np.float32)
+            raw = p['pos'] if mtr is None else (p['pos'] @ mtr[:3, :3] + mtr[3, :3]).astype(np.float32)
+            pos = raw * np.array([-1.0, 1.0, 1.0], np.float32)
             n = len(pos)
             if not n:
                 continue
@@ -309,7 +322,7 @@ def build_track(root, track, out_path):
             tex = tex_index.get(mat_tex.get(p['mat']), -1)
             c = pos.mean(axis=0)
             r = float(np.linalg.norm(pos - c, axis=1).max())
-            flags = 0x10 if prop else 1 if is_road else 0
+            flags = 0x10 if prop else 1 if is_road else dyn
             if mat_tex.get(p['mat']) in blend_tex:
                 flags |= 2
             if not prop and p['mat'] in mat_scroll:     # UV animation: flag 0x20, signed speed in the pad word
@@ -741,10 +754,12 @@ def build_collision(root, track, animdefs, out_path):
     nodes = [ai_data.Node(sim[0][i:i + ai_data.NODE_SIZE]).pos for i in range(0, len(sim[0]), ai_data.NODE_SIZE)] if sim else []
     fence = coll.fence_open_boundary(polys, edges, nodes)
     objs = coll.track_objects(d, animdefs)
-    n = coll.write_track_col(out_path, polys, edges + fence, objs)
+    smack = coll.track_smackables(d, animdefs)
+    n = coll.write_track_col(out_path, polys, edges + fence, objs, smack)
     ai = ai_data.write_track_ai(root, track, d, out_path[:-4] + '.ai')
     ai_data.write_track_ai(root, track, d, out_path[:-4] + '_b.ai', reverse=True)
-    return dict(support=n, edges=len(edges), fence=len(fence), skipped_special=st['special'], objects=len(objs), ai=ai)
+    return dict(support=n, edges=len(edges), fence=len(fence), skipped_special=st['special'], objects=len(objs),
+                smack=len(smack), ai=ai)
 
 
 def load_raw(path):

@@ -422,6 +422,21 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
             float ax[3][3], pos[3];
             for (int k = 0; k < 3; k++) { ax[0][k] = nd->lat[k]; ax[1][k] = nd->up[k]; ax[2][k] = nd->fwd[k]; }
             for (int k = 0; k < 3; k++) pos[k] = nd->pos[k] + nd->up[k] * (0.5f + c->p->half[1]);
+            /* port: another car already on that spot (several AI cars reset onto the same node, e.g. a Factory
+               Driver start off the graph) -> step aside along the node's lateral axis; coincident boxes give NaN */
+            static const float side[5] = {0, 2.6f, -2.6f, 5.2f, -5.2f};
+            for (int s = 0; s < 5; s++) {
+                float q[3];
+                for (int k = 0; k < 3; k++) q[k] = pos[k] + nd->lat[k] * side[s];
+                int busy = 0;
+                for (int j = 0; j < n && !busy; j++) {
+                    const OCar *o = &vp[j]->oc;
+                    if (vp[j] == c) continue;
+                    float dx = o->pos[0] - q[0], dz = o->pos[2] - q[2];
+                    busy = dx * dx + dz * dz < 2.4f * 2.4f && fabsf(o->pos[1] - q[1]) < 3.0f;
+                }
+                if (!busy || s == 4) { memcpy(pos, q, sizeof(q)); break; }
+            }
             place_orig(c, t, pos, ax, -1);
             continue;
         }

@@ -104,6 +104,11 @@ void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, i
 void car_params_parts(const uint8_t *const *parts, int n, const float *dmg);   /* installed parts for the next load */   /* .sim + .phy (NULL: next to the .sim) */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
+/* objects.c: track groups of smackables / smashing boxes (group flag 0x40) follow their objects */
+int objects_setup(Track *t, const OWorld *w);               /* after mission props; returns the matched groups */
+extern int g_objects_flagged, g_objects_bytes;
+int objects_update(Track *t, const OWorld *w);              /* after the physics steps; groups rebuilt */
+void objects_free(void);
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
 extern OaTrack g_oai;                                       /* the original AI's node graph and tables */
 int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<name>.ai, ai/drivers.per */

@@ -8,8 +8,10 @@
  * Approximations (not recovered from the exe):
  *  - shape 0 triggers (only the v3 End of canyon_st210 needs one) count when the car centre is within `width` m;
  *  - the arrow shown is the one linked to the last trigger passed (start first);
- *  - cones are not run through the original object-car physics (Car_ObjectDynamicsTick): a cone counts as
- *    knocked when it overlaps the car's collision box and then tips over and slides to a stop on its own;
+ *  - cones run as smackables of the collision world (orig.c: the original object cars, Car_ObjectDynamicsTick)
+ *    with the template's box; a cone counts as knocked once it was hit (+0x7c; the original counts +0x42c, set by
+ *    the same pair contact for contact code 0x10). Without a collision world the old approximation is kept: it
+ *    counts when it overlaps the car's collision box and then tips over and slides to a stop on its own;
  *  - other props are drawn but have no collision;
  *  - the GEOM matrix rows are taken as the object's right/up/forward axes in world space.
  * All positions here are in the original world (x of the render space negated). */
@@ -236,10 +238,11 @@ int mission_load(Mission *m, Track *t, const char *scn_path) {
             in->first = (uint32_t)first;
             first += in->nverts;
             in->group = t->ngroups++;
+            in->smk = -1;
             Group *g = &t->groups[in->group];
             *g = t->groups[find_template(t, in->fourcc)];
             g->first = in->first;
-            g->flags = 0;
+            g->flags = in->cone ? 0x40 : 0;   /* 0x40: culling cells allow for the cone being knocked away */
             g->pad = 0;
             place_inst(t, in);
         }
@@ -274,13 +277,41 @@ static void show_arrow(Mission *m, Track *t, int trig) {
     m->shown = k;
 }
 
+void mission_attach_smacks(Mission *m, Track *t, OWorld *w) {
+    if (!m->active) return;
+    for (int i = 0; i < m->ninst; i++) {
+        MsInst *in = &m->inst[i];
+        in->smk = -1;
+        if (!in->cone) continue;
+        float R[3][3], lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+        for (int r = 0; r < 3; r++) {   /* unit axes (the GEOM rows; the scale is separate) */
+            float l = sqrtf(dot3(in->m[r], in->m[r]));
+            for (int k = 0; k < 3; k++) R[r][k] = l > 1e-6f ? in->m[r][k] / l : (r == k);
+        }
+        memcpy(in->m, R, sizeof(R));
+        for (uint32_t k = 0; k < in->nverts; k++) {
+            const Vert *s = &t->verts[in->tmpl_first + k];
+            float l[3] = {-s->x * in->scale, s->y * in->scale, s->z * in->scale};
+            for (int a = 0; a < 3; a++) { if (l[a] < lo[a]) lo[a] = l[a]; if (l[a] > hi[a]) hi[a] = l[a]; }
+        }
+        float half[3], pos[3];
+        for (int a = 0; a < 3; a++) { in->off[a] = (lo[a] + hi[a]) * 0.5f; half[a] = (hi[a] - lo[a]) * 0.5f; }
+        for (int k = 0; k < 3; k++) pos[k] = in->pos0[k] + in->off[0] * R[0][k] + in->off[1] * R[1][k] + in->off[2] * R[2][k];
+        /* animdefs CONE: kSmackable, kAudPylon (contact code 0x10), mass 20 */
+        in->smk = oworld_add_smack(w, pos, (const float (*)[3])R, half, 20.0f / 128.0f, in->fourcc, 0x10);
+        in->smk_ver = in->smk >= 0 ? w->smk[in->smk].version : 0;
+        place_inst(t, in);
+    }
+}
+
 void mission_reset(Mission *m, Track *t) {
     if (!m->active) return;
     for (int i = 0; i < MAX_CARS; i++) { m->seq[i] = 1; m->done[i] = 0; }
     m->cones = 0;
     for (int i = 0; i < m->ninst; i++) {
         MsInst *in = &m->inst[i];
-        if (in->hit || in->tip != 0) {
+        if (in->smk >= 0 && in->smk < g_oworld.nsmk) memcpy(in->m, g_oworld.smk[in->smk].ax0, sizeof(in->m));
+        if (in->hit || in->tip != 0 || in->smk >= 0) {
             memcpy(in->pos, in->pos0, 12);
             in->hit = 0; in->tip = 0; in->t = 0;
             memset(in->vel, 0, 12);
@@ -331,6 +362,18 @@ static void cones_update(Mission *m, Track *t, const Vehicle *v, int n, float dt
     for (int i = 0; i < m->ninst; i++) {
         MsInst *in = &m->inst[i];
         if (!in->cone) continue;
+        if (in->smk >= 0 && in->smk < g_oworld.nsmk) {   /* the original object car */
+            const OSmack *o = &g_oworld.smk[in->smk];
+            if (o->car.ground_on_7c && !in->hit) { in->hit = 1; m->cones++; }
+            if (o->version == in->smk_ver) continue;
+            in->smk_ver = o->version;
+            memcpy(in->m, o->car.ax, sizeof(in->m));
+            for (int k = 0; k < 3; k++)
+                in->pos[k] = o->car.pos[k] - in->off[0] * o->car.ax[0][k] - in->off[1] * o->car.ax[1][k] - in->off[2] * o->car.ax[2][k];
+            in->tip = 0;
+            place_inst(t, in);
+            continue;
+        }
         if (!in->hit) {
             for (int k = 0; k < n; k++) {
                 const OCar *c = &v[k].oc;

@@ -378,7 +378,7 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
       for (int gk = 0; gk < gcount && nvis < MAX_VIS; gk++) {
         int i = tr->ncells && tr->cells ? (int)tr->cell_groups[gfirst + gk] : gfirst + gk;
         const Group *g = &tr->groups[i];
-        if (g->flags & 0x10) continue;   /* library prop template (instanced by mission.c) */
+        if (g->flags & 0x90) continue;   /* library prop template (instanced by mission.c) / smashed box (objects.c) */
         float r = g->r;
         if (all_in) goto visible;
         if (pdist(&fr[0], g->cx, g->cy, g->cz) < -r) continue;

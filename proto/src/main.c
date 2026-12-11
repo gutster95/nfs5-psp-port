@@ -47,7 +47,13 @@
 static void skid_clear(void);
 static int g_fx_off;   /* autotest `fxoff N`: 1 shadows, 2 glares, 4 skid marks off, 64 rain/snow (cost check) */
 static int g_at_node = -1;
+static int g_objects_matched;   /* track groups following an object (log) */
+static int g_list_max;          /* most bytes of a main list (log) */
 static float g_at_offroad;   /* autotest `offroad N` */
+static float g_at_smack;     /* autotest `smacktest N`: drive the player into the nearest smackable */
+static int g_at_nosmk;       /* autotest `nosmk 1`: no smackables (test) */
+static int g_at_scene;       /* autotest `scene N`: load <track>_stN.scn in any race */
+static int g_smack_hold;     /* smacktest running: no autopilot (its node reset would put the car back) */
 static int g_at_cops;        /* autotest `cops 1`: police on patrol in any race */   /* autotest `wxnode N`: weather taken at this track node (test) */
 /* race intro (AnimCam, camera id 14): one of the track's five camera moves (tracks/<t>.cam, tools/convert.py
    build_intro_cams) around the player's car before the countdown; poses in the car's model space */
@@ -517,10 +523,11 @@ static int load_race(const Setup *su, char *err, int errn) {
     if (e) { snprintf(err, errn, "Track %s: error %d", g_tracks[su->track], e); return -1; }
     load_progress(3);
     mission_clear(&g_ms);
-    g_free_roam = su->scene > 0;
+    int scene = su->scene > 0 ? su->scene : g_at_scene;   /* autotest `scene N`: a scenario in any race */
+    g_free_roam = scene > 0;
     g_resets = 0;
-    if (su->scene > 0) {   /* before anything keeps pointers into the track: mission_load grows it */
-        snprintf(p, sizeof(p), "%sdata/tracks/%s_st%d.scn", g_base, g_tracks[su->track], su->scene);
+    if (scene > 0) {   /* before anything keeps pointers into the track: mission_load grows it */
+        snprintf(p, sizeof(p), "%sdata/tracks/%s_st%d.scn", g_base, g_tracks[su->track], scene);
         e = mission_load(&g_ms, &g_track, p);
         if (e) { snprintf(err, errn, "Scenario %s: error %d", p, e); return -1; }
     }
@@ -556,6 +563,10 @@ static int load_race(const Setup *su, char *err, int errn) {
     snprintf(p, sizeof(p), "%sdata/tracks/%s.col", g_base, g_tracks[su->track]);
     e = physics_load_track(p, !strcmp(g_tracks[su->track], "autobahn"));
     if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
+    {
+        if (g_at_nosmk) g_oworld.nsmk = 0;
+        else mission_attach_smacks(&g_ms, &g_track, &g_oworld);   /* Factory Driver cones: original object cars */
+    }
     {
         char per[320];
         g_mirror = g_hud_mirror = (su->direction & 2) != 0;
@@ -657,6 +668,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     }
     e = road_build(&g_road, &g_track);
     if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
+    g_objects_matched = objects_setup(&g_track, &g_oworld);   /* after mission props: smackables, smashing boxes */
     track_cells(&g_track);   /* after mission props were added */
     load_progress(10);
     vehicles_ai_setup(g_veh, g_nrc, su->difficulty, su->driver);
@@ -769,6 +781,9 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "fxoff ", 6)) g_fx_off = atoi(line + 6);
         else if (!strncmp(line, "wxnode ", 7)) g_at_node = atoi(line + 7);
         else if (!strncmp(line, "offroad ", 8)) g_at_offroad = (float)atof(line + 8);
+        else if (!strncmp(line, "smacktest ", 10)) g_at_smack = (float)atof(line + 10);
+        else if (!strncmp(line, "scene ", 6)) g_at_scene = atoi(line + 6);
+        else if (!strncmp(line, "nosmk ", 6)) g_at_nosmk = atoi(line + 6);
         else if (!strncmp(line, "cops ", 5)) g_at_cops = atoi(line + 5);
         else if (!strncmp(line, "hud ", 4)) g_hud = atoi(line + 4);
         else if (!strncmp(line, "night ", 6)) g_at_night = atoi(line + 6);
@@ -1445,16 +1460,17 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
         if (g_fe_auto_frames > 0) {   /* front-end autotest: drive by autopilot, then a screenshot */
-            g_autopilot = !g_fe_idle;
+            g_autopilot = !g_fe_idle && !g_smack_hold;
             if (g_felog && g_ms.active && g_fe_auto_frames % 300 == 0)
                 fprintf(g_felog, "mission seq=%d done=%d cones=%d pos=%.1f %.1f %.1f F=%.2f %.2f v=%.1f s35c=%.1f st=%.2f%c", g_ms.seq[0],
                         g_ms.done[0], g_ms.cones, g_veh[0].oc.pos[0], g_veh[0].oc.pos[1], g_veh[0].oc.pos[2], g_veh[0].oc.ax[2][0],
                         g_veh[0].oc.ax[2][2], g_veh[0].speed, g_veh[0].oc.speed_35c, g_veh[0].steer_in, 10);
             if (g_felog && g_fe_auto_frames % 300 == 0) {
-                fprintf(g_felog, "race frames_left=%d state=%d ui=%d clock=%.1f lap=%d/%d pos=%d fin=%d best=%.2f skid=%d/%d maxsk=%.2f surf=%d rumble=%.2f/%.2f sqidx=%d resets=%d objs=%d near=%d objhits=%d smash=%d%c", g_fe_auto_frames,
+                fprintf(g_felog, "race frames_left=%d state=%d ui=%d clock=%.1f lap=%d/%d pos=%d fin=%d best=%.2f skid=%d/%d maxsk=%.2f surf=%d rumble=%.2f/%.2f sqidx=%d resets=%d objs=%d near=%d objhits=%d smash=%d smk=%d smkhits=%d objg=%d/%d list=%d%c", g_fe_auto_frames,
                         g_rs.state, g_rs.ui, g_rs.clock, g_rs.lap[0], g_rs.nlaps, race_position_of(&g_rs, g_veh, 0), g_rs.nfin,
                         g_rs.best[0], g_skid_blk, g_skid_seg, g_skid_max, g_veh[0].oc.surface_464, g_dbg_rumble, g_dbg_rumble_max,
-                        squeal_sample(&g_veh[0]), g_resets, g_oworld.nobj, g_oobj_near, g_oobj_hits, g_osmash, 10);
+                        squeal_sample(&g_veh[0]), g_resets, g_oworld.nobj, g_oobj_near, g_oobj_hits, g_osmash, g_oworld.nsmk, g_osmack_hits,
+                        g_objects_matched, g_objects_flagged, g_list_max, 10);
                 g_dbg_rumble_max = 0;
                 fflush(g_felog);
             }
@@ -1532,6 +1548,55 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 done = 1;
                 vehicle_place(&g_veh[0], &g_track, &g_road, g_veh[0].path_idx, 40.0f);
                 if (g_felog) fprintf(g_felog, "offroad placed lat=%.1f surf=%d\n", g_veh[0].lat, g_veh[0].oc.surface_464);
+            }
+        }
+        {   /* autotest `smacktest N`: N s into the race the player is put 12 m before the nearest smackable, heading at
+               it at 18 m/s; 0.5 / 2.5 s later the object's state is logged and a picture saved (objects.c test) */
+            static int st, k;
+            static float t0, fdir[2];
+            if (frame < 2) st = 0;
+            if (g_at_smack > 0 && session && g_oworld.nsmk) {
+                OCar *c = &g_veh[0].oc;
+                if (st == 0 && g_rs.clock > g_at_smack) {
+                    float bd = 1e30f;
+                    k = 0;
+                    for (int i = 0; i < g_oworld.nsmk; i++) {
+                        const float *p = g_oworld.smk[i].pos0;
+                        float d = (p[0] - c->pos[0]) * (p[0] - c->pos[0]) + (p[2] - c->pos[2]) * (p[2] - c->pos[2]);
+                        if (d < bd) { bd = d; k = i; }
+                    }
+                    const OSmack *o = &g_oworld.smk[k];
+                    float f[3] = {o->pos0[0] - c->pos[0], 0, o->pos0[2] - c->pos[2]}, l = sqrtf(f[0] * f[0] + f[2] * f[2]);
+                    if (l < 1e-3f) { f[0] = 0; f[2] = 1; l = 1; }
+                    f[0] /= l; f[2] /= l;
+                    float p[3] = {o->pos0[0] - f[0] * 12.0f, o->pos0[1] - o->half0[1], o->pos0[2] - f[2] * 12.0f};
+                    vehicle_place_at(&g_veh[0], &g_track, p, f);
+                    fdir[0] = f[0]; fdir[1] = f[2];
+                    g_smack_hold = 1;
+                    t0 = g_rs.clock;
+                    st = 1;
+                    if (g_felog) fprintf(g_felog, "smacktest placed obj=%d tag=%.4s dist=%.1f mass=%.3f\n", k, (const char *)&o->tag, l, o->mass0);
+                }
+                if (st == 1 && g_rs.clock < t0 + 0.8f && !g_oworld.smk[k].car.ground_on_7c) {   /* the place's brake hold */
+                    c->vel[0] = fdir[0] * 18.0f; c->vel[2] = fdir[1] * 18.0f;
+                } else if (st >= 1 && st < 3) {   /* after the hit: stop, so the camera sees the object fly */
+                    c->vel[0] *= 0.5f; c->vel[2] *= 0.5f;
+                }
+                if (st == 1 && g_felog && ((int)((g_rs.clock - t0) * 60) % 6) == 0) {
+                    const OSmack *o = &g_oworld.smk[k];
+                    fprintf(g_felog, "smacktrace t=%.2f car=%.1f %.1f %.1f v=%.1f %.1f obj=%.1f %.1f asleep=%d\n", g_rs.clock - t0, c->pos[0], c->pos[1],
+                            c->pos[2], c->vel[0], c->vel[2], o->car.pos[0], o->car.pos[2], o->car.frozen_7d);
+                }
+                if ((st == 1 && g_rs.clock > t0 + 1.0f) || (st == 2 && g_rs.clock > t0 + 2.5f)) {
+                    const OSmack *o = &g_oworld.smk[k];
+                    float dx = o->car.pos[0] - o->pos0[0], dz = o->car.pos[2] - o->pos0[2];
+                    if (g_felog) fprintf(g_felog, "smacktest t=%.1f moved=%.2f up=%.2f hit=%d asleep=%d hits=%d car_v=%.1f car=%.1f %.1f %.1f obj=%.1f %.1f %.1f\n", g_rs.clock - t0,
+                                         sqrtf(dx * dx + dz * dz), o->car.ax[1][1], o->car.ground_on_7c, o->car.frozen_7d, g_osmack_hits,
+                                         sqrtf(c->vel[0] * c->vel[0] + c->vel[2] * c->vel[2]), c->pos[0], c->pos[1], c->pos[2],
+                                         o->car.pos[0], o->car.pos[1], o->car.pos[2]);
+                    if (prev_fb >= 0) save_bmp(st == 1 ? "shot_fe_smack0.bmp" : "shot_fe_smack1.bmp", prev_fb);
+                    if (++st == 3) g_smack_hold = 0;
+                }
             }
         }
         if (!script) {
@@ -1658,6 +1723,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 steps++;
             }
             if (steps == 12) phys_acc = 0;
+            if (steps) objects_update(&g_track, &g_oworld);
             vehicles_interp(g_veh, nsim, phys_acc * PHYS_HZ, dt);
             /* damage: impacts of this frame -> zones; deformed vertices rebuilt only for cars that were hit */
             uint64_t t_d0 = now_us();
@@ -2170,9 +2236,14 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 if (g_nrc == 1) hi.place_done = 0;   /* alone on the course: no finishing place */
             }
             for (int i = 0; i < nsim && i < MAX_CARS; i++) { hi.map_x[i] = g_veh[i].px; hi.map_z[i] = g_veh[i].pz; }
-            if (!session || (g_rs.ui != RUI_SUMMARY && g_rs.ui != RUI_REPLAY)) hud_draw(&hi);
+            /* the main list holds 64 KB (about 20 KB in a race): never let the 2D layers overflow it */
+            if ((!session || (g_rs.ui != RUI_SUMMARY && g_rs.ui != RUI_REPLAY)) && sceGuCheckList() < 40 * 1024) hud_draw(&hi);
         }
-        if (session) race_draw(&g_rs, g_veh);
+        if (session && sceGuCheckList() < 48 * 1024) race_draw(&g_rs, g_veh);
+        {   /* main list use (64 KB per buffer; an overflow trashes the statics after g_main_list) */
+            int used = sceGuCheckList();
+            if (used > g_list_max) g_list_max = used;
+        }
         sceGuFinish();
         t_submit = now_us();
 

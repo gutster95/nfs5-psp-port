@@ -39,9 +39,13 @@ DESC_TAGS = [b'vt  ', b'mn  ', b'vu  ', b'fd  ', b'esaB', b'rp  ', b'ef  ']   # 
 
 
 # ------------------------------------------------------------------ animdefs ---
+# AudioTypes of animdefs.txt (kAudSign=0 ..); unknown names (kMetal, kAudMetal) count as 0
+AUDIO_TYPES = {n.lower(): i for i, n in enumerate(
+    ['kAudSign', 'kAudMetalSign', 'kAudGlass', 'kAudWoodBox', 'kAudPylon', 'kAudTree', 'kAudBush', 'kAudCarBody',
+     'kAudWood', 'kAudSnow', 'kAudIce', 'kAudEarth', 'kAudRock'])}
 def load_animdefs(path):
     """ANIM definitions in file order: (tag u32 as Base+0x44 stores it, collideType 0 none / 1 cylinder / 2 box /
-    3 smackable, radius, drivethru, has PIECE sections = smashes on contact)."""
+    3 smackable, radius, drivethru, has PIECE sections = smashes on contact, mass, audioType index)."""
     txt = open(path, 'r', encoding='latin1').read()
     txt = re.sub(r'//[^\n]*', '', txt)
     toks = re.findall(r'[{}=;:]|[^\s{}=;:]+', txt)
@@ -53,7 +57,7 @@ def load_animdefs(path):
             if i >= len(toks) or toks[i] != '{':
                 continue
             depth, i = 1, i + 1
-            tag, ctype, radius, drive, pieces = 0, 0, 0.0, False, False
+            tag, ctype, radius, drive, pieces, mass, audio = 0, 0, 0.0, False, False, 0.0, 0
             while i < len(toks) and depth:
                 t = toks[i]
                 if t == '{':
@@ -74,6 +78,13 @@ def load_animdefs(path):
                             radius = float(v)
                         except ValueError:
                             pass
+                    elif t.lower() == 'mass':
+                        try:
+                            mass = float(v)
+                        except ValueError:
+                            pass
+                    elif t.lower() == 'audiotype':
+                        audio = AUDIO_TYPES.get(v.lower(), 0)
                     elif t.lower() in ('drivethru', 'drivethrough'):
                         try:
                             drive = int(v) != 0
@@ -82,7 +93,7 @@ def load_animdefs(path):
                     i += 2
                 i += 1
             if name == 'ANIM':
-                defs.append((tag, ctype, radius, drive, pieces))
+                defs.append((tag, ctype, radius, drive, pieces, mass, audio))
         else:
             i += 1
     return defs
@@ -454,9 +465,60 @@ def track_objects(d, animdefs):
     return out
 
 
-def write_track_col(path, polys, edges, objects=()):
+def smack_type_code(audio):
+    """Car_InitObjectShape 0x4a1280: contact code +0x44c of an AudioTypes index."""
+    return {1: 0x12, 2: 0x11, 3: 0x14, 4: 0x10, 5: 0xe, 6: 0xf, 7: 3, 8: 9, 9: 10, 10: 0xb, 11: 0xc,
+            12: 0xd}.get(audio, 0x13)
+
+
+def track_smackables(d, animdefs):
+    """Smackable objects (animdefs collideType kSmackable: signs, cones, posts, parked trucks), which the original
+    runs as flag-0x80 object cars (prsche-disasm original_smackable.rs build_smack_records, approximations A174 and
+    A177): box centre, axes (rows of the article's tr matrix), half extents of the selected vt in those axes (a tall
+    flat sign cut to its lowest 0.9 m), mass = animdefs mass / 128, contact code. Original (unmirrored) space."""
+    out = []
+    for part in iter_articles(d):
+        base = next((t for lv, cid, lf, cnt, t in part if cid == b'Ba'), None)
+        if base is None or struct.unpack_from('<I', d, base)[0] & 0x8000:
+            continue
+        tag = struct.unpack_from('<I', d, base + 0x44)[0]
+        ad = anim_def(animdefs, tag)
+        if not ad or ad[1] != 3:
+            continue
+        ordinal = struct.unpack_from('<I', d, base + 4)[0]
+        res = struct.unpack_from('<H', d, base + 0x64 + ordinal * 12 + 8)[0]
+        want = 0 if res == 0xFFFF else res
+        vt = next(((cnt, t) for lv, cid, lf, cnt, t in part if cid == b'vt' and lv == want), None)
+        if vt is None or vt[0] < 1:
+            continue
+        tr = next((t for lv, cid, lf, cnt, t in part if cid == b'tr' and lv == 0), None)
+        m = struct.unpack_from('<16f', d, tr) if tr is not None else (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        pts = [struct.unpack_from('<3f', d, vt[1] + 16 * j) for j in range(vt[0])]
+        if any(v != v or abs(v) > 1e8 for q in pts for v in q):
+            continue
+        w = [tuple(q[0] * m[c] + q[1] * m[4 + c] + q[2] * m[8 + c] + m[12 + c] for c in range(3)) for q in pts]
+        axes = []
+        for r in range(3):
+            a = m[4 * r:4 * r + 3]
+            ln = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) ** 0.5
+            axes.append(tuple(c / ln for c in a) if ln > 1e-9 else tuple(1.0 if c == r else 0.0 for c in range(3)))
+        loc = [tuple(sum(p[c] * ax[c] for c in range(3)) for ax in axes) for p in w]
+        lo = [min(p[i] for p in loc) for i in range(3)]
+        hi = [max(p[i] for p in loc) for i in range(3)]
+        half = [(hi[i] - lo[i]) * 0.5 for i in range(3)]
+        if min(half) < 0.1 and hi[1] - lo[1] > 1.2:   # tall flat sign: keep the lowest 0.9 m (A177)
+            hi[1] = lo[1] + 0.9
+            half[1] = 0.45
+        mid = [(lo[i] + hi[i]) * 0.5 for i in range(3)]
+        pos = [sum(mid[r] * axes[r][c] for r in range(3)) for c in range(3)]
+        out.append(dict(tag=tag, pos=pos, axes=axes, half=[max(h, 0.02) for h in half],
+                        mass=max(ad[5] / 128.0, 1e-4), type=smack_type_code(ad[6])))
+    return out
+
+
+def write_track_col(path, polys, edges, objects=(), smack=()):
     keep = [(f, p) for f, p in polys if f & 0xf]   # every query skips polygons without a surface nibble
-    blob = bytearray(struct.pack('<4sIII', b'NF5L', 2, len(keep), len(edges)))
+    blob = bytearray(struct.pack('<4sIII', b'NF5L', 3, len(keep), len(edges)))
     for f, pts in keep:
         blob += struct.pack('<HBB', f, len(pts), 0)
         for j in range(4):
@@ -471,6 +533,11 @@ def write_track_col(path, polys, edges, objects=()):
         blob += struct.pack('<6f', *o['bmin'], *o['bmax'])
         blob += struct.pack('<8f', *[v for c in o['corners'] for v in c])
         blob += struct.pack('<f', o['radius'])
+    # v3: smackables (f32 pos[3], axes[3][3] rows R/U/F, half[3], mass, u32 tag, u16 contact code, u16 0) = 72 bytes
+    blob += struct.pack('<I', len(smack))
+    for o in smack:
+        blob += struct.pack('<3f9f3ff', *o['pos'], *[v for a in o['axes'] for v in a], *o['half'], o['mass'])
+        blob += struct.pack('<IHH', o['tag'], o['type'], 0)
     open(path, 'wb').write(blob)
     return len(keep)
 

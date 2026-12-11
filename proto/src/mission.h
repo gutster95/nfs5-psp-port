@@ -24,6 +24,9 @@ typedef struct {
     float pos[3], pos0[3], m[3][3], scale;   /* original world */
     /* knocked cone (approximation, see mission.c): velocity, tip axis and angle */
     int hit;
+    int smk;                         /* cone as a smackable of g_oworld (-1: the approximation below) */
+    float off[3];                    /* box centre in the instance frame */
+    uint32_t smk_ver;
     float vel[3], tip_axis[3], tip, t;
     uint32_t tmpl_first, nverts, first;
 } MsInst;
@@ -51,6 +54,8 @@ int mission_load(Mission *m, Track *t, const char *scn_path);
 void mission_clear(Mission *m);
 /* start pose of the player (original world: position and forward); 0 = the scenario has no start */
 int mission_start_pose(const Mission *m, float pos[3], float fwd[3]);
+/* after the collision world is loaded: the cones become smackables of it (original object cars) */
+void mission_attach_smacks(Mission *m, Track *t, OWorld *w);
 /* after the cars were placed: sequences, arrows, cones back up */
 void mission_reset(Mission *m, Track *t);
 /* per frame: triggers for racers 0..n-1, cones; returns a bit mask of the cars that passed their End trigger now */

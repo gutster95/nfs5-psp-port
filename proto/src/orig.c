@@ -331,12 +331,13 @@ static int build_cells(OWorld *w, int n, const float (*box)[4], uint32_t **start
     return 0;
 }
 
+static void smack_init(OSmack *o);
 int oworld_load(OWorld *w, const char *path) {
     memset(w, 0, sizeof(*w));
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     uint32_t h[4];
-    if (fread(h, 4, 4, f) != 4 || h[0] != 0x4c35464eu /* NF5L */ || (h[1] != 1 && h[1] != 2)) { fclose(f); return -2; }
+    if (fread(h, 4, 4, f) != 4 || h[0] != 0x4c35464eu /* NF5L */ || h[1] < 1 || h[1] > 3) { fclose(f); return -2; }
     w->npoly = (int)h[2];
     w->nedge = (int)h[3];
     w->poly = malloc(sizeof(OPoly) * (w->npoly ? w->npoly : 1));
@@ -382,6 +383,19 @@ int oworld_load(OWorld *w, const char *path) {
         }
         w->bytes += w->nobj * (int)sizeof(OObj);
     }
+    uint32_t nsmk = 0;
+    if (h[1] >= 3 && fread(&nsmk, 4, 1, f) == 1 && nsmk > 0 && nsmk < 4096) {
+        w->smk = calloc(nsmk, sizeof(OSmack));
+        for (uint32_t i = 0; w->smk && i < nsmk; i++) {
+            uint8_t rec[72];
+            if (fread(rec, sizeof(rec), 1, f) != 1) break;
+            OSmack *o = &w->smk[w->nsmk++];
+            memcpy(o->pos0, rec, 12); memcpy(o->ax0, rec + 12, 36); memcpy(o->half0, rec + 48, 12);
+            memcpy(&o->mass0, rec + 60, 4); memcpy(&o->tag, rec + 64, 4); memcpy(&o->type, rec + 68, 2);
+            if (!(o->mass0 > 1e-4f)) o->mass0 = 1e-4f;
+        }
+        w->bytes += w->nsmk * (int)sizeof(OSmack);
+    }
     fclose(f);
     w->cell = 8.0f;
     w->x0 = lo[0] - 1; w->z0 = lo[1] - 1;
@@ -414,15 +428,13 @@ int oworld_load(OWorld *w, const char *path) {
     free(box);
     if (r) { oworld_free(w); return -7; }
     w->bytes += w->npoly * (int)sizeof(OPoly) + w->nedge * (int)(sizeof(OEdge) + 4);
+    for (int i = 0; i < w->nsmk; i++) smack_init(&w->smk[i]);   /* after the cells: smack_init needs no query */
     return 0;
-}
-
-void oworld_objects_reset(OWorld *w) {
-    for (int i = 0; i < w->nobj; i++) w->obj[i].flags &= 3;
 }
 
 void oworld_free(OWorld *w) {
     free(w->obj);
+    free(w->smk);
     free(w->poly); free(w->edge); free(w->estamp);
     free(w->pstart); free(w->pidx); free(w->estart); free(w->eidx);
     memset(w, 0, sizeof(*w));
@@ -1483,6 +1495,10 @@ static void clamp_compressions(OCar *c, float dh) {   /* 0x49aec0 */
         else c->w[i].compression = !(v > -travel) ? -travel : v;
     }
 }
+/* Car_ClampAngularVelocity 0x4964d0 limit: 2.25 with resource +0x518, 6.75 for flag-0x80 cars lighter than 0.75 */
+static float ang_limit(const OCar *c) {
+    return c->res_518 ? 2.25f : ((c->flags_52c & 0x80) && c->mass < 0.75f) ? 6.75f : 0.75f;
+}
 static void clamp_angular(float *w, float lim) {
     for (int k = 0; k < 3; k++) {
         if (!(lim >= w[k])) w[k] = lim;
@@ -1570,7 +1586,7 @@ static void body_point_contact(OCar *c, const float *n, const float *pp, float k
     for (int a = 0; a < 3; a++) c->pos[a] += n[a] * deepest;
     for (int i = 0; i < 4; i++) for (int a = 0; a < 3; a++) c->w[i].point[a] += n[a] * deepest;
     vscale(c->ang, fbits(0x3e22f987));   /* 1 / (2 pi) */
-    clamp_angular(c->ang, c->res_518 ? 2.25f : 0.75f);
+    clamp_angular(c->ang, ang_limit(c));
     c->impact_430 = fabs87(dot(n, c->vel)) * 4.0f;
     if (c->impact_430 > c->impact_max) c->impact_max = c->impact_430;
     impact_by_direction(c, n, 0);
@@ -1612,7 +1628,7 @@ static WheelGround ground_contact_tick(OCar *c, const OWorld *wo) {   /* Car_Gro
                 if (!(c->flags_52d & 4) && c->ground_up_3a0 > 0.9f) c->wheels_off_418 = 0;
                 c->landing_ad0 = closing;
                 c->vel[1] = fbits(BOUNCE[c->body_surface_2c & 15]) * 0.4f * closing + rise;
-                clamp_angular(c->ang, c->res_518 ? 2.25f : 0.75f);
+                clamp_angular(c->ang, ang_limit(c));
             }
         } else if (h < 0.005f) soft_contact(c, h, rise, vy);
     } else {
@@ -1675,9 +1691,10 @@ static void apply_zone_damage(OCar *c, float strength, int zone) {
 }
 static void random_spin(OCar *c) {
     const float unit = 1.0f / 65536.0f;
-    float x = (float)rnd_word() * 5.0f * unit - 2.5f;
-    float y = (float)rnd_word() * 2.0f * unit - 1.0f;
-    float z = (float)rnd_word() * 5.0f * unit - 2.5f;
+    float k = (c->flags_52c & 0x80) || c->res_518 ? 4.0f : 1.0f;   /* objects: x20/10/20 */
+    float x = (float)rnd_word() * 5.0f * k * unit - 2.5f * k;
+    float y = (float)rnd_word() * 2.0f * k * unit - 1.0f * k;
+    float z = (float)rnd_word() * 5.0f * k * unit - 2.5f * k;
     c->ang[0] = x; c->ang[1] = y; c->ang[2] = z;
 }
 static void apply_impact(OCar *c, float strength, int zone, int mode) {
@@ -1712,13 +1729,13 @@ static void apply_impact(OCar *c, float strength, int zone, int mode) {
         c->pos[1] = (lift[0] * c->ax[0][1] + lift[1] * c->ax[1][1]) * 0.03125f + c->pos[1];
     }
     for (int k = 0; k < 3; k++) c->ang[k] = local[0] * c->ax[0][k] + local[1] * c->ax[1][k] + local[2] * c->ax[2][k];
-    if (mode != 2) clamp_angular(c->ang, c->res_518 ? 2.25f : 0.75f);
+    if (mode != 2) clamp_angular(c->ang, ang_limit(c));
 }
 static void impact_by_direction(OCar *c, const float *dir, int mode) {
     float r = dot(dir, c->ax[0]), u = dot(dir, c->ax[1]), f = dot(dir, c->ax[2]);
     float strength = c->impact_430;
     if (strength <= 10.0f) return;
-    if (u < -0.5f) apply_impact(c, strength, 8, mode);
+    if (u < -0.5f && !(c->flags_52c & 0x80)) apply_impact(c, strength, 8, mode);
     const float t = 0.1f;
     int zone;
     if (fabs87(r) < t && f < -t) zone = 1;
@@ -2061,6 +2078,7 @@ static int separate_overlap(OCar *a, OCar *b, float *pt, float *n) {
                 float half = sqrtf(dot(vr, vr)) * 0.5f, k = half == 0 ? 1.0f : 0.5f / half;
                 for (int i = 0; i < 3; i++) { sa[i] = a->vel[i] * -k * STEP; sb[i] = b->vel[i] * -k * STEP; }
             } else {
+                if (dot(d, d) < 1e-8f) vcopy(d, a->ax[0]);   /* port: coincident centres (normalize would give NaN) */
                 normalize(d);
                 float tot = b->mass + a->mass, share_a = a->mass / tot, share_b = b->mass / tot;
                 for (int i = 0; i < 3; i++) { sa[i] = d[i] * share_b * -STEP; sb[i] = d[i] * share_a * STEP; }
@@ -2070,11 +2088,20 @@ static int separate_overlap(OCar *a, OCar *b, float *pt, float *n) {
     }
     return last;
 }
-static float impact_strength(const OCar *c, float momentum, float cap, float other_mass) {
+/* 0x496af3..0x496c3e; mass_cap: A's mass for both cars in the flag-0x80 cap (a quirk of the original, 0x496bcc) */
+static float impact_strength(const OCar *c, float momentum, float cap, float mass_cap, float other_mass) {
     float v = fabs87(momentum * c->inv_mass);
-    if (other_mass <= fbits(0x3f266666)) return 9.0f;
-    return cap > v ? v : cap;
+    float lim;
+    if ((c->flags_52c & 0x80) && c->mass < 3.0f) lim = (4.0f - mass_cap) * cap;
+    else if (other_mass <= fbits(0x3f266666)) return 9.0f;
+    else lim = cap;
+    return lim > v ? v : lim;
 }
+static float spin_factor(const OCar *c) {   /* 0x496ddb..0x496e2d */
+    if ((c->flags_52c & 0x80) && c->mass < 0.75f) return 1.5f / c->mass;
+    return c->impact_430 > 80.0f ? 3.0f : 1.5f;
+}
+int g_osmack_hits;
 static int apply_impulse(OCar *a, OCar *b, const float *pt, const float *n) {
     float ra[3] = {pt[0] - a->pos[0], pt[1] - a->pos[1], pt[2] - a->pos[2]};
     float rb[3] = {pt[0] - b->pos[0], pt[1] - b->pos[1], pt[2] - b->pos[2]};
@@ -2086,23 +2113,27 @@ static int apply_impulse(OCar *a, OCar *b, const float *pt, const float *n) {
     float term_a = dot(ca, ca) * a->inv_inertia * 0.5f;
     float half_k = ((dot(cb, cb) * b->inv_inertia * 0.5f + term_a) + b->inv_mass * 0.5f) + a->inv_mass * 0.5f;
     float twice_j = rel / half_k;
+    OCar *pc[2] = {a, b};
+    for (int q = 0; q < 2; q++)   /* an object car's first hit always pushes it (+0x7c) */
+        if ((pc[q]->flags_52c & 0x80) && !pc[q]->ground_on_7c) { twice_j = fabs87(twice_j); pc[q]->ground_on_7c = 1; g_osmack_hits++; }
     if (twice_j < 0) return 0;
     float j = twice_j * 0.5f, imp[3] = {n[0] * j, n[1] * j, n[2] * j};
     float momentum = (b->mass + a->mass) * (dot(a->vel, n) - dot(b->vel, n));
     float dv[3] = {a->vel[0] - b->vel[0], a->vel[1] - b->vel[1], a->vel[2] - b->vel[2]};
     float cap = sqrtf(dot(dv, dv)) * 4.0f;
-    a->impact_430 = impact_strength(a, momentum, cap, b->mass);
-    b->impact_430 = impact_strength(b, momentum, cap, a->mass);
+    a->impact_430 = impact_strength(a, momentum, cap, a->mass, b->mass);
+    b->impact_430 = impact_strength(b, momentum, cap, a->mass, a->mass);
     float la = a->impact_430 < 80.0f ? a->inv_mass : a->inv_mass * 1.25f;
     float lb = b->impact_430 < 80.0f ? b->inv_mass : b->inv_mass * 1.25f;
     for (int k = 0; k < 3; k++) a->vel[k] += imp[k] * la;
     a->other_434 = 1;
     float dir[3] = {a->pos[0] - b->pos[0], a->pos[1] - b->pos[1], a->pos[2] - b->pos[2]};
-    if (n[0] == 0 && n[1] == 0 && n[2] == 0) { dir[0] = 0; dir[1] = 1; dir[2] = 0; } else normalize(dir);
+    if ((n[0] == 0 && n[1] == 0 && n[2] == 0) || dot(dir, dir) < 1e-8f) { dir[0] = 0; dir[1] = 1; dir[2] = 0; }   /* port: + coincident */
+    else normalize(dir);
     for (int k = 0; k < 3; k++) b->vel[k] -= imp[k] * lb;
     b->other_434 = 1;
-    float ka = (a->impact_430 > 80.0f ? 3.0f : 1.5f) * a->inv_inertia;
-    float kb = -((b->impact_430 > 80.0f ? 3.0f : 1.5f) * b->inv_inertia);
+    float ka = spin_factor(a) * a->inv_inertia;
+    float kb = -(spin_factor(b) * b->inv_inertia);
     float t[3];
     cross(t, ra, imp);
     for (int k = 0; k < 3; k++) a->ang[k] += t[k] * ka;
@@ -2120,23 +2151,25 @@ static void pair_collide(OCar *a, OCar *b, OWorld *wo) {
     float pt[3], n[3];
     if (!separate_overlap(a, b, pt, n)) return;
     apply_impulse(a, b, pt, n);
-    barrier_pass(a, wo);
-    barrier_pass(b, wo);
+    if (!(a->flags_52c & 0x80)) barrier_pass(a, wo);
+    if (!(b->flags_52c & 0x80)) barrier_pass(b, wo);
     int retries = 4;
     while (separate_overlap(a, b, pt, n)) {
         if (retries == 0) break;
         retries--;
         if (!apply_impulse(a, b, pt, n)) return;
-        barrier_pass(a, wo);
-        barrier_pass(b, wo);
+        if (!(a->flags_52c & 0x80)) barrier_pass(a, wo);
+        if (!(b->flags_52c & 0x80)) barrier_pass(b, wo);
     }
 }
 static void collide_pass(OCar **cars, int n, OWorld *wo) {   /* Car_CollideTick 0x498ff0 */
     for (int i = 0; i < n; i++) {
         OCar *a = cars[i];
         a->other_434 = 0;
-        barrier_pass(a, wo);
-        if (wo->nobj) object_pass(a, wo);
+        if (!(a->flags_52c & 0x80)) {
+            barrier_pass(a, wo);
+            if (wo->nobj) object_pass(a, wo);
+        }
         for (int j = 0; j < i; j++) {
             OCar *b = cars[j];
             float r = a->radius + b->radius;
@@ -2145,10 +2178,149 @@ static void collide_pass(OCar **cars, int n, OWorld *wo) {   /* Car_CollideTick 
             vscale(a->ang, TWO_PI); vscale(b->ang, TWO_PI);
             pair_collide(a, b, wo);
             vscale(a->ang, 1.0f / TWO_PI); vscale(b->ang, 1.0f / TWO_PI);
-            clamp_angular(a->ang, a->res_518 ? 2.25f : 0.75f);
-            clamp_angular(b->ang, b->res_518 ? 2.25f : 0.75f);
+            clamp_angular(a->ang, ang_limit(a));
+            clamp_angular(b->ang, ang_limit(b));
         }
     }
+}
+
+/* ------------------------------------------------------------------------------- smackable objects -- */
+static const OSpecs s_no_specs;
+static void smack_init(OSmack *o) {   /* 0x4a1280 + 0x49b510 + 0x4a1510: at rest on its record, asleep, not hit */
+    OCar *c = &o->car;
+    memset(c, 0, sizeof(*c));
+    c->s = &s_no_specs;
+    vcopy(c->pos, o->pos0);
+    memcpy(c->ax, o->ax0, sizeof(c->ax));
+    vcopy(c->half, o->half0);
+    c->mass = o->mass0; c->inv_mass = 1.0f / o->mass0;
+    c->inertia = o->mass0 * 6.0f; c->inv_inertia = 1.0f / c->inertia;
+    c->radius = sqrtf(dot(c->half, c->half));
+    c->flags_52c = 0x80;
+    c->active_7f = 1;
+    c->frozen_7d = 1;
+    c->ground_on_7c = 0;
+    c->reortho_80 = 0x20;
+    c->ground_up_3a0 = 1.0f;
+    c->body.poly = -1;
+    for (int i = 0; i < 4; i++) c->owner[i].poly = -1;
+    c->npoints = 8;
+    for (int i = 0; i < 8; i++) {
+        c->body_points[i][0] = (i & 1) ? c->half[0] : -c->half[0];
+        c->body_points[i][1] = (i & 2) ? c->half[1] : -c->half[1];
+        c->body_points[i][2] = (i & 4) ? c->half[2] : -c->half[2];
+    }
+    update_world_points(c);
+    o->own.poly = -1;
+    /* support plane fallback: flat at the bottom of the box (signs mostly stand beside the support surface) */
+    o->have_plane = 1;
+    o->plane_n[0] = 0; o->plane_n[1] = 1; o->plane_n[2] = 0;
+    float low = 1e30f;
+    for (int i = 0; i < 8; i++) if (c->world_points[i][1] < low) low = c->world_points[i][1];
+    o->plane_b[0] = c->pos[0]; o->plane_b[1] = low; o->plane_b[2] = c->pos[2];
+    o->plane_surface = 0;
+    o->ground_prev = low;
+    o->version++;
+}
+int oworld_add_smack(OWorld *w, const float pos[3], const float ax[3][3], const float half[3], float mass, uint32_t tag,
+                     uint16_t type) {
+    OSmack *n = realloc(w->smk, sizeof(OSmack) * (size_t)(w->nsmk + 1));
+    if (!n) return -1;
+    w->smk = n;
+    OSmack *o = &w->smk[w->nsmk];
+    memset(o, 0, sizeof(*o));
+    vcopy(o->pos0, pos);
+    memcpy(o->ax0, ax, sizeof(o->ax0));
+    vcopy(o->half0, half);
+    o->mass0 = mass > 1e-4f ? mass : 1e-4f;
+    o->tag = tag;
+    o->type = type;
+    smack_init(o);
+    w->bytes += (int)sizeof(OSmack);
+    return w->nsmk++;
+}
+void oworld_objects_reset(OWorld *w) {
+    for (int i = 0; i < w->nobj; i++) w->obj[i].flags &= 3;
+    for (int i = 0; i < w->nsmk; i++) smack_init(&w->smk[i]);
+    g_osmack_hits = 0;
+}
+static void smack_dynamics(OSmack *o, int near) {   /* Car_ObjectDynamicsTick 0x4a1030 (32 Hz) */
+    OCar *p = &o->car;
+    if (p->frozen_7d) {
+        if (p->ground_on_7c) { p->vel[0] = p->vel[1] = p->vel[2] = 0; p->ang[0] = p->ang[1] = p->ang[2] = 0; }
+        if (near) p->frozen_7d = 0;
+        return;
+    }
+    int skip_z = 0;
+    if (!(p->height_424 < 0.005f)) {
+        if (fabs87(p->ang[0]) > 4.0f) p->ang[0] *= 0.995f;
+        if (fabs87(p->ang[1]) > 4.0f) p->ang[1] *= 0.995f;
+        if (!(fabs87(p->ang[2]) > 4.0f)) skip_z = 1;
+    } else {
+        vscale(p->vel, fbits(0x3f6ccccd));
+        p->ang[0] *= 0.995f;
+        p->ang[1] *= 0.98f;
+    }
+    if (!skip_z) p->ang[2] *= 0.995f;
+    if (fabs87(p->vel[0]) + fabs87(p->vel[1]) + fabs87(p->vel[2]) < 0.1f &&
+        fabs87(p->ang[0]) + fabs87(p->ang[1]) + fabs87(p->ang[2]) < 0.05f && p->height_428 < 0.01f && !near)
+        p->frozen_7d = 1;
+}
+/* object branch of Car_GroundContactTick 0x49bd40 with the support query 0x4998c0 (32 Hz, hit objects only).
+   Port: off the support surface the last plane is kept (at first the flat plane the object stands on). */
+static void smack_ground(OSmack *o, const OWorld *w) {
+    OCar *c = &o->car;
+    if (c->frozen_7d || !c->ground_on_7c) return;
+    owner_locate(&o->own, w, c->pos, 1);
+    if (o->own.poly >= 0) {
+        const OPoly *pl = &w->poly[o->own.poly];
+        /* the support polygon only counts when it is near the object (bridges above, roads below) */
+        float hy = pl->normal[1] != 0 ? plane_at(c->pos, pl->normal, pl->v[0]) : 1e30f;
+        if (fabs87(hy - (c->pos[1] - c->half[1])) < 3.0f) {
+            vcopy(o->plane_n, pl->normal); vcopy(o->plane_b, pl->v[0]);
+            o->plane_surface = pl->flags;
+        }
+    }
+    const float *n = o->plane_n, *base = o->plane_b;
+    if (n[1] <= 0.1f) return;
+    float ground_y = plane_at(c->pos, n, base);
+    float low[4] = {1000, 1000, 1000, 1000};
+    for (int i = 0; i < c->npoints; i++) {
+        float q[3] = {c->world_points[i][0] - base[0], c->world_points[i][1] - base[1], c->world_points[i][2] - base[2]};
+        float d = dot(n, q);
+        if (low[0] < d) {
+            if (low[1] < d) {
+                if (low[2] < d) { if (d <= low[3]) low[3] = d; }
+                else { low[3] = low[2]; low[2] = d; }
+            } else { low[3] = low[2]; low[2] = low[1]; low[1] = d; }
+        } else { low[3] = low[2]; low[2] = low[1]; low[1] = low[0]; low[0] = d; }
+    }
+    float height = ((low[3] + low[2] + low[1] + low[0]) * 0.25f + low[0]) * 0.5f;
+    if (height > 1000.0f) height = 1000.0f;
+    c->height_424 = c->height_428 = height;
+    float rate = (ground_y - o->ground_prev) * 32.0f;
+    o->ground_prev = ground_y;
+    float up = dot(c->ax[1], n);
+    c->ground_up_3a0 = up;
+    float vy = c->vel[1] - (height > 0.005f ? 0.30625f : 0.0f);
+    c->vel[1] = vy;
+    float ax = fabs87(c->vel[0]), az = fabs87(c->vel[2]);
+    c->speed_35c = ax <= az ? ax * 0.25f + az : az * 0.25f + ax;
+    float closing = rate - vy;
+    int surf = o->plane_surface & 15;
+    float k = fbits(TILT_FRICTION[surf]), bounce = fbits(BOUNCE[surf]);
+    if (height >= 0.001f) {
+        if (closing <= 6.0f && height < 0.005f) {
+            c->height_424 = 0;
+            c->pos[1] -= height;
+            c->vel[1] = (vy <= 0 || rate <= 0) ? rate : (vy > rate ? vy : rate);
+        }
+    } else {
+        body_point_contact(c, n, base, k);
+        if (up < 0.707f && vy < -2.0f) { c->vel[1] -= bounce * vy; c->vel[0] *= 0.95f; c->vel[2] *= 0.95f; }
+    }
+    update_world_points(c);
+    o->version++;
 }
 
 /* ---------------------------------------------------------------------------------------- scheduler -- */
@@ -2160,9 +2332,34 @@ void orig_step(OCar **cars, int n, const OWorld *w) {
         if (g_oinput_hook) g_oinput_hook(cars, n);   /* AI planners (Car_ReadInputs for AI cars) */
         for (int i = 0; i < n; i++) read_inputs(cars[i]);
         for (int i = 0; i < n; i++) { dynamics_tick(cars[i]); ground_contact_tick(cars[i], w); }
-        collide_pass(cars, n, wo);
+        if (wo->nsmk) {
+            static OCar *all[96];
+            int na = 0;
+            for (int i = 0; i < n && na < 96; i++) all[na++] = cars[i];
+            for (int i = 0; i < wo->nsmk; i++) {
+                OSmack *o = &wo->smk[i];
+                int near = 0;   /* 0x4a0f80: a real car within 10 m (octagonal xz distance) */
+                for (int k = 0; k < n && !near; k++) {
+                    float dx = fabs87(o->car.pos[0] - cars[k]->pos[0]), dz = fabs87(o->car.pos[2] - cars[k]->pos[2]);
+                    near = (dx <= dz ? dx * 0.25f + dz : dz * 0.25f + dx) < 10.0f;
+                }
+                smack_dynamics(o, near);
+                smack_ground(o, wo);
+                if (!o->car.frozen_7d && na < 96) all[na++] = &o->car;
+            }
+            collide_pass(all, na, wo);
+        } else collide_pass(cars, n, wo);
     }
     for (int i = 0; i < n; i++) { integrate_position(cars[i]); integrate_orientation(cars[i]); }
+    for (int i = 0; i < wo->nsmk; i++) {
+        OSmack *o = &wo->smk[i];
+        OCar *c = &o->car;
+        if (c->frozen_7d) continue;
+        if (c->vel[0] == 0 && c->vel[1] == 0 && c->vel[2] == 0 && c->ang[0] == 0 && c->ang[1] == 0 && c->ang[2] == 0) continue;
+        integrate_position(c);
+        integrate_orientation(c);
+        o->version++;
+    }
     g_osched++;
 }
 

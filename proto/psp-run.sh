@@ -6,7 +6,8 @@
 #   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
 #   shots: screenshots of [tracks] (default all) with clip on/off
 #   env CAMERA=N (view of camera slot 1, 1 = driver's view), REARVIEW=1 (mirror) for bench
-#   fe: front-end autotest (env KEYS, default quick race; RACESECS race length; IDLE=1 player stands still)
+#   fe: front-end autotest (env KEYS, default quick race; RACESECS race length; IDLE=1 player stands still;
+#       SCENE=N loads <track>_stN.scn; SMACKTEST=N drives into the nearest smackable after N s)
 #   free: no autotest; menu, runs until START is pressed in the menu
 set -u
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
@@ -55,7 +56,9 @@ seconds %s
 camera %s
 idle %s
 camlog %s
-' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" "${CAMLOG:-0}" > "$HOST/autotest.txt" ;;
+scene %s
+smacktest %s
+' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" "${CAMLOG:-0}" "${SCENE:-0}" "${SMACKTEST:-0}" > "$HOST/autotest.txt" ;;
   *) rm -f "$HOST/autotest.txt" ;;
 esac
 

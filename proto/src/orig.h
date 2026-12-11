@@ -43,6 +43,7 @@ typedef struct OObj {
     float corner[4][2];           /* box footprint (x, z) */
     float radius;                 /* broad radius (cylinder 0.25) */
 } OObj;
+struct OSmack;
 typedef struct {
     OPoly *poly; int npoly;
     OEdge *edge; int nedge;
@@ -52,6 +53,7 @@ typedef struct {
     uint32_t *estamp; uint32_t stamp;
     int autobahn;                 /* g_TrackIsAutobahn */
     struct OObj *obj; int nobj;   /* track objects (trees, pillars, boxes: .col v2) */
+    struct OSmack *smk; int nsmk; /* smackables (signs, cones, posts, parked trucks: .col v3) */
     int bytes;
 } OWorld;
 void oworld_objects_reset(OWorld *w);   /* smashed boxes back (race start) */
@@ -130,6 +132,26 @@ typedef struct OCar {
     float mass, inv_mass, inertia, inv_inertia, radius;   /* collision view (sim mass / 128, I = 6m) */
     int other_434;                             /* pair contact flag of the last impact */
 } OCar;
+/* smackable object (animdefs kSmackable): the original runs it as a flag-0x80 "object car" in the car list
+   (prsche-disasm original_smackable.rs): asleep (+0x7d = frozen_7d) until a real car is within 10 m, part of the car
+   pair collision while awake, woken for physics by its first hit (+0x7c = ground_on_7c), then Car_ObjectDynamicsTick
+   0x4a1030 and the object branch of the ground tick. Body points = the 8 box corners (port). */
+typedef struct OSmack {
+    OCar car;
+    float pos0[3], ax0[3][3], half0[3], mass0;   /* rest pose and shape (.col) */
+    uint32_t tag;
+    uint16_t type;                 /* contact code +0x44c */
+    uint8_t have_plane, pad;
+    float ground_prev, plane_n[3], plane_b[3];   /* last support plane (kept when the object leaves the support) */
+    uint16_t plane_surface;
+    OOwner own;
+    uint32_t version;              /* bumped when the pose changes (the renderer rebuilds the object's groups) */
+} OSmack;
+extern int g_osmack_hits;          /* smackables hit since the race start (log) */
+/* adds a smackable at rest (mission props: Factory Driver cones); returns its index or -1. The array may move. */
+int oworld_add_smack(OWorld *w, const float pos[3], const float ax[3][3], const float half[3], float mass, uint32_t tag,
+                     uint16_t type);
+
 /* part damage across a race (0x493cf0): begin subtracts the share of the current zone damage from the stored part
    damage, end adds the share of the zone damage after the race back and returns the damage to store (0..100) */
 void opart_damage_begin(OCar *c, const float stored[20]);
