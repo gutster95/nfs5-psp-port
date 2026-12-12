@@ -121,6 +121,9 @@ void hud_setup(const uint8_t *car, int mph, int night) {
     img(&s_pring, "congrats1", 0);
     s_tach.fx = s_lay[6][0]; s_tach.fy = s_lay[6][1];
     s_speed.fx = s_lay[7][0]; s_speed.fy = s_lay[7][1];
+    /* port: the layout's 0.2 screen widths between the dials leave a 24 px gap at 480x272 (the dials are 72 px, not
+       the PC's 128 of 640): the speedometer moves in next to the tachometer (user wish 2026-12-12) */
+    if (s_speed.fx < s_tach.fx) s_speed.fx = s_tach.fx - (128.0f * SCR_H / 480.0f + 4.0f) / SCR_W;
     s_ready = 1;
 }
 
@@ -320,7 +323,11 @@ void hud_draw(const HudInfo *h) {
                 fe_rect(lx + 2, y + 2, 4, 4, h->col[i]);
                 fe_text(F7, lx + 8, y - 1, h->names[i] ? h->names[i] : "", i == 0 ? tc : 0xFFFFFFFF, 0);
                 if (i == 0) snprintf(s, sizeof(s), "-----");
-                else snprintf(s, sizeof(s), "%d", (int)(h->gap[i] + (h->gap[i] >= 0 ? 0.5f : -0.5f)));
+                else {   /* seconds ahead (+) / behind (-) of the player; minutes past 60 s */
+                    float g = h->gap[i], a = fabsf(g);
+                    if (a < 60) snprintf(s, sizeof(s), "%c%d.%d", g >= 0 ? '+' : '-', (int)a, (int)(a * 10) % 10);
+                    else snprintf(s, sizeof(s), "%c%d:%02d", g >= 0 ? '+' : '-', (int)a / 60, (int)a % 60);
+                }
                 fe_text(F7, SCR_W - 2, y - 1, s, tc, 2);
                 y += 8;
             }

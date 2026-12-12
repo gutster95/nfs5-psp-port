@@ -416,6 +416,16 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         Vehicle *c = vp[i];
         OCar *o = &c->oc;
         sync(c);
+        /* port safety net, see below: racers far off their locator node on the AI graph (which holds the alternative
+           routes) go back onto that node through the AI reset */
+        if (!g_free_roam && g_oai.nnodes && c->dir == 0 && c->oa.node >= 0 && c->oa.node < g_oai.nnodes &&
+            isfinite(o->pos[0]) && isfinite(o->pos[1]) && isfinite(o->pos[2])) {
+            const OaNode *nd = &g_oai.node[c->oa.node];
+            float d[3] = {o->pos[0] - nd->pos[0], o->pos[1] - nd->pos[1], o->pos[2] - nd->pos[2]};
+            float lg = d[0] * nd->lat[0] + d[1] * nd->lat[1] + d[2] * nd->lat[2];
+            float hg = d[0] * nd->up[0] + d[1] * nd->up[1] + d[2] * nd->up[2];
+            if (fabsf(lg) > 60.0f || hg < -15.0f) { c->oa.event = 5; g_resets++; }
+        }
         if (c->oa.event == 5 && g_oai.nnodes) {   /* AI reset request: back onto its node, facing along it */
             c->oa.event = 0;
             const OaNode *nd = &g_oai.node[c->oa.node];
@@ -517,10 +527,14 @@ void vehicles_step(Vehicle *v, int n, const Track *t, const RoadGrid *g, float h
         c->progress = (float)c->laps * np + c->path_idx + c->path_frac;
         /* race order as the original ranks it: laps + lap fraction on the node graph */
         if (g_oai.nnodes && c->dir == 0) c->progress = c->oa.progress * (float)np;
-        /* fell through / far off / numerically broken: back to the centre line */
-        float gh = t->path[c->path_idx].y;
+        /* fell through / far off / numerically broken: back to the centre line.
+           Port safety net (the original only has Car_ResetWatch). Racers are measured against their locator node on
+           the AI graph, which holds the alternative routes and shortcuts: measured against the main centre line
+           (until 2026-12-12) every car taking a branch more than 60 m away from it was put back. */
         int bad = !isfinite(o->pos[0]) || !isfinite(o->pos[1]) || !isfinite(o->pos[2]) || !isfinite(o->vel[0]) ||
                   !isfinite(o->vel[2]) || !isfinite(o->ax[2][0]);
+        if (!bad && !g_free_roam && g_oai.nnodes && c->dir == 0) continue;   /* checked on the graph above */
+        float gh = t->path[c->path_idx].y;
         if (bad || (!g_free_roam && (c->py < gh - 15.0f || fabsf(c->lat) > 60.0f))) {
             if (bad) c->path_idx = c->path_idx > 0 && c->path_idx < np - 1 ? c->path_idx : 4;
             vehicle_place(c, t, g, c->path_idx, 0);

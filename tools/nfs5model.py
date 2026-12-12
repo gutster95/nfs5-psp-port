@@ -96,7 +96,22 @@ def mesh(d, ents, lod, frame=0):
             typ = tl >> 16
             if typ in ROW_SIZE:
                 base[typ] = off // ROW_SIZE[typ]
-        n3 = (cnt // 3) * 3
+        # primitive type (word 0, low half): 3 triangle list (73,359 track blocks), 1 triangle strip (506: road
+        # shoulders, traffic props; read as a list until 2026-12-12, which dropped every other shoulder triangle:
+        # zigzag gaps beside the road), 4 quad list (435: signs, crate pieces, the rescue helicopter; count % 4 == 0)
+        ptype = struct.unpack_from('<H', d, t)[0]
+        if ptype == 1 and cnt >= 3:
+            k = np.arange(cnt - 2)
+            tri = np.stack([k, k + 1, k + 2], 1)
+            odd = (k & 1) == 1
+            tri[odd] = tri[odd][:, [1, 0, 2]]
+        elif ptype == 4 and cnt >= 4:
+            q = np.arange(cnt // 4) * 4
+            tri = np.stack([np.stack([q, q + 1, q + 2], 1), np.stack([q, q + 2, q + 3], 1)], 1).reshape(-1, 3)
+        else:
+            tri = np.arange((cnt // 3) * 3).reshape(-1, 3)
+        tri = tri.reshape(-1).astype(np.int64)
+        n3 = len(tri)
         # index lists: +0x2c nid headers of 8 bytes after the info rows (u8, u8, 'v'/'u', 'I', u32 offset from the
         # end of the headers); usually both ('Iv' at 0, 'Iu' at cnt). A list that is missing means the rows are
         # used in order (non-indexed): 1,279 blocks have none, 224 only 'Iv', 132 only 'Iu' (e.g. the 935's
@@ -107,11 +122,11 @@ def mesh(d, ents, lod, frame=0):
         for k in range(nid if nid <= 4 else 0):
             kind, off = struct.unpack_from('<2xcxI', d, hdr + 8 * k)
             lists[kind] = hdr + 8 * nid + off
-        seq = np.arange(n3, dtype=np.int32)
+        seq = np.arange(cnt, dtype=np.int32)
         if nid > 4 or (nid and not lists):   # unknown layout: the old reading (both lists at the end)
             lists = {b'v': t + blen - 2 * cnt, b'u': t + blen - cnt}
-        vi = (np.frombuffer(d, np.uint8, n3, lists[b'v']).astype(np.int32) if b'v' in lists else seq) + base.get(0, 0)
-        ui = (np.frombuffer(d, np.uint8, n3, lists[b'u']).astype(np.int32) if b'u' in lists else seq) + base.get(2, 0)
+        vi = ((np.frombuffer(d, np.uint8, cnt, lists[b'v']).astype(np.int32) if b'v' in lists else seq) + base.get(0, 0))[tri]
+        ui = ((np.frombuffer(d, np.uint8, cnt, lists[b'u']).astype(np.int32) if b'u' in lists else seq) + base.get(2, 0))[tri]
         vcnt, vt = data[b'vt']
         vtx = np.frombuffer(d, '<f4', vcnt * 4, vt).reshape(vcnt, 4)[:, :3]
         dmg_all = None
@@ -119,6 +134,7 @@ def mesh(d, ents, lod, frame=0):
         if de is not None and de[0] == vcnt:
             dmg_all = np.frombuffer(d, '<f4', vcnt * 4, de[1]).reshape(vcnt, 4)[:, :3]
         ok = (vi < vcnt).reshape(-1, 3).all(axis=1)
+        ok &= (vi[0::3] != vi[1::3]) & (vi[1::3] != vi[2::3]) & (vi[0::3] != vi[2::3])   # strip joins (degenerate)
         uv = None
         if data[b'uv']:
             ucnt, ut = data[b'uv']
@@ -141,8 +157,8 @@ def mesh(d, ents, lod, frame=0):
         if data[b'df'] and 3 in base:
             dcnt, dt = data[b'df']
             c0 = base[3]
-            if c0 + n3 <= dcnt:
-                col = np.frombuffer(d, np.uint8, n3 * 4, dt + c0 * 4).reshape(n3, 4)[sel][:, [2, 1, 0, 3]]
+            if c0 + cnt <= dcnt:
+                col = np.frombuffer(d, np.uint8, cnt * 4, dt + c0 * 4).reshape(cnt, 4)[tri][sel][:, [2, 1, 0, 3]]
         out.append(dict(mat=mat, pos=pos, uv=uv if uv is not None else np.zeros((len(pos), 2), np.float32),
                         col=col, n=nrm, dmg=dmg_all[vi] if dmg_all is not None else None,
                         dropped=int((~ok).sum())))

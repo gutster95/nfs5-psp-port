@@ -4,7 +4,8 @@
 # host0:/ = proto/psplink_host (nfs5proto.prx + data/; results.txt and shot_*.bmp are written there).
 #   proto/psp-run.sh [bench|shots|free] [seconds] [tracks] [traffic cars] [player car]
 #   bench (default): benchmark on alps (5 segments: cars/view distance), quits by itself, prints results.txt
-#   shots: screenshots of [tracks] (default all) with clip on/off
+#   shots: screenshots of [tracks] (default all) with clip on/off; env SWEEP=N one shot every N slices (SWEEPN=max),
+#          HOLES=1 magenta clear colour without the sky (gaps in the geometry show)
 #   env CAMERA=N (view of camera slot 1, 1 = driver's view), REARVIEW=1 (mirror) for bench
 #   fe: front-end autotest (env KEYS, default quick race; RACESECS race length; IDLE=1 player stands still;
 #       SCENE=N loads <track>_stN.scn; SMACKTEST=N drives into the nearest smackable after N s)
@@ -47,7 +48,11 @@ night %s
 tracks %s
 car 993
 camera 2
-' "${TRACKS:-all}" > "$HOST/autotest.txt" ;;
+slice %s
+sweep %s
+sweepn %s
+holes %s
+' "${TRACKS:-all}" "${SLICE:--1}" "${SWEEP:-0}" "${SWEEPN:-0}" "${HOLES:-0}" > "$HOST/autotest.txt" ;;
   fe) cp -ru "$PROJ/proto/data/fe" "$HOST/data/"
       printf 'mode fe
 keys %s

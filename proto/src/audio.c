@@ -79,6 +79,7 @@ typedef struct {
     volatile int squeal_idx, rumble_idx, horn;   /* sample in FX_SQUEAL / FX_RUMBLE, -1: the plain skid loop / none */
     volatile int shift_req, start_req;           /* upshift (throttle cut), engine start (start sample) */
     int32_t spl[13];
+    float level[4];        /* loudness match per view mode (data/sound/levels.txt; port addition) */
     uint32_t fx_pos[4];
     int32_t fx_gain[4];
     int fx_rec[4];   /* [3]: horn */                          /* record playing (a change restarts the loop) */
@@ -460,6 +461,14 @@ static float engine_update(Voice *vo, const Bank *b) {
     return pitch / 4096.0f;
 }
 
+static volatile int s_eng_peak[NV];
+int audio_engine_peak(int i, int reset) {
+    if (i < 0 || i >= NV) return 0;
+    int p = s_eng_peak[i];
+    if (reset) s_eng_peak[i] = 0;
+    return p;
+}
+
 /* maxv: engine voices allowed for this car (the loudest ones); 0 = silent (fades out) */
 static void mix_voice(Voice *vo, int maxv) {
     int bi = vo->bank;
@@ -482,7 +491,9 @@ static void mix_voice(Voice *vo, int maxv) {
             any = 1;
         }
         int g1[EV], act[EV], na = 0;
-        float lv = ENGINE_LEVEL * g_audio_engine * 32767.0f / 127.0f;
+        int md = vo->mode < 0 ? 0 : vo->mode > 3 ? 3 : vo->mode;
+        float lm = vo->level[md] > 0 ? vo->level[md] : 1.0f;   /* 0 = not set (cars without levels.txt entry) */
+        float lv = ENGINE_LEVEL * g_audio_engine * 32767.0f / 127.0f * lm;
         for (int i = 0; i < EV; i++) {
             const SndVoice *v = &b->voice[i];
             g1[i] = v->sample >= 0 && v->sample < b->nuse && vo->ev[i] > 0 ? (int)(vo->ev[i] * lv * b->rec[v->sample].gain) : 0;
@@ -507,6 +518,9 @@ static void mix_voice(Voice *vo, int maxv) {
             mix_stream(b, b->voice[i].sample, &vo->pos[i], pitch, g0, g1[i]);
             any = 1;
         }
+        int pk = 0;   /* engine level meter (before the car's distance volume), for the logs */
+        for (int i = 0; i < BLOCK; i++) { int a = s_mono[i] < 0 ? -s_mono[i] : s_mono[i]; if (a > pk) pk = a; }
+        if (pk > s_eng_peak[vi]) s_eng_peak[vi] = pk;
     }
     if (s_fx_blob) {
         int sqi = vo->squeal_idx;
@@ -657,6 +671,11 @@ void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float 
 void audio_set_engine_spl(int i, const int32_t *spl) {
     if (i < 0 || i >= NV) return;
     memcpy(s_v[i].spl, spl ? spl : s_spl_default, sizeof(s_v[i].spl));
+}
+
+void audio_set_engine_level(int i, const float *g) {
+    if (i < 0 || i >= NV) return;
+    for (int k = 0; k < 4; k++) s_v[i].level[k] = g ? g[k] : 1.0f;
 }
 
 void audio_set_front_back(int i, float fb) {

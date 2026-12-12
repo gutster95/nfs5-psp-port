@@ -77,7 +77,7 @@ PSP_HEAP_SIZE_KB(-1024);
 #define FB_BYTES (BUF_W * SCR_H * 2)
 #define NFB 3
 #define LIST_WORDS (192 * 1024)
-#define VBUF_VERTS (24 * 1024)
+#define VBUF_VERTS (40 * 1024)   /* near track groups are copied rebased (scene.c REBASE_DIST) */
 #define NEAR_Z 0.5f
 #define PHYS_HZ 64   /* Sched_Step: the original's fixed step */
 
@@ -243,6 +243,25 @@ static void save_bmp(const char *name, int fb) {
     fclose(f);
 }
 
+/* screenshot on demand (d-pad up in a race, SELECT in the menus): shot_user_NNN.bmp next to the program, numbered
+   after the last one present */
+static void user_shot(int fb) {
+    static int next = -1;
+    char nm[32], path[320];
+    if (next < 0) {
+        for (next = 0; next < 1000; next++) {
+            snprintf(nm, sizeof(nm), "shot_user_%03d.bmp", next);
+            make_path(path, sizeof(path), nm);
+            FILE *f = fopen(path, "rb");
+            if (!f) break;
+            fclose(f);
+        }
+    }
+    if (fb < 0 || next >= 1000) return;
+    snprintf(nm, sizeof(nm), "shot_user_%03d.bmp", next++);
+    save_bmp(nm, fb);
+}
+
 /* ------------------------------------------------------------ race --------- */
 static Track g_track;
 static CarModel g_models[MAX_CARS];
@@ -294,6 +313,21 @@ static void load_car_spl(int i, const char *variant) {
     int ok = f && fread(spl, 4, 13, f) == 13;
     if (f) fclose(f);
     audio_set_engine_spl(i, ok ? spl : NULL);
+    /* loudness match (tools/engine_levels.py): "<variant> g0 g1 g2 g3" per view mode */
+    float g[4] = {1, 1, 1, 1};
+    snprintf(p, sizeof(p), "%sdata/sound/levels.txt", g_base);
+    f = fopen(p, "r");
+    if (f) {
+        char line[128], name[64];
+        float a[4];
+        while (fgets(line, sizeof(line), f))
+            if (sscanf(line, "%63s %f %f %f %f", name, &a[0], &a[1], &a[2], &a[3]) == 5 && !strcmp(name, v)) {
+                memcpy(g, a, sizeof(g));
+                break;
+            }
+        fclose(f);
+    }
+    audio_set_engine_level(i, g);
 }
 
 /* data/sound/cars.txt: "<car> <bank> <spl variant>" -> load the bank of a car and set its mix parameters */
@@ -312,6 +346,10 @@ static int load_car_sound(int i, const char *car) {
     snprintf(p, sizeof(p), "%sdata/sound/%s.snd", g_base, bank);
     return audio_bank_load(p, bank, i != 0);
 }
+static float g_anim_eye[3], g_anim_back[3];   /* last frame's camera, for the distance limit of track animations */
+static int g_anim_eye_ok;
+static float g_prof[6];   /* bench: game logic parts, ms summed over frames */
+static int g_prof_n, g_prof_reset = 1;
 static Vehicle g_veh[MAX_CARS];
 static Race g_rs;              /* race session of a front-end race */
 static AiDriver g_ai[MAX_CARS];
@@ -340,6 +378,42 @@ static int slice_near(const float *p) {
 /* lightning: the whole frame brightened (weather_flash), added white */
 /* world fog of the weather keys (D3D exponential fog, density k per metre) as the GE's linear fog: the linear ramp
    0..1.6/k crosses exp at about 1/k (63 %). Used when it ends before the track's own fade (fxoff 256: off). */
+/* opponent list: time gaps in seconds. Every racer's passing time is kept per 6 m slice of progress (ring of 1024
+   slices = 6 km back); a car ahead is (now - its time at the player's slice) seconds ahead, a car behind the
+   player's time at its slice minus now. The list showed metres before (user: looked like milliseconds). */
+#define GAP_RING 1024
+static float g_gap_t[MAX_CARS][GAP_RING];
+static int g_gap_k[MAX_CARS][GAP_RING], g_gap_last[MAX_CARS];
+static float g_gap_clock = -1;
+static void gap_times(HudInfo *hi, int nrace, float t) {
+    if (t < g_gap_clock || g_gap_clock < 0) {   /* a new race (or restart) */
+        for (int i = 0; i < MAX_CARS; i++) {
+            g_gap_last[i] = INT32_MIN;
+            for (int k = 0; k < GAP_RING; k++) g_gap_k[i][k] = INT32_MIN;
+        }
+    }
+    g_gap_clock = t;
+    for (int i = 0; i < nrace && i < MAX_CARS; i++) {
+        float pr = g_veh[i].progress;
+        if (!(pr > -1e6f && pr < 1e6f)) continue;
+        int k = (int)floorf(pr);
+        if (g_gap_last[i] == INT32_MIN || k < g_gap_last[i] - GAP_RING) g_gap_last[i] = k - 1;
+        for (int j = g_gap_last[i] + 1; j <= k && j - g_gap_last[i] <= GAP_RING; j++) {
+            g_gap_t[i][j & (GAP_RING - 1)] = t; g_gap_k[i][j & (GAP_RING - 1)] = j;
+        }
+        if (k > g_gap_last[i]) g_gap_last[i] = k;
+    }
+    int kp = (int)floorf(g_veh[0].progress);
+    for (int i = 1; i < nrace && i < MAX_CARS; i++) {
+        int ki = (int)floorf(g_veh[i].progress);
+        float gap = 0;
+        if (ki == kp) gap = 0;   /* same slice (also the grid: nobody has passed it yet) */
+        else if (ki > kp) { if (g_gap_k[i][kp & (GAP_RING - 1)] == kp) gap = t - g_gap_t[i][kp & (GAP_RING - 1)]; }
+        else if (g_gap_k[0][ki & (GAP_RING - 1)] == ki) gap = g_gap_t[0][ki & (GAP_RING - 1)] - t;
+        hi->gap[i] = gap;
+    }
+}
+
 static void frame_fog(float *f0, float *f1, uint32_t *col) {
     uint32_t c;
     float k = weather_fog(&c);
@@ -401,6 +475,9 @@ static void place_traffic(void) {
 static int g_at_night = -1;   /* autotest `night N`: force night (2) / dusk (1) / day (0) */
 static int g_at_view = -1;    /* autotest `view N`: view distance index for shots */
 static int g_at_slice = -1;   /* autotest `slice N`: shots at this centre-line slice */
+static int g_at_sweep;        /* autotest `sweep N`: shots mode takes one shot every N slices along the whole track */
+static int g_at_sweepn;       /* autotest `sweepn N`: at most N sweep shots */
+static int g_at_holes;        /* autotest `holes 1`: clear colour magenta, sky and skirt off (gaps in the geometry show) */
 static int g_at_clip = 1;   /* autotest `clip 0`: bench segments without software clipping (cost check) */
 static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1;
 static int g_cam_valid;   /* 0: the next camera() call starts settled (reset, view change, replay jump) */
@@ -802,6 +879,9 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "night ", 6)) g_at_night = atoi(line + 6);
         else if (!strncmp(line, "view ", 5)) g_at_view = atoi(line + 5);
         else if (!strncmp(line, "slice ", 6)) g_at_slice = atoi(line + 6);
+        else if (!strncmp(line, "sweep ", 6)) g_at_sweep = atoi(line + 6);
+        else if (!strncmp(line, "sweepn ", 7)) g_at_sweepn = atoi(line + 7);
+        else if (!strncmp(line, "holes ", 6)) g_at_holes = atoi(line + 6);
         else if (!strncmp(line, "clip ", 5)) g_at_clip = atoi(line + 5);
         else if (!strncmp(line, "camlog ", 7)) a->camlog = atoi(line + 7);
         else if (!strncmp(line, "felaps ", 7)) a->felaps = atoi(line + 7);
@@ -921,8 +1001,12 @@ static void build_shadows(SceneIn *in, int b, int ncars, int hide, const float *
         if (!(hx > 0.3f) || !(hz > 0.5f)) { hx = 0.9f; hz = 2.2f; }
         float dx = P[0] - eye[0], dy = P[1] - eye[1], dz = P[2] - eye[2];
         float d2 = dx * dx + dy * dy + dz * dz;
+        /* port (performance): none behind the camera (view z axis; the camera looks along -z) or past 200 m, and at
+           most 4 x 4 cells instead of the original's 6 x 6 (0x43b5b0): ~25 us per ground query on the PSP */
+        float rr = sqrtf(hx * hx + hz * hz) + 0.5f;
+        if (dx * in->view[2] + dy * in->view[6] + dz * in->view[10] > rr || d2 > 200.0f * 200.0f) continue;
         int n = SHADOW_N - (int)(d2 * 0.01f);
-        if (n > SHADOW_N) n = SHADOW_N;
+        if (n > 4) n = 4;
         if (n < 1) n = 1;
         float lift = 0.03f + sqrtf(d2) * 0.002f;
         float fallback = P[1] - v->p->half[1];
@@ -1272,17 +1356,17 @@ static void camera(int i, int mode, float dt, float *eye, float *at, float *up) 
     }
     /* lags: TailCam0 tight, TailCam1/2 looser; heli slower; shotgun views tight */
     static const float tau_yaw[CAM_NMODES] = {0, 0, 0.10f, 0.16f, 0.24f, 0.16f, 0.20f, 0.28f, 0.08f, 0.08f};
-    float ky = cam_lag(tau_yaw[mode], dt), kp = cam_lag(0.30f, dt), kh = cam_lag(0.10f, dt);
+    float ky = cam_lag(tau_yaw[mode], dt), kp = cam_lag(0.30f, dt);
     g_cs.yaw = wrap_pi(g_cs.yaw + wrap_pi(tyaw - g_cs.yaw) * ky);
     g_cs.pitch += (tpitch - g_cs.pitch) * kp;
-    g_cs.py += (c[1] - g_cs.py) * kh;
-    if (g_cs.py < c[1] - 1.0f) g_cs.py = c[1] - 1.0f;   /* never more than 1 m behind a jump or a drop */
-    if (g_cs.py > c[1] + 1.0f) g_cs.py = c[1] + 1.0f;
+    /* the eye rides on the car's position; only its offset follows with a lag, as the original's (0x461e80 lags
+       the offset car -> eye). A lagged absolute height (as here until 2026-12-12) trailed by vertical speed x lag:
+       0.5 m higher above the road downhill than uphill (user: camera hangs high downhill, alps camlog) */
 
     float sy = sinf(g_cs.yaw), cy = cosf(g_cs.yaw), cpch = cosf(g_cs.pitch), spch = sinf(g_cs.pitch);
     float fw[3] = {sy * cpch, spch, cy * cpch};     /* followed forward */
     float rt[3] = {cy, 0, -sy};                      /* followed right (horizontal) */
-    float piv[3] = {c[0], g_cs.py, c[2]};
+    float piv[3] = {c[0], c[1], c[2]};
     const float *o = CAM_OFS[mode];
     float back = o[2], height = o[1], side = o[0];
     if (mode >= 2 && mode <= 4) back -= hz;          /* tail views: the table offset counts from the rear */
@@ -1665,7 +1749,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         if (!script) {
             if (!session && (pressed & PSP_CTRL_START)) break;
             if (pressed & PSP_CTRL_LEFT) g_autopilot ^= 1;
-            if (pressed & PSP_CTRL_UP) g_view = (g_view + 1) % 4;
+            if (pressed & PSP_CTRL_UP) user_shot(prev_fb);   /* was a debug view distance cycle (now in the options) */
             if (pressed & PSP_CTRL_RIGHT) vehicle_place(&g_veh[0], &g_track, &g_road, g_veh[0].path_idx, 0);
             /* L/R: gear down/up with the manual gearbox; with the debug HUD: frame rate mode / ME on-off */
             if (g_hud == 2 && (pressed & PSP_CTRL_LTRIGGER)) g_vsync_mode = (g_vsync_mode + 1) % 4;
@@ -1711,12 +1795,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 if (step_frames == 0) {
                     int sl = 20 + (int)(spots[spot] * (g_track.npath - 60)) + 4;
                     if (g_at_slice >= 0) sl = g_at_slice + spot * 8;
+                    if (g_at_sweep > 0 && at->mode == 1) sl = (g_at_slice >= 0 ? g_at_slice : 10) + step * g_at_sweep;
                     if (g_at_view >= 0 && g_at_view < 4) g_view = g_at_view;
                     if (g_oai_reverse) sl = g_track.npath - 1 - sl;   /* backward races: the same distance from their start */
                     place_grid(sl, g_nrc);
                 }
                 frozen = 1;
-                g_clip = (step & 1) ? 0 : 1;
+                g_clip = (step & 1) && !(g_at_sweep > 0 && at->mode == 1) ? 0 : 1;
             } else {
                 int seg = step - 1;
                 g_autopilot = 1;
@@ -1736,6 +1821,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         float dmg_ms = 0;
         float impact[MAX_CARS] = {0};   /* strongest hit of this frame per car (m/s) -> crash sound */
         uint64_t t_sim0 = now_us();
+        if (g_prof_reset) { memset(g_prof, 0, sizeof(g_prof)); g_prof_n = 0; g_prof_reset = 0; }
         int hold = session && race_frozen(&g_rs);   /* countdown, pause */
         if (session && g_rs.state == RS_DONE) g_autopilot = 1;   /* finished: the AI brings the car to a stop */
         if (!frozen && hold && g_rs.state == RS_COUNTDOWN) {   /* the player revs the engine on the grid */
@@ -1780,13 +1866,17 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             }
             phys_acc += dt;
             int steps = 0;
+            uint64_t t_p0 = now_us();
             while (phys_acc >= 1.0f / PHYS_HZ && steps < 12) {
                 vehicles_step(g_veh, nsim, &g_track, &g_road, 1.0f / PHYS_HZ);
                 phys_acc -= 1.0f / PHYS_HZ;
                 steps++;
             }
             if (steps == 12) phys_acc = 0;
+            uint64_t t_p1 = now_us();
             if (steps) objects_update(&g_track, &g_oworld, (float)steps / PHYS_HZ);
+            g_prof[0] += (t_p1 - t_p0) * 1e-3f;
+            g_prof[1] += (now_us() - t_p1) * 1e-3f;
             vehicles_interp(g_veh, nsim, phys_acc * PHYS_HZ, dt);
             /* damage: impacts of this frame -> zones; deformed vertices rebuilt only for cars that were hit */
             uint64_t t_d0 = now_us();
@@ -1820,13 +1910,15 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 rp_obj_t = g_rs.rp_t;
                 replay_apply_world(&g_oworld, g_rs.rp_t);
                 objects_update(&g_track, &g_oworld, odt > 0 && odt < 0.5f ? odt : 0);
-                objects_animate(&g_track, odt > 0 && odt < 0.5f ? odt : 0);
+                objects_animate(&g_track, odt > 0 && odt < 0.5f ? odt : 0, NULL, NULL, 0);
             }
             int budget = DMG_VERTS_PER_FRAME;
             for (int i = 0; i < nsim; i++) budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
         } else {
             rp_watch = -1;
-            if (!(session && (g_rs.ui == RUI_PAUSE || g_rs.ui == RUI_CONFIRM))) objects_animate(&g_track, dt);
+            uint64_t t_a0 = now_us();
+            if (!(session && (g_rs.ui == RUI_PAUSE || g_rs.ui == RUI_CONFIRM))) objects_animate(&g_track, dt, g_anim_eye_ok && g_mir_cur < 0 ? g_anim_eye : NULL, g_anim_back, g_vd_list[g_view]);   /* the rear view mirror sees behind */
+            g_prof[2] += (now_us() - t_a0) * 1e-3f;
         }
         if (session && g_intro_t >= 0) {   /* intro: the countdown waits; X skips */
             g_intro_t += dt;
@@ -1849,11 +1941,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         /* ---- camera ---- */
         float vd = g_vd_list[g_view];
         float eye[3], look[3], up[3] = {0, 1, 0};
-        /* Camera_Set 0x465790: half horizontal field of view 37.5 degrees at 4:3 (vertical 59.8). The PSP is wider:
-           the original's horizontal view (vertical 47) cut the car off at the bottom of the screen, its vertical view
-           made the car small. 52 degrees vertical frames the chase cameras' car like the original's picture (about
-           27 % of the screen width, whole car visible). */
-        float fovy = 52.0f;
+        /* Camera_Set 0x465790: half horizontal field of view 37.5 degrees at 4:3 = vertical 59.8, kept on the wider
+           PSP screen (wider horizontally, as the original on a 16:9 PC screen: user screenshots 2026-12-12 show the
+           chase car at ~23 % of the width with its centre at ~77 % of the height; 52 degrees, used until then, put it
+           bigger and lower, close to the bottom edge) */
+        float fovy = 59.8f;
         int cam_mode = g_at_cam >= 0 && !g_cam_slot ? g_at_cam : g_cam_slots[g_cam_slot & 3];
         /* bumper and driver's view: the player's car is not part of the scene; the driver's view draws it with its
            cockpit after the scene (cockpit.c) */
@@ -1911,6 +2003,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
            over alps). Culling still drops groups lying entirely beyond the view distance. */
         mat_persp(proj, fovy, (float)SCR_W / SCR_H, NEAR_Z, vd * 2.0f);
         memcpy(in.eye, eye, sizeof(eye));
+        memcpy(g_anim_eye, eye, sizeof(g_anim_eye));
+        g_anim_back[0] = in.view[2]; g_anim_back[1] = in.view[6]; g_anim_back[2] = in.view[10];
+        g_anim_eye_ok = 1;
         in.kx = proj[0];
         in.ky = proj[5];
         in.view_dist = vd;
@@ -1929,7 +2024,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             in.cars[k].denv = damage_env(&g_dmg[i]);
             in.cars[k].roof_down = i == 0 && g_roof_down;
         }
-        in.skip = (g_fx_off >> 3) & 3;
+        in.skip = ((g_fx_off >> 3) & 3) | (g_fx_off & 512) | (g_at_holes ? 1024 : 0);   /* fxoff 512: track back faces not culled */
         in.use_mips = !(g_fx_off & 32);   /* fxoff 32: track mip levels off (cost check) */
         for (int k = 0; k < 3; k++) in.env_tex[k] = g_fx_off & 128 ? NULL : g_fx[TFX_SPC1 + k];   /* fxoff 128: no car reflections */
         {   /* rain and snow at the camera's track node (SkyManager_Draw 0x45d4f0 locates the camera) */
@@ -1942,9 +2037,13 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             weather_frame(b, dt, in.view, eye, in.org, g_at_node >= 0 ? g_at_node : wx_node,
                           (g_fx_off & 64) ? -1 - g_oai.nnodes : g_oai.nnodes, wc);   /* fxoff 64: no particles */
         }
+        uint64_t t_s0 = now_us();
         if (g_fx_off & 1) in.nshadow = 0;
         else build_shadows(&in, b, ncars_active, hide, eye);
+        uint64_t t_s1 = now_us();
         build_glares(&in, b, ncars_active, hide, eye, replaying);
+        g_prof[3] += (t_s1 - t_s0) * 1e-3f;
+        g_prof[4] += (now_us() - t_s1) * 1e-3f;
         in.night_mul = g_night == 2 ? 0x705040u : g_night == 1 ? 0xA0A0C0u : 0;   /* 0xBBGGRR */
         if (g_fx_off & 2) in.nglare[0] = in.nglare[1] = 0;
         if (!replaying && !frozen && !(g_fx_off & 4)) skid_update(ncars_active, eye);
@@ -2049,6 +2148,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             g_engine_start = 0;
         }
         float sim_ms = (now_us() - t_sim0) * 1e-3f;
+        g_prof[5] += dmg_ms;
+        g_prof_n++;
 
         /* ---- build frame k (GE still draws k-1): on the Media Engine or on the main CPU ---- */
         uint64_t t_b0 = now_us();
@@ -2132,7 +2233,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 if (at->mode == 1 || (at->mode == 2 && step == 0)) {
                     if (step_frames > 12) {
                         char nm[64];
-                        snprintf(nm, sizeof(nm), "shot_%s_%d%s.bmp", g_track.name, step / 2, (step & 1) ? "_noclip" : "");
+                        if (g_at_sweep > 0 && at->mode == 1)
+                            snprintf(nm, sizeof(nm), "shot_%s_s%04d.bmp", g_track.name, g_veh[0].path_idx);
+                        else snprintf(nm, sizeof(nm), "shot_%s_%d%s.bmp", g_track.name, step / 2, (step & 1) ? "_noclip" : "");
                         save_bmp(nm, prev_fb);
                         if (res) {
                             fprintf(res, "shot %s s=%d tris=%d groups=%d clipped=%d/%d cars=%d binds=%d words=%d wx=%d flashes=%d thunders=%d node=%d%s\n", nm,
@@ -2144,6 +2247,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         step++;
                         step_frames = 0;
                         int nshots = at->mode == 1 ? 4 : 2;
+                        if (g_at_sweep > 0 && at->mode == 1)
+                            nshots = (g_track.npath - 30 - (g_at_slice >= 0 ? g_at_slice : 10)) / g_at_sweep + 1;
+                        if (g_at_sweep > 0 && at->mode == 1 && g_at_sweepn > 0 && nshots > g_at_sweepn) nshots = g_at_sweepn;
                         if (step >= nshots) {
                             if (at->mode == 1) break;
                             step = 1;   /* -> benchmark segments: a race from the starting grid */
@@ -2200,6 +2306,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                     g_veh[0].path_idx, g_veh[0].laps, kmh / nsim,
                                     music_track(), mst.dec_ms, mst.io_ms, mst.reads, mst.underruns,
                                     bench.dmg_updates, bench.max_dmg, dmg_cars, dmg_kb, bench_impacts, g_upshifts, g_downshifts, g_hunts, g_air_max, weather_flashes(), weather_thunders());
+                            if (g_prof_n)
+                                fprintf(res, "prof track=%s phys=%.2f objects=%.2f anim=%.2f shadows=%.2f glares=%.2f damage=%.2f ms/frame\n", g_track.name,
+                                        g_prof[0] / g_prof_n, g_prof[1] / g_prof_n, g_prof[2] / g_prof_n, g_prof[3] / g_prof_n,
+                                        g_prof[4] / g_prof_n, g_prof[5] / g_prof_n);
+                            g_prof_reset = 1;
                             fflush(res);
                         }
                         {
@@ -2234,7 +2345,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         int fb = frame % NFB;
         sceGuStart(GU_DIRECT, g_main_list[b]);
         sceGuDrawBufferList(GU_PSM_5650, (void *)(fb * FB_BYTES), BUF_W);
-        sceGuClearColor(g_track.sky_horizon | 0xFF000000u);
+        sceGuClearColor(g_at_holes ? 0xFFFF00FFu : g_track.fog | 0xFF000000u);   /* the original's clear colour (Sky/<track>.bin +0xce8) */
         sceGuClearDepth(0);
         sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
         {
@@ -2248,13 +2359,15 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             view_rebased(vr, in_buf[b].view, in_buf[b].org);
             sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)vr);
         }
-        {   /* the track's fade to the view distance, or the original's world fog of the node when it is denser */
+        {   /* the clear colour fade at the end of the view, or the original's world fog of the node when it is denser */
             uint32_t fc = g_track.fog | 0xFF000000u;
-            float f0 = vd * 0.45f, f1 = vd;
+            float f0 = vd * 0.9f, f1 = vd;   /* port: only a short fade at the end of the view (the original has world fog only from the weather keys) */
             frame_fog(&f0, &f1, &fc);
             sceGuFog(f0, f1, fc);
         }
+        sceGuFrontFace(g_mirror ? GU_CCW : GU_CW);   /* a mirrored projection turns the winding over (culled sign plates) */
         sceGuCallList(g_scene_list[b]);
+        sceGuFrontFace(GU_CW);
         {   /* rain and snow in front of the camera, before the cockpit */
             float vr[16];
             view_rebased(vr, in_buf[b].view, in_buf[b].org);
@@ -2279,18 +2392,20 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             if (!g_mirror) { mp[0] = -mp[0]; mp[4] = -mp[4]; mp[8] = -mp[8]; mp[12] = -mp[12]; }
             sceGuViewport(2048 - SCR_W / 2 + MIR_X + MIR_W / 2, 2048 - SCR_H / 2 + MIR_Y + MIR_H / 2, MIR_W, MIR_H);
             sceGuScissor(MIR_X, MIR_Y, MIR_X + MIR_W, MIR_Y + MIR_H);
-            sceGuClearColor(g_track.sky_horizon | 0xFF000000u);
+            sceGuClearColor(g_track.fog | 0xFF000000u);   /* the original's clear colour (Sky/<track>.bin +0xce8) */
             sceGuClearDepth(0);
             sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
             sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)mp);
             sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)g_mir_view[g_mir_cur]);
             {
                 uint32_t fc = g_track.fog | 0xFF000000u;
-                float f0 = mvd * 0.45f, f1 = mvd;
+                float f0 = mvd * 0.9f, f1 = mvd;
                 frame_fog(&f0, &f1, &fc);
                 sceGuFog(f0, f1, fc);
             }
+            sceGuFrontFace(g_mirror ? GU_CW : GU_CCW);
             sceGuCallList(g_mir_list[g_mir_cur]);
+            sceGuFrontFace(GU_CW);
             sceGuViewport(2048, 2048, SCR_W, SCR_H);
             sceGuScissor(0, 0, SCR_W, SCR_H);
         }
@@ -2317,8 +2432,8 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 int p = session ? race_position_of(&g_rs, g_veh, i) : race_position(i, nrace);
                 if (p >= 1 && p <= MAX_CARS) { hi.order[p - 1] = i; if (p > hi.nrace) hi.nrace = p; }
                 hi.col[i] = 0xFF000000u | (g_car_rgb[i] & 0xFFFFFF);
-                hi.gap[i] = (g_veh[i].progress - pv->progress) * 6.0f;   /* centre-line slices of 6 m */
             }
+            gap_times(&hi, nrace, hi.race_time);
             hi.record = su->fe_track >= 0 ? record_time(su->fe_track, su->direction) / 64.0f : 0;
             hi.best = session ? g_rs.best[0] : 0; hi.last = session ? g_rs.last[0] : 0;
             for (int k = 0; k < 4; k++) hi.dmg[k] = pv->dmg[k];
@@ -2717,7 +2832,12 @@ int main(int argc, char **argv) {
             }
             run_race(&su, &at, res);
         }
-        if (res) { fprintf(res, "done\n"); fclose(res); }
+        if (res) {
+            for (int i = 0; i < g_nrc; i++)
+                fprintf(res, "engine car%d bank=%s redline=%.0f peak=%d spl7=%d\n", i, audio_bank_name(g_bank[i]),
+                        g_params[i].redline, audio_engine_peak(i, 0), audio_engine_spl(i, 7));
+            fprintf(res, "done\n"); fclose(res);
+        }
         audio_stop();
         sceKernelExitGame();
         return 0;
@@ -2810,6 +2930,7 @@ int main(int argc, char **argv) {
         }
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
+        if (pressed & PSP_CTRL_SELECT) user_shot(fb);
         int act = fe_update(pad.Buttons, pressed);
         if (fres && pressed) { fprintf(fres, "key %x screen %s act %d focus %s\n", pressed, fe_screen(), act, fe_focus_info()); fflush(fres); }
         if (fres && pressed && movie_name()[0]) { char mb[200]; movie_debug(mb, sizeof(mb)); fprintf(fres, "film %s %s\n", movie_name(), mb); fflush(fres); }
@@ -2884,7 +3005,7 @@ int main(int argc, char **argv) {
                 if (fres) {
                     fprintf(fres, "race track=%s car=%s opponents=%d traffic=%d cops=%d\n", g_tracks[su.track], g_cars[su.car], su.opponents, g_ntr, g_ncop);
                     for (int i = 0; i < g_nrc + g_ntr; i++)   /* engine bank and .spl per car (pitch scale, bin scale, levels) */
-                        fprintf(fres, "engine car%d bank=%s spl=%d,%d,%d,%d,%d heap_kb_banks=%d\n", i, audio_bank_name(g_bank[i]),
+                        fprintf(fres, "engine car%d bank=%s peak=%d redline=%.0f spl=%d,%d,%d,%d,%d heap_kb_banks=%d\n", i, audio_bank_name(g_bank[i]), audio_engine_peak(i, 1), g_params[i].redline,
                                 audio_engine_spl(i, 8), audio_engine_spl(i, 9), audio_engine_spl(i, 0), audio_engine_spl(i, 2), audio_engine_spl(i, 7),
                                 audio_banks_bytes() / 1024);
                     fflush(fres);

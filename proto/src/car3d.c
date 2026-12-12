@@ -127,7 +127,7 @@ static void draw_model(const CarModel *m, int paint) {
     int n = m->lod_count[0];
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) { sceGuDisable(GU_BLEND); sceGuDepthMask(GU_FALSE); }
-        else { sceGuEnable(GU_BLEND); sceGuEnable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }
+        else { sceGuEnable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }   /* soft rims */
         for (int i = 0; i < n; i++) {
             if (((b[i].flags & BATCH_BLEND) != 0) != pass || (b[i].flags & BATCH_ROOF_DOWN)) continue;
             if (pass == 0) {
@@ -357,6 +357,10 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
     float cyaw = s_rp.spin < 0 ? t / -s_rp.spin * 6.2831853f : 0;
     float cy = cosf(yaw), sy = sinf(yaw);
     float ex = -s_rp.cam[0], ey = -s_rp.cam[1], ez = s_rp.cam[2];   /* camera (z mirrored) */
+    /* turning views: a 35 % wider view than the original's 4:3 framing, so the car's bottom is not cut while it
+       turns on the 16:9 screen (user, 2026-12-11; moving the camera back put it behind the garage pillars) */
+    float fov = s_rp.fov;
+    if (s_rp.spin != 0) fov = 2.0f * atanf(1.35f * tanf(fov * 0.5f * 3.14159265f / 180.0f)) * 180.0f / 3.14159265f;
     float eye[3] = {ex * cy + ez * sy, ey, -ex * sy + ez * cy};
     float dx = -sy, dz = -cy;                                         /* looks at the room centre, level */
     float pitch = s_rp.xrot;
@@ -364,7 +368,7 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
     float up[3] = {0, 1, 0};
     float view[16], proj[16], mm[16];
     mat_lookat(view, eye, at, up);
-    mat_persp(proj, s_rp.fov, (float)SCR_W / SCR_H, 0.3f, 120.0f);
+    mat_persp(proj, fov, (float)SCR_W / SCR_H, 0.3f, 120.0f);
     sceGuViewport(2048, 2048, SCR_W, SCR_H);
     sceGuScissor(0, 0, SCR_W, SCR_H);
     sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
@@ -376,7 +380,7 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
     sceGuDisable(GU_CULL_FACE);   /* the rooms are seen from inside and not consistently wound */
     /* the room's opaque part, then the car, then the room's light casts and glass */
     float fwd[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]};
-    room_planes(eye, fwd, s_rp.fov, (float)SCR_W / SCR_H);
+    room_planes(eye, fwd, fov, (float)SCR_W / SCR_H);
     s_rvused = 0;
     const Batch *b = s_room.batches;
     int nb = s_room.lod_count[0], nop = 0;

@@ -178,17 +178,90 @@ def _find(dirpath, name):
     return None
 
 
+def _sky_layers(txt):
+    """Weather region A of Sky/<track>.txt: the three sky map names (`none` = no layer), X/Y scale factors, wind speeds
+    and directions (degrees)"""
+    lines = [ln.strip() for ln in open(txt, encoding='latin1')]
+    def block(tag):
+        for i, ln in enumerate(lines):
+            if ln.lower().startswith(tag):
+                return lines[i + 1:i + 4]
+        return []
+    def nums(tag):
+        out = []
+        for v in block(tag):
+            try:
+                out.append(float(v))
+            except ValueError:
+                out.append(0.0)
+        return out + [0.0] * (3 - len(out))
+    return block('# sky map'), nums('#x scale'), nums('#y scale'), nums('#wind speed'), nums('#wind direction')
+
+
 def track_sky(root, track):
+    """Sky of a track: `horz` mountain panorama, zenith/horizon colours, and the sky layers of Sky/<track>.txt.
+    Layer 0 (st1a, sm1b, sky1) is a 16x16 dome map: zenith in the middle, horizon at the rim (canyon deep blue to
+    white, monaco a dark night sky, coastal a sunset). Layer 1 (sc1a) is tiled cloud noise with alpha.
+    `hzcl` is plain white on 12 of the 18 skies (industrial, canyon, coastal, forest, monaco ...): the colours were
+    taken from it as they were until 2026-12-12, which made the sky, the clear colour and the distance fog white;
+    then the dome map's middle / rim give them."""
     sky_dir = os.path.join(root, 'GameData', 'Track', 'Sky')
     f = _find(sky_dir, track + '.fsh') or _find(sky_dir, track.rstrip('0123456789') + '.fsh') \
         or _find(sky_dir, 'default.fsh')
     imgs = fsh_images(load(f))
     horz = np.asarray(imgs['horz'].convert('RGBA')) if 'horz' in imgs else None
     top, hor = (110, 150, 210, 255), (200, 215, 230, 255)
+    white = True
+    layers = dict(dome=None, cloud=None, csx=0, csy=0, wind=0, wdir=0, hzcl=None,
+                  ring=(0.0, 0, 2, 2, -100.0, 250.0, [(0, 0)] * 16))
     if 'hzcl' in imgs:
-        hz = np.asarray(imgs['hzcl'].convert('RGBA')).reshape(-1, 4)
-        top, hor = tuple(hz[0]), tuple(hz[-1])
-    return horz, top, hor
+        hz = np.asarray(imgs['hzcl'].convert('RGBA'))
+        layers['hzcl'] = hz
+        flat = hz.reshape(-1, 4)
+        top, hor = tuple(flat[0]), tuple(flat[-1])
+    # horizon ring of Sky/<track>.bin (SkyHorizon_Build 0x459d30, prsche-disasm nfs-formats sky.rs): 16 flat quads at
+    # radius 400 from `base` up to `base + height`; `horz` is a grid of columns x rows tiles, per segment (tile,
+    # mirrored); `hzcl` (16 x 2) tints the ring per segment from column `start`, row 0 the upper, row 1 the lower edge
+    fb = _find(sky_dir, track + '.bin') or _find(sky_dir, track.rstrip('0123456789') + '.bin')
+    if fb:
+        b = open(fb, 'rb').read()
+        if len(b) >= 0x3c and 1 <= struct.unpack_from('<I', b, 0)[0] <= 9:
+            rot, start, cols, rows, base, height = struct.unpack_from('<fIIIff', b, 4)
+            if cols and rows:
+                layers['ring'] = (rot, start, cols, rows, base, height,
+                                  [(b[0x1c + 2 * i], b[0x1d + 2 * i]) for i in range(16)])
+        # clear colour (what the original shows behind the geometry; 0x459950/0x459a70, prsche-disasm weather.rs
+        # SkyClear): record +0xce8 of the highest detail level: +4 = clear with the sky fog colour of the weather
+        # keys (+0x1a5c: key 0 +0x10, ARGB), else region A RGB (0..255 floats; region B equals A except on alps)
+        if len(b) >= 0x1a5c + 0x30:
+            present, use_fog = struct.unpack_from('<II', b, 0xce8)
+            if present:
+                if use_fog:
+                    c = struct.unpack_from('<I', b, 0x1a5c + 0x10)[0]
+                    layers['clear'] = ((c >> 16) & 255, (c >> 8) & 255, c & 255, 255)
+                else:
+                    r, g, bb = struct.unpack_from('<3f', b, 0xce8 + 8)
+                    layers['clear'] = tuple(int(min(max(v, 0), 255)) for v in (r, g, bb)) + (255,)
+    white = True   # hzcl is the panorama tint, not the sky: the colours come from the dome map when there is one
+    txt = f[:-4] + '.txt'
+    if os.path.exists(txt):
+        maps, sx, sy, ws, wd = _sky_layers(txt)
+        maps = [m if m in imgs else None for m in maps + [None] * (3 - len(maps))]
+        if maps[0]:
+            dome = np.asarray(imgs[maps[0]].convert('RGBA')).copy()
+            dome[..., 3] = 255
+            layers['dome'] = dome
+            if white:
+                h, w = dome.shape[:2]
+                yy, xx = np.mgrid[0:h, 0:w]
+                r = np.hypot((xx + 0.5) / w - 0.5, (yy + 0.5) / h - 0.5)
+                rgb = dome[..., :3].astype(float)
+                top = tuple(rgb[r < 0.12].mean(0).astype(int)) + (255,)
+                hor = tuple(rgb[(r > 0.38) & (r < 0.5)].mean(0).astype(int)) + (255,)
+        if maps[1]:
+            layers.update(cloud=np.asarray(imgs[maps[1]].convert('RGBA')), csx=int(sx[1]), csy=int(sy[1]),
+                          wind=int(ws[1]), wdir=int(wd[1]))
+    return horz, top, hor, layers
 
 
 VEG_NAME = re.compile(r'TREE|SHRUB|BUSH(?!CLIF)|FOREST|OAK|PALM|PINE|FIR|VINE|HEDGE|PLANT|FOLIAGE')
@@ -328,6 +401,7 @@ def build_track(root, track, out_path):
         if (al >= 247).mean() < 0.1 and ((al > 8) & (al < 247)).mean() > 0.3:
             blend_tex.add(n)
     groups, verts = [], []
+    grp_pos = []
     nvert = 0
     anims = []
     st = dict(groups=0, tris=0, dropped=0, nocolour=0)
@@ -382,6 +456,7 @@ def build_track(root, track, out_path):
                 flags |= 0x20
                 prop = mat_scroll[p['mat']] & 0xFFFFFFFF
             groups.append(struct.pack('<4fIIhHI', *c, r, nvert, n, tex, flags, prop))
+            grp_pos.append(pos)
             rec = np.zeros(n, VERT)
             rec['u'], rec['v'], rec['c'] = uv[:, 0], uv[:, 1], col
             rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
@@ -392,6 +467,31 @@ def build_track(root, track, out_path):
             st['dropped'] += p['dropped']
         if anim is not None and len(groups) > g_first:
             anims.append(anim_deltas(anim, mtr, g_first, len(groups) - g_first, groups))
+    # flag 0x200: back faces culled. Signs are a front and a back plate in one plane (autobahn 374 pairs) that
+    # z-fight; culling every track group (2026-12-12) also removed faces the data winds the other way (gaps at
+    # wall bases, industrial), so only groups holding such a back-to-back pair are culled.
+    tri_keys = {}
+    for gi, pos in enumerate(grp_pos):
+        t = pos.reshape(-1, 3, 3)
+        nrm = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        q = np.round(t * 50).astype(np.int64)
+        for k in range(len(t)):
+            key = tuple(sorted(map(tuple, q[k])))
+            tri_keys.setdefault(key, []).append((gi, nrm[k]))
+    cull = set()
+    for lst in tri_keys.values():
+        if len(lst) < 2:
+            continue
+        for a in range(len(lst)):
+            for b in range(a + 1, len(lst)):
+                if float(np.dot(lst[a][1], lst[b][1])) < 0:
+                    cull.add(lst[a][0])
+                    cull.add(lst[b][0])
+    for gi in cull:
+        f = list(struct.unpack('<4fIIhHI', groups[gi]))
+        f[7] |= 0x200
+        groups[gi] = struct.pack('<4fIIhHI', *f)
+    st['cull_groups'] = len(cull)
     texrecs = [tex_record(np.asarray(imgs[n].convert('RGBA')), TRACK_TEX_MAX, blended=n in blend_tex, mips=True)
                for n in tex_names]
     # flag 8: vegetation (only meaningful together with a cut-out: the collision skips it)
@@ -399,25 +499,46 @@ def build_track(root, track, out_path):
                for r, n in zip(texrecs, tex_names)]
     st['veg_tex'] = len(veg_tex)
     st['blend_tex'] = len(blend_tex)
-    horz, top, hor = track_sky(root, track)
+    horz, top, hor, sky = track_sky(root, track)
     sky_tex = -1
     if horz is not None:
         sky_tex = len(texrecs)
         texrecs.append(tex_record(horz, 256))
+    dome_tex = cloud_tex = 0           # header words 14/15: texture index + 1, 0 = none
+    if sky['dome'] is not None:
+        dome_tex = len(texrecs) + 1
+        texrecs.append(tex_record(sky['dome'], 64))
+    if sky['cloud'] is not None:
+        cloud_tex = len(texrecs) + 1
+        texrecs.append(tex_record(sky['cloud'], 64, blended=True))
     texblob = b''.join(texrecs)
     gblob, vblob = b''.join(groups), b''.join(verts)
     pblob = b''.join(struct.pack('<6f', *q) for q in main)
-    off_tex = 64
+    off_tex = 256
     off_groups = off_tex + len(texblob)
     off_verts = off_groups + len(gblob)
     off_verts += -off_verts % 16
     off_path = off_verts + len(vblob)
     hdr = b'NF5T' + struct.pack('<10I', 2, len(texrecs), len(groups), nvert, len(main), off_tex, off_groups,
                                 off_verts, off_path, sky_tex & 0xFFFFFFFF)
-    hdr += struct.pack('<3I', rgba(top), rgba(hor), rgba(hor))
-    hdr += bytes(64 - len(hdr))
+    hdr += struct.pack('<3I', rgba(top), rgba(hor), rgba(sky.get('clear') or hor))   # fog/clear: the original's clear colour
+    # word 14: dome map | cloud layer << 16 (texture index + 1); word 15: cloud X/Y tiling, wind speed, direction / 2
+    hdr += struct.pack('<HH4B', dome_tex, cloud_tex, min(sky['csx'], 255), min(sky['csy'], 255),
+                       min(sky['wind'], 255), (sky['wdir'] // 2) & 255)
+    # words 16..: horizon ring (rotation in turns, hzcl start column, tile columns, rows, base, height at radius 400,
+    # 16 x (tile, mirrored)), then hzcl 16 x 2 colours (upper row, lower row; white when missing)
+    rot, start, cols, rows, base, height, tiles = sky['ring']
+    hdr += struct.pack('<fIIIff', rot, start, cols, rows, base, height)
+    hdr += bytes(v for t in tiles for v in (t[0] & 255, 1 if t[1] else 0))
+    hz = sky['hzcl']
+    cols16 = [[255, 255, 255, 255]] * 32
+    if hz is not None and hz.shape[0] >= 2:
+        cols16 = [hz[r, min(c, hz.shape[1] - 1)] for r in (0, hz.shape[0] - 1) for c in range(16)]
+    hdr += b''.join(struct.pack('<I', rgba(c)) for c in cols16)
+    assert len(hdr) <= 256, len(hdr)
+    hdr += bytes(256 - len(hdr))
     blob = bytearray(off_path + len(pblob))
-    blob[:64] = hdr
+    blob[:256] = hdr
     blob[off_tex:off_tex + len(texblob)] = texblob
     blob[off_groups:off_groups + len(gblob)] = gblob
     blob[off_verts:off_verts + len(vblob)] = vblob

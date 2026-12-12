@@ -240,11 +240,24 @@ static int anims_setup(Track *t, const char *path) {
     return s_nan;
 }
 
-void objects_animate(Track *t, float dt) {
+/* eye / back: camera position and view z axis of the last frame (the camera looks along -back; eye NULL = all).
+   Articles behind the camera or past `far` are not rebuilt (they cannot be seen; the clock keeps running, so they
+   are in phase when they come into view); every visible one is rebuilt every frame */
+void objects_animate(Track *t, float dt, const float *eye, const float *back, float far) {
     if (!s_nan || dt <= 0) return;
     s_at += dt;
     for (int i = 0; i < s_nan; i++) {
         Anim *a = &s_an[i];
+        if (eye) {
+            int vis = 0;
+            for (int k = 0; k < a->ng && !vis; k++) {
+                const Group *g = &t->groups[a->g0 + k];
+                float dx = g->cx - eye[0], dy = g->cy - eye[1], dz = g->cz - eye[2];
+                float lim = far + g->r;
+                vis = dx * dx + dy * dy + dz * dz < lim * lim && dx * back[0] + dy * back[1] + dz * back[2] < g->r;
+            }
+            if (!vis) continue;
+        }
         float period = (a->nf - 1) * a->dt, ft = fmodf(s_at, period) / a->dt;
         int k = (int)ft;
         if (k > a->nf - 2) k = a->nf - 2;

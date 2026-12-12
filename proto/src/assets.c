@@ -40,6 +40,34 @@ static void base_name(char *dst, const char *path) {
     if (dot) *dot = 0;
 }
 
+/* horizon ring from header words 16..61 (convert.py build_track) */
+static void track_ring(Track *t, const uint32_t *h) {
+    union { uint32_t u; float f; } c;
+    c.u = h[16]; float rot = c.f;
+    uint32_t start = h[17], cols = h[18] ? h[18] : 1, rows = h[19] ? h[19] : 1;
+    c.u = h[20]; float base = c.f;
+    c.u = h[21]; float height = c.f;
+    if (!(height > 0)) { base = -100.0f; height = 250.0f; }
+    const uint8_t *tiles = (const uint8_t *)&h[22];
+    const uint32_t *hz = &h[30];
+    t->ring_lo = base / 400.0f;
+    t->ring_hi = (base + height) / 400.0f;
+    for (int i = 0; i <= 16; i++) {
+        /* original axes: x = sin, z = cos of the azimuth in turns; the port mirrors x */
+        float a = (rot + i / 16.0f) * 6.2831853f;
+        t->ring_x[i] = -sinf(a); t->ring_z[i] = cosf(a);
+        t->ring_ct[i] = hz[(start + i) & 15] | 0xFF000000u;
+        t->ring_cb[i] = hz[16 + ((start + i) & 15)] | 0xFF000000u;
+    }
+    for (int i = 0; i < 16; i++) {
+        int tile = tiles[2 * i], mir = tiles[2 * i + 1];
+        float u0 = (float)(tile % cols) / cols, u1 = (float)(tile % cols + 1) / cols;
+        t->ring_u0[i] = mir ? u1 : u0; t->ring_u1[i] = mir ? u0 : u1;
+        t->ring_vt[i] = ((float)(tile / cols) + 0.01f) / rows;
+        t->ring_vb[i] = ((float)(tile / cols) + 0.98f) / rows;
+    }
+}
+
 int track_load(Track *t, const char *path) {
     memset(t, 0, sizeof(*t));
     t->blob = load_blob(path, &t->size);
@@ -54,6 +82,11 @@ int track_load(Track *t, const char *path) {
     t->path = (PathPt *)(t->blob + h[9]);
     t->sky_tex = (int)h[10];
     t->sky_top = h[11]; t->sky_horizon = h[12]; t->fog = h[13];
+    t->sky_dome = (int)(h[14] & 0xFFFF) - 1; t->sky_cloud = (int)(h[14] >> 16) - 1;
+    if (t->sky_dome >= t->ntex) t->sky_dome = -1;
+    if (t->sky_cloud >= t->ntex) t->sky_cloud = -1;
+    track_ring(t, h);
+    t->cloud_sx = h[15] & 255; t->cloud_sy = (h[15] >> 8) & 255; t->wind = (h[15] >> 16) & 255; t->wind_dir2 = h[15] >> 24;
     base_name(t->name, path);
     t->nverts_file = t->nverts; t->ngroups_file = t->ngroups;
     sceKernelDcacheWritebackAll();

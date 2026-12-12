@@ -112,7 +112,7 @@ extern int g_debris_sets;                                       /* smashing boxe
 extern int g_objects_flagged, g_objects_bytes;
 int objects_update(Track *t, const OWorld *w, float dt);    /* after the physics steps (dt = their time); groups rebuilt */
 void objects_free(void);
-void objects_animate(Track *t, float dt);   /* ambient article animations (.anm) by dt seconds, every frame */
+void objects_animate(Track *t, float dt, const float *eye, const float *back, float far);   /* ambient article animations (.anm) by dt seconds, every frame; eye NULL = all */
 void vehicles_race_start(Vehicle *v, int n);                /* green light for all cars */
 extern OaTrack g_oai;                                       /* the original AI's node graph and tables */
 int physics_load_ai(const char *ai_path, const char *per_path);   /* tracks/<name>.ai, ai/drivers.per */
@@ -168,6 +168,7 @@ void audio_stop(void);
    lite: exterior voices and gear shift only (other cars than the player) */
 int audio_bank_load(const char *path, const char *name, int lite);
 const char *audio_bank_name(int bank);
+int audio_engine_peak(int i, int reset);   /* largest engine sample of car i before its volume (log) */
 int audio_engine_spl(int i, int k);   /* field k of car i's engine mix parameters */
 void audio_banks_free(void);
 int audio_banks_bytes(void);
@@ -175,6 +176,7 @@ int audio_banks_bytes(void);
    rpm, redline rpm, throttle 0..1, volume 0..1 (distance), pan -1..1, tyre squeal 0..1 */
 void audio_set_voice(int i, int bank, int mode, float rpm, float redline, float load, float vol, float pan,
                      float squeal);
+void audio_set_engine_level(int i, const float *g);   /* loudness match per view mode 0..3; NULL = 1 */
 void audio_set_engine_spl(int i, const int32_t *spl);   /* the car variant's .spl (13 ints); NULL = defaults */
 void audio_set_front_back(int i, float fb);   /* listener behind (+1) .. in front of (-1) the car (modes 2, 3) */
 void audio_engine_upshift(int i);             /* throttle cut of an upshift (5 mixer updates) */
@@ -242,7 +244,7 @@ typedef struct {
     int nrace, order[MAX_CARS];
     const char *const *names;
     uint32_t col[MAX_CARS];              /* racer's paint (ABGR) for the list's colour squares */
-    float gap[MAX_CARS];                 /* metres along the track ahead of the player (list column) */
+    float gap[MAX_CARS];                 /* seconds ahead (+) / behind (-) of the player (list column) */
     float record, best, last, dmg[4];
     int place_done;
     /* Factory Driver: time limit left (s, shown when limit > 0), cones knocked and the cone limit (-1 none) */

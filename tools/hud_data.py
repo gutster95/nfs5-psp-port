@@ -16,6 +16,7 @@ import struct
 import sys
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_proto_data import fsh_shapes   # noqa: E402
@@ -35,6 +36,9 @@ def find(root, *parts):
     return p
 
 
+DIAL_PX = 72   # proto/src/hud.c gauge(): d = 128 x SCR_H / 480
+
+
 def main():
     root, out = sys.argv[1], sys.argv[2]
     od = os.path.join(out, 'fe', 'hud')
@@ -47,7 +51,15 @@ def main():
         for i, (sname, img) in enumerate(fsh_shapes(d)):
             if img is None:
                 continue
-            write_image(np.asarray(img.convert('RGBA')), os.path.join(od, f'{name.lower()}_{i}.img'))
+            img = img.convert('RGBA')
+            quant = True
+            if img.size == (128, 128):
+                # dials, dial backgrounds and needles: hud.c draws them 72 px wide (128 x 272 / 480); scaled by the
+                # GE (bilinear, no mipmap) and quantised to 256 colours their soft alpha rims came out ragged on the
+                # PSP (user photo 2026-12-11). Pre-scaled with premultiplied alpha and kept 32-bit, drawn 1:1.
+                img = img.convert('RGBa').resize((DIAL_PX, DIAL_PX), Image.LANCZOS).convert('RGBA')
+                quant = False
+            write_image(np.asarray(img), os.path.join(od, f'{name.lower()}_{i}.img'), quant)
             n += 1
     lay = open(find(root, 'savedata', 'XXhud1XX.hud'), 'rb').read()[:0x1e0]
     pos = struct.unpack_from('<22f', lay, 0x188)

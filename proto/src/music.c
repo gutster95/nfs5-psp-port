@@ -146,7 +146,13 @@ static int music_thread(SceSize args, void *argp) {
             if (newreq) {
                 int skip = s_skip;
                 s_skip = 0;
-                if (!skip && strcmp(kind, s_req)) s_pl_pos = -1;   /* a new kind starts at its beginning */
+                /* a new kind starts at its beginning, except the race playlist: the original's Music_Play picks a
+                   random first song (rand + timeGetTime, 0x4ae65a) in random mode; in order every race continues with
+                   the next song (until 2026-12-12 every race started with the first one) */
+                if (!skip && strcmp(kind, s_req)) {
+                    if (strcmp(s_req, "list")) s_pl_pos = -1;
+                    else if (s_pl_random) s_pl_pos = -1;
+                }
                 strcpy(kind, s_req);
                 s_flush = 1;   /* the mixer drops what is left of the old track */
                 for (int i = 0; i < 50 && s_flush && s_run; i++) sceKernelDelayThread(2000);
@@ -214,6 +220,7 @@ static int music_thread(SceSize args, void *argp) {
 }
 
 int music_init(const char *base) {
+    s_rng ^= sceKernelGetSystemTimeLow();   /* a different song order every start */
     strncpy(s_base, base, sizeof(s_base) - 1);
     char p[320], line[128];
     snprintf(p, sizeof(p), "%sdata/music/list.txt", s_base);

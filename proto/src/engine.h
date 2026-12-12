@@ -35,6 +35,14 @@ typedef struct {
     PathPt *path;
     int sky_tex;
     uint32_t sky_top, sky_horizon, fog;
+    int sky_dome, sky_cloud;               /* texture index of the dome map / cloud layer, -1 = none */
+    uint8_t cloud_sx, cloud_sy, wind, wind_dir2;   /* cloud tiling, wind speed, direction / 2 (Sky/<track>.txt) */
+    /* horizon ring (Sky/<track>.bin, SkyHorizon_Build 0x459d30): 16 flat quads, vertex i at (ring_x, ring_z)[i] (unit
+       circle, render axes), edges at ring_lo / ring_hi x radius (heights at radius 400 / 400), per segment u0/u1 and
+       v range in `horz`, vertex colours from hzcl (upper, lower) */
+    float ring_x[17], ring_z[17], ring_lo, ring_hi;
+    float ring_u0[16], ring_u1[16], ring_vt[16], ring_vb[16];
+    uint32_t ring_ct[17], ring_cb[17];
     char name[32];
     int size, nverts_file, ngroups_file;   /* blob size; counts before track_grow */
     /* culling cells (track_cells): groups binned on a 64 m xz grid, per cell the bounds of its groups' spheres; the

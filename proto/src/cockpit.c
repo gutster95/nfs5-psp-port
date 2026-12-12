@@ -82,7 +82,7 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     if (hand_frame > 5) hand_frame = 5;
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) { sceGuDisable(GU_BLEND); sceGuDepthMask(GU_FALSE); }
-        else { sceGuEnable(GU_BLEND); sceGuEnable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }
+        else { sceGuEnable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }   /* soft rims */
         for (int set = 0; set < 2; set++) {
             const Batch *b = m->batches + (set ? m->int_first : m->lod_first[0]);
             int nb = set ? (int)m->int_count : (int)m->lod_count[0];

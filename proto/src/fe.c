@@ -170,6 +170,7 @@ int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t c) {
 /* ------------------------------------------------------------------ images */
 typedef FeImg Img;
 
+#define F7 4   /* the small label font */
 static int load_img(Img *im, const char *rel);
 int fe_img_load(FeImg *im, const char *rel) { return load_img(im, rel); }
 void fe_img_free(FeImg *im) { free(im->blob); memset(im, 0, sizeof(*im)); }
@@ -394,6 +395,25 @@ static int load_screen(Screen *s, const char *name) {
     snprintf(rel, sizeof(rel), "lay/%s.bg", name);
     load_img(&s->bg, rel);
     if (rc) { patch_hidden_rows(s, rc, nr); free(rc); }
+    if (s->flags & 4) {   /* option pages: the top tab labels keep 12 px between them (our font is wider than
+                             the PC's: "graphics" ran into "display", user 2026-12-11) */
+        int prev = -1;
+        for (int pass = 0; pass < s->n; pass++) {   /* left to right */
+            int best = -1;
+            for (int i = 0; i < s->n; i++) {
+                const FeCtl *t = &s->c[i];
+                if (t->type != CT_TAB || t->y > 4) continue;
+                if (prev >= 0 && (t->x < s->c[prev].x || (t->x == s->c[prev].x && i <= prev))) continue;
+                if (best < 0 || t->x < s->c[best].x) best = i;
+            }
+            if (best < 0) break;
+            if (prev >= 0) {
+                int minx = s->c[prev].x + 4 + fe_text_width(F7, fe_str(s->c[prev].sid)) + 12;
+                if (s->c[best].x < minx) s->c[best].x = minx;
+            }
+            prev = best;
+        }
+    }
     /* the first focusable control in reading order */
     s->focus = -1;
     int best = 1 << 30;
@@ -451,7 +471,6 @@ int fe_init(const char *base) {
 }
 
 /* ------------------------------------------------------------------ drawing */
-#define F7 4
 #define F8 5
 #define F10 0
 #define F11 1
@@ -598,7 +617,10 @@ static void draw_ctl(const FeCtl *c, int focused) {
 void fe_begin2d(void) {
     sceGuDisable(GU_DEPTH_TEST);
     sceGuDisable(GU_FOG);
-    sceGuDisable(GU_ALPHA_TEST);
+    /* drop fully transparent texels: blending them still writes the pixel, and the PSP's dither matrix then
+       shows the sprite's square around soft-edged images (HUD dials, PSP screenshot 2026-12-12) */
+    sceGuEnable(GU_ALPHA_TEST);
+    sceGuAlphaFunc(GU_GREATER, 0, 0xff);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
     sceGuShadeModel(GU_FLAT);
@@ -609,6 +631,7 @@ void fe_end2d(void) {
     sceGuEnable(GU_DEPTH_TEST);
     sceGuEnable(GU_FOG);
     sceGuEnable(GU_ALPHA_TEST);
+    sceGuAlphaFunc(GU_GREATER, 0x80, 0xff);
     sceGuEnable(GU_TEXTURE_2D);
     sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
@@ -655,6 +678,36 @@ const char *fe_focus_info(void) {
     const FeCtl *c = &s_cur.c[s_cur.focus];
     snprintf(b, sizeof(b), "t%d sid%d cb=%s dest=%s acc=%s", c->type, (int)c->sid, c->cb, c->dest, c->acc);
     return b;
+}
+
+/* option pages (header flag 4): the top row of tabs flips like cards. dir -1/+1 opens the neighbouring tab of the
+   open one in place and keeps the focus on its tab; returns 1 when it switched */
+static int flip_tab(int dir) {
+    if (!(s_cur.flags & 4)) return 0;
+    int top = 1 << 30, open = -1;
+    for (int i = 0; i < s_cur.n; i++)
+        if (s_cur.c[i].type == CT_TAB && s_cur.c[i].dest[0] && s_cur.c[i].y < top) top = s_cur.c[i].y;
+    int idx[16], n = 0;
+    for (int i = 0; i < s_cur.n && n < 16; i++) {
+        const FeCtl *t = &s_cur.c[i];
+        if (t->type != CT_TAB || !t->dest[0] || t->y > top + 4) continue;
+        int k = n++;
+        while (k > 0 && s_cur.c[idx[k - 1]].x > t->x) { idx[k] = idx[k - 1]; k--; }
+        idx[k] = i;
+    }
+    for (int k = 0; k < n; k++)
+        if (!strncmp(s_cur.c[idx[k]].dest, s_cur.name, strlen(s_cur.c[idx[k]].dest)) ||
+            !strcmp(s_cur.c[idx[k]].dest, s_cur.name)) open = k;
+    if (n < 2) return 0;
+    int k = open < 0 ? 0 : (open + dir + n) % n;
+    char dest[24];
+    snprintf(dest, sizeof(dest), "%s", s_cur.c[idx[k]].dest);
+    if (!strcmp(dest, s_cur.name)) return 0;
+    fe_back(1);
+    fe_goto(dest);
+    for (int i = 0; i < s_cur.n; i++)   /* the new page's tab of the same name keeps the focus */
+        if (s_cur.c[i].type == CT_TAB && !strcmp(s_cur.c[i].dest, dest)) { s_cur.focus = i; break; }
+    return 1;
 }
 
 static int move_focus(int dx, int dy) {
@@ -727,9 +780,11 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_SETBTN || c->type == CT_BAR ||
                     c->type == CT_CHRONSLIDER || c->type == CT_DEADZONE) && fg_step(c->acc, lr)) lr = 0;
+    if (c && lr && c->type == CT_TAB && flip_tab(lr)) return FE_NONE;   /* on the tab row: flip the page */
     if (lr) move_focus(lr, 0);
     if (ud && !move_focus(0, ud)) cycle_focus(ud);
-    /* L/R triggers: focus to the left/right column (left/right change values) */
+    /* L/R triggers: option pages flip to the previous/next tab; elsewhere focus to the left/right column */
+    if ((pressed & (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) && flip_tab(pressed & PSP_CTRL_LTRIGGER ? -1 : 1)) return FE_NONE;
     if (pressed & PSP_CTRL_LTRIGGER) move_focus(-1, 0);
     if (pressed & PSP_CTRL_RTRIGGER) move_focus(1, 0);
     if (c && (pressed & PSP_CTRL_CROSS)) {

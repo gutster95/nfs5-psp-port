@@ -96,6 +96,14 @@ typedef struct {
     SceneStats *st;
 } Ctx;
 
+/* depth bias for the decal passes (translucent track groups: shadow decals, water; car shadows; skid marks):
+   they lie on the road and drew with the same 16-bit depth, so they z-fought with it and flickered (user video,
+   industrial, 2026-12-11). The GE has no polygon offset: the viewport's Z centre (0x47, sceGuDepthRange(65535, 0)
+   gives 32767) moves the pass toward the camera (GEQUAL: larger = nearer) by ZBIAS units; they write no depth and
+   the cars are drawn after them. */
+#define ZBIAS 6.0f
+static void zbias(GeList *l, int on) { ge_put(l, GE(0x47, ge_f24(32767.0f + (on ? ZBIAS : 0.0f)))); }
+
 static void bind(Ctx *c, const TexRec *t, const uint32_t *clut) {
     if (!c->textures || !t) {
         if (c->cur_tex != (const void *)1) { ge_put(&c->l, GE(GE_TME, 0)); c->cur_tex = (const void *)1; }
@@ -111,52 +119,120 @@ static void bind(Ctx *c, const TexRec *t, const uint32_t *clut) {
     c->st->tex_binds++;
 }
 
+/* sky: dome, skirt, mountain panorama, cloud layer.
+   The dome (Sky/<track>.txt layer 0, a 16x16 map with the zenith in its middle and the horizon at its rim) is mapped
+   radially: azimuth = angle in the map, elevation = distance from the middle. Without a map: the old gradient from the
+   horizon to the zenith colour. The cloud layer (layer 1, tiled noise with alpha) lies over it, tiled by its X/Y
+   scale factors, drifting with its wind speed / direction and fading out toward the horizon. How the original projects
+   the layers (sky level type MULTINORMAL, move ratio, warp) is not traced: approximation. */
+#define SKY_RINGS 4
 static void emit_sky(Ctx *c, const SceneIn *in) {
     const Track *tr = in->track;
     float R = in->view_dist * 0.8f;
     const int SEG = SKY_SEG;
-    int nv = SEG * 6 * 2;
+    int dome = tr->sky_dome >= 0 && c->textures, cloud = tr->sky_cloud >= 0 && c->textures;
+    int nv = SEG * 6 * (SKY_RINGS + 1) + 16 * 6 + (cloud ? SEG * 6 * SKY_RINGS : 0);
     if (c->vb + nv > c->vend) return;
     Vert *v0 = c->vb;
     Vert *w = c->vb;
     float ex = in->eye[0], ey = in->eye[1], ez = in->eye[2];
-    float hb = ey - R * 0.04f, ht = ey + R * 0.30f, hz = ey + R * 0.9f;   /* band bottom/top, zenith */
+    float hb = ey - R * 0.04f;   /* dome bottom (just below the horizon) */
     uint32_t top = tr->sky_top | 0xFF000000u, hor = tr->sky_horizon | 0xFF000000u;
-    /* gradient dome band (untextured): horizon colour at the band top, sky colour at the zenith */
+    /* ring k: elevation fraction e = k / SKY_RINGS (0 at the panorama bottom, 1 at the zenith) */
+    static const float ce[SKY_RINGS + 1] = {1.0f, 0.92388f, 0.70711f, 0.38268f, 0.0f};   /* cos(e x 90 deg) */
+    static const float se[SKY_RINGS + 1] = {0.0f, 0.38268f, 0.70711f, 0.92388f, 1.0f};
+    for (int k = 0; k < SKY_RINGS; k++) {
+        float y0 = k ? ey + R * 0.9f * se[k] : hb, y1 = ey + R * 0.9f * se[k + 1];
+        float r0 = 0.47f * (1.0f - (float)k / SKY_RINGS), r1 = 0.47f * (1.0f - (float)(k + 1) / SKY_RINGS);
+        uint32_t c0 = 0xFFFFFFFFu, c1 = 0xFFFFFFFFu;
+        if (!dome) {   /* gradient: horizon colour up to the panorama top, then to the zenith colour */
+            c0 = k <= 1 ? hor : top; c1 = k == 0 ? hor : top;
+        }
+        for (int i = 0; i < SEG; i++) {
+            Vert q[4] = {{0.5f + r0 * s_cos[i], 0.5f + r0 * s_sin[i], c0, ex + s_cos[i] * R * ce[k], y0, ez + s_sin[i] * R * ce[k]},
+                         {0.5f + r0 * s_cos[i + 1], 0.5f + r0 * s_sin[i + 1], c0, ex + s_cos[i + 1] * R * ce[k], y0, ez + s_sin[i + 1] * R * ce[k]},
+                         {0.5f + r1 * s_cos[i + 1], 0.5f + r1 * s_sin[i + 1], c1, ex + s_cos[i + 1] * R * ce[k + 1], y1, ez + s_sin[i + 1] * R * ce[k + 1]},
+                         {0.5f + r1 * s_cos[i], 0.5f + r1 * s_sin[i], c1, ex + s_cos[i] * R * ce[k + 1], y1, ez + s_sin[i] * R * ce[k + 1]}};
+            *w++ = q[0]; *w++ = q[1]; *w++ = q[2]; *w++ = q[0]; *w++ = q[2]; *w++ = q[3];
+        }
+    }
+    int ndome = (int)(w - v0);
+    /* skirt below the panorama in the fog colour: where the track ends before the horizon (industrial: the sea
+       below the hills strip) the clear colour showed as flat blocks under the mountains (user photo, 2026-12-11);
+       distant geometry fades into this colour */
+    Vert *vs = w;
+    uint32_t fog = tr->fog | 0xFF000000u;
     for (int i = 0; i < SEG; i++) {
         float x0 = ex + s_cos[i] * R, z0 = ez + s_sin[i] * R, x1 = ex + s_cos[i + 1] * R, z1 = ez + s_sin[i + 1] * R;
-        Vert q[4] = {{0, 0, hor, x0, ht - R * 0.05f, z0}, {0, 0, hor, x1, ht - R * 0.05f, z1},
-                     {0, 0, top, x1 * 0.3f + ex * 0.7f, hz, z1 * 0.3f + ez * 0.7f},
-                     {0, 0, top, x0 * 0.3f + ex * 0.7f, hz, z0 * 0.3f + ez * 0.7f}};
+        float lo = ey - R * 0.9f, hi = hb + R * 0.02f;
+        Vert q[4] = {{0, 0, fog, x0, lo, z0}, {0, 0, fog, x1, lo, z1}, {0, 0, fog, x1, hi, z1}, {0, 0, fog, x0, hi, z0}};
         *w++ = q[0]; *w++ = q[1]; *w++ = q[2]; *w++ = q[0]; *w++ = q[2]; *w++ = q[3];
     }
-    int nband = (int)(w - v0);
+    int nskirt = (int)(w - vs);
+    Vert *vc = w;
+    if (cloud) {
+        /* no libm here (the builder runs on the ME): the direction from the sky segment table */
+        int ai = (int)(tr->wind_dir2 * 2 * SKY_SEG / 360) % SKY_SEG;
+        float t = in->time, sp = tr->wind * 0.004f;
+        float du = s_sin[ai] * sp * t, dv = s_cos[ai] * sp * t;
+        du -= (float)(int)du; dv -= (float)(int)dv;
+        float sx = tr->cloud_sx ? tr->cloud_sx : 1, sy = tr->cloud_sy ? tr->cloud_sy : 1;
+        for (int k = 0; k < SKY_RINGS; k++) {
+            float y0 = k ? ey + R * 0.9f * se[k] : hb, y1 = ey + R * 0.9f * se[k + 1];
+            float r0 = 1.0f - (float)k / SKY_RINGS, r1 = 1.0f - (float)(k + 1) / SKY_RINGS;
+            uint32_t c0 = k == 0 ? 0x00FFFFFFu : 0xFFFFFFFFu, c1 = 0xFFFFFFFFu;
+            for (int i = 0; i < SEG; i++) {
+                Vert q[4] = {{du + sx * r0 * s_cos[i], dv + sy * r0 * s_sin[i], c0, ex + s_cos[i] * R * ce[k], y0, ez + s_sin[i] * R * ce[k]},
+                             {du + sx * r0 * s_cos[i + 1], dv + sy * r0 * s_sin[i + 1], c0, ex + s_cos[i + 1] * R * ce[k], y0, ez + s_sin[i + 1] * R * ce[k]},
+                             {du + sx * r1 * s_cos[i + 1], dv + sy * r1 * s_sin[i + 1], c1, ex + s_cos[i + 1] * R * ce[k + 1], y1, ez + s_sin[i + 1] * R * ce[k + 1]},
+                             {du + sx * r1 * s_cos[i], dv + sy * r1 * s_sin[i], c1, ex + s_cos[i] * R * ce[k + 1], y1, ez + s_sin[i] * R * ce[k + 1]}};
+                *w++ = q[0]; *w++ = q[1]; *w++ = q[2]; *w++ = q[0]; *w++ = q[2]; *w++ = q[3];
+            }
+        }
+    }
+    int ncloud = (int)(w - vc);
     Vert *v1 = w;
-    /* mountain panorama: the 256x256 'horz' image holds two 256x128 strips, each spread over half the circle */
-    for (int i = 0; i < SEG; i++) {
-        float x0 = ex + s_cos[i] * R, z0 = ez + s_sin[i] * R, x1 = ex + s_cos[i + 1] * R, z1 = ez + s_sin[i + 1] * R;
-        int half = i >= SEG / 2;
-        float u0 = (float)(i % (SEG / 2)) / (SEG / 2), u1 = (float)(i % (SEG / 2) + 1) / (SEG / 2);
-        float vt = half ? 0.5f : 0.0f, vb = vt + 0.5f;
-        Vert q[4] = {{u0, vb, 0xFFFFFFFFu, x0, hb, z0}, {u1, vb, 0xFFFFFFFFu, x1, hb, z1},
-                     {u1, vt, 0xFFFFFFFFu, x1, ht, z1}, {u0, vt, 0xFFFFFFFFu, x0, ht, z0}};
+    /* horizon panorama (SkyHorizon_Build 0x459d30): 16 flat quads around the eye from ring_lo to ring_hi x R (the
+       original: radius 400, heights base .. base + height), one `horz` tile per segment (mirrored or not), tinted by
+       hzcl; blended, so the faded reflections under the waterline (industrial) stay soft. Until 2026-12-12 two strips
+       were stretched over half a circle each, from just below the horizon up: the industrial waterline floated in
+       the sky. */
+    for (int i = 0; i < 16; i++) {
+        float x0 = ex + tr->ring_x[i] * R, z0 = ez + tr->ring_z[i] * R, x1 = ex + tr->ring_x[i + 1] * R, z1 = ez + tr->ring_z[i + 1] * R;
+        float yl = ey + tr->ring_lo * R, yh = ey + tr->ring_hi * R;
+        Vert q[4] = {{tr->ring_u0[i], tr->ring_vb[i], tr->ring_cb[i], x0, yl, z0}, {tr->ring_u1[i], tr->ring_vb[i], tr->ring_cb[i + 1], x1, yl, z1},
+                     {tr->ring_u1[i], tr->ring_vt[i], tr->ring_ct[i + 1], x1, yh, z1}, {tr->ring_u0[i], tr->ring_vt[i], tr->ring_ct[i], x0, yh, z0}};
         *w++ = q[0]; *w++ = q[1]; *w++ = q[2]; *w++ = q[0]; *w++ = q[2]; *w++ = q[3];
     }
     int nmount = (int)(w - v1);
     c->vb = w;
     ge_put(&c->l, GE(GE_ZTE, 0));
     ge_put(&c->l, GE(GE_FGE, 0));
+    bind(c, dome ? tr->tex[tr->sky_dome] : NULL, NULL);
+    ge_draw(&c->l, 3, v0, ndome);
     bind(c, NULL, NULL);
-    ge_draw(&c->l, 3, v0, nband);
+    ge_draw(&c->l, 3, vs, nskirt);
+    if (ncloud) {
+        ge_put(&c->l, GE(GE_ATE, 0));
+        ge_put(&c->l, GE(GE_ABE, 1));
+        bind(c, tr->tex[tr->sky_cloud], NULL);
+        ge_draw(&c->l, 3, vc, ncloud);
+        ge_put(&c->l, GE(GE_ABE, 0));
+        ge_put(&c->l, GE(GE_ATE, 1));
+    }
     if (tr->sky_tex >= 0 && tr->sky_tex < tr->ntex) {
+        ge_put(&c->l, GE(GE_ATE, 0));
+        ge_put(&c->l, GE(GE_ABE, 1));
         bind(c, tr->tex[tr->sky_tex], NULL);
         ge_draw(&c->l, 3, v1, nmount);
+        ge_put(&c->l, GE(GE_ABE, 0));
+        ge_put(&c->l, GE(GE_ATE, 1));
     }
     ge_put(&c->l, GE(GE_FGE, 1));
     ge_put(&c->l, GE(GE_ZTE, 1));
 }
 
-static int emit_clipped(Ctx *c, const Group *g, const Vert *verts, const Plane *pl) {
+static int emit_clipped(Ctx *c, const Group *g, const Vert *verts, const Plane *pl, const float *org) {
     int ntri = g->count / 3, out = 0;
     Vert *start = c->vb;
     for (int t = 0; t < ntri; t++) {
@@ -164,7 +240,7 @@ static int emit_clipped(Ctx *c, const Group *g, const Vert *verts, const Plane *
         const Vert *s = &verts[g->first + t * 3];
         /* quick accept: all three corners inside every clip plane */
         int inside = 1;
-        for (int p = 0; p < 5 && inside; p++)
+        for (int p = 0; pl && p < 5 && inside; p++)
             for (int k = 0; k < 3; k++)
                 if (pdist(&pl[p], s[k].x, s[k].y, s[k].z) < 0) { inside = 0; break; }
         if (inside) {
@@ -185,22 +261,26 @@ static int emit_clipped(Ctx *c, const Group *g, const Vert *verts, const Plane *
             out++;
         }
     }
+    if (org)   /* moved to the render origin on the CPU (see s_zero) */
+        for (Vert *v = start; v < c->vb; v++) { v->x -= org[0]; v->y -= org[1]; v->z -= org[2]; }
     if (out) ge_draw(&c->l, 3, start, out * 3);
     return out;
 }
 
 /* small triangles (skid marks, shadow grids): only the near plane matters (they cannot reach past the guard band
    unless they cross it); triangles reaching behind it are dropped instead of clipped */
-static int emit_near(Ctx *c, const Group *g, const Vert *verts, const Plane *pl) {
+static int emit_near(Ctx *c, const Group *g, const Vert *verts, const Plane *pl, const float *org) {
     int ntri = g->count / 3, out = 0;
     Vert *start = c->vb;
     const Plane *np = &pl[0];
     for (int t = 0; t < ntri; t++) {
         const Vert *s = &verts[g->first + t * 3];
-        if (pdist(np, s[0].x, s[0].y, s[0].z) < 0 || pdist(np, s[1].x, s[1].y, s[1].z) < 0 ||
-            pdist(np, s[2].x, s[2].y, s[2].z) < 0) continue;
+        if (np && (pdist(np, s[0].x, s[0].y, s[0].z) < 0 || pdist(np, s[1].x, s[1].y, s[1].z) < 0 ||
+                   pdist(np, s[2].x, s[2].y, s[2].z) < 0)) continue;
         if (c->vb + 3 > c->vend) { c->st->overflow = 1; break; }
         c->vb[0] = s[0]; c->vb[1] = s[1]; c->vb[2] = s[2];
+        if (org)
+            for (int k = 0; k < 3; k++) { c->vb[k].x -= org[0]; c->vb[k].y -= org[1]; c->vb[k].z -= org[2]; }
         c->vb += 3;
         out++;
     }
@@ -209,6 +289,11 @@ static int emit_near(Ctx *c, const Group *g, const Vert *verts, const Plane *pl)
 }
 
 /* world matrix relative to the render origin (see SceneIn.org) */
+/* Dynamic world-space geometry (car shadows, skid marks, glares) is moved to the render origin on the CPU: the GE
+   computes with 24-bit floats, so vertices sent with absolute coordinates (industrial/castle reach 7 km: 6 cm
+   steps) wobbled as the cars moved (user, industrial brake lights, 2026-12-11) */
+static const float s_zero[3] = {0, 0, 0};
+#define REBASE_DIST 60.0f   /* track groups within this distance of the eye (beyond their radius) */
 static void put_world(Ctx *c, const float *m, const float *org) {
     float t[16];
     for (int k = 0; k < 16; k++) t[k] = m[k];
@@ -234,8 +319,10 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
     ge_put(&c->l, GE(GE_ATE, 0));
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 1) {
-            if (!ate) ge_put(&c->l, GE(GE_ATE, 1));
-            ate = 1;
+            /* translucent batches (wheel-arch shadows, glass): no alpha test, which cut their soft rims at 0x80
+               into hard black arcs over the tyres (user photo 2026-12-11) */
+            if (ate) ge_put(&c->l, GE(GE_ATE, 0));
+            ate = 0;
             ge_put(&c->l, GE(GE_ABE, 1));
             ge_put(&c->l, GE(GE_ZMSK, 1));
         }
@@ -263,6 +350,7 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
         if (pass == 1) {
             ge_put(&c->l, GE(GE_ZMSK, 0));
             ge_put(&c->l, GE(GE_ABE, 0));
+            ge_put(&c->l, GE(GE_ATE, 1));
         }
     }
     /* reflection pass (CarExtEnv / CarWindow, near LODs): the batch again with the sphere map SPC1..3, UV from the
@@ -342,13 +430,15 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
     ge_put(&c.l, GE(GE_TMODE, 1));          /* swizzled; ge_texture sets the mip levels */
     c.use_mips = in->use_mips;
     if (c.use_mips) {
-        ge_put(&c.l, GE(0xC6, (1 << 8) | 5));   /* TFLT: mag linear, min linear + nearest mip level */
+        /* TFLT: mag linear, min linear between the two nearest mip levels (trilinear). With the nearest level
+           (until 2026-12-12) the level boundary showed as an edge travelling along the road ahead (user, PSP) */
+        ge_put(&c.l, GE(0xC6, (1 << 8) | 7));
         ge_put(&c.l, GE(0xC8, 0));              /* TLEVEL: auto, bias 0 */
     }
     ge_put(&c.l, GE(GE_TPSM, 5));           /* GU_PSM_T8 */
     ge_put(&c.l, GE(GE_CMODE, 3 | (0xFF << 8)));   /* palette 8888, mask 0xff */
 
-    emit_sky(&c, in);
+    if (!(in->skip & 1024)) emit_sky(&c, in);   /* 1024: autotest holes */
 
     /* visibility */
     int nvis = 0;
@@ -404,7 +494,12 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
     }
 
     /* opaque groups in texture order; translucent ones (flag 2: tree shadows, water, neon) collected for later */
-    int nblend = 0;
+    int nblend = 0, world0 = 0;   /* world0: the GE's world matrix is the plain identity (rebased vertices) */
+    /* back faces culled only in groups with back-to-back plates (group flag 0x200, convert.py: signs are a front
+       and a back plate in one plane that z-fought, autobahn 374 pairs); culling every group cut out faces the data
+       winds the other way (gaps at wall bases) */
+    int cull_on = 0;
+    ge_put(&c.l, GE(GE_CULLE, 0));
     for (int pass = 0; pass < 2; pass++) {
       int n = pass ? nblend : nvis;
       if (pass) {
@@ -420,6 +515,7 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
           ge_put(&c.l, GE(GE_ATE, 0));
           ge_put(&c.l, GE(GE_ABE, 1));
           ge_put(&c.l, GE(GE_ZMSK, 1));
+          zbias(&c.l, 1);
       }
       for (int k = 0; k < n; k++) {
         const Group *g = &tr->groups[pass ? s_blend[k] : s_sorted[k]];
@@ -430,6 +526,10 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
                 s_blend[nblend++] = s_sorted[k];
             }
             continue;
+        }
+        {
+            int want = (g->flags & 0x200) && !(in->skip & 512);
+            if (want != cull_on) { ge_put(&c.l, GE(GE_CULLE, want)); cull_on = want; }
         }
         bind(&c, (g->tex >= 0 && g->tex < tr->ntex) ? tr->tex[g->tex] : NULL, NULL);
         /* UV animation (LayerUVAnimate 0x448cc0): V scrolls by frac(t x 128 x speed x 0.0001) */
@@ -444,9 +544,19 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
                          pdist(&clip[1], g->cx, g->cy, g->cz) < r || pdist(&clip[2], g->cx, g->cy, g->cz) < r ||
                          pdist(&clip[3], g->cx, g->cy, g->cz) < r || pdist(&clip[4], g->cx, g->cy, g->cz) < r;
         }
-        if (needs_clip) {
-            int n = emit_clipped(&c, g, tr->verts, clip);
-            st->clipped_groups++;
+        /* groups near the eye go through the CPU with their vertices moved to the render origin: the GE's 24-bit
+           arithmetic on absolute coordinates (industrial/castle/alps reach 5.7..7.2 km) shook the nearby track
+           as the camera turned (user, industrial, 2026-12-11); far groups keep the absolute path (sub-pixel) */
+        float gdx = g->cx - in->eye[0], gdy = g->cy - in->eye[1], gdz = g->cz - in->eye[2];
+        float gnear = g->r + REBASE_DIST;
+        int rebase = gdx * gdx + gdy * gdy + gdz * gdz < gnear * gnear;
+        if ((needs_clip || rebase) != world0) {
+            world0 = needs_clip || rebase;
+            put_world(&c, ident, world0 ? s_zero : in->org);
+        }
+        if (needs_clip || rebase) {
+            int n = emit_clipped(&c, g, tr->verts, needs_clip ? clip : NULL, in->org);
+            if (needs_clip) st->clipped_groups++;
             st->clipped_tris += n;
             st->tris += n;
         } else {
@@ -460,16 +570,20 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
           ge_put(&c.l, GE(GE_ZMSK, 0));
           ge_put(&c.l, GE(GE_ABE, 0));
           ge_put(&c.l, GE(GE_ATE, 1));
+          zbias(&c.l, 0);
       }
     }
 
+    ge_put(&c.l, GE(GE_CULLE, 0));
     /* car shadows: SHAD texture blended over the ground, no depth write, no alpha test (soft rim), before
        the cars */
     if (in->nshadow && in->shadow_v) {
+        put_world(&c, ident, s_zero);   /* rebased on the CPU (emit_near), see s_zero */
         bind(&c, in->shadow_tex, NULL);
         ge_put(&c.l, GE(GE_ATE, 0));
         ge_put(&c.l, GE(GE_ABE, 1));
         ge_put(&c.l, GE(GE_ZMSK, 1));
+        zbias(&c.l, 1);
         for (int i = 0; i < in->nshadow; i++) {
             const Group *g = &in->shadow_g[i];
             int vis = 1;
@@ -480,20 +594,22 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
                                     pdist(&clip[2], g->cx, g->cy, g->cz) < g->r ||
                                     pdist(&clip[3], g->cx, g->cy, g->cz) < g->r ||
                                     pdist(&clip[4], g->cx, g->cy, g->cz) < g->r);
-            if (need) st->tris += emit_near(&c, g, in->shadow_v, clip);
-            else { ge_draw(&c.l, 3, in->shadow_v + g->first, g->count); st->tris += g->count / 3; }
+            st->tris += emit_near(&c, g, in->shadow_v, need ? clip : NULL, in->org);
         }
         ge_put(&c.l, GE(GE_ZMSK, 0));
+        zbias(&c.l, 0);
         ge_put(&c.l, GE(GE_ABE, 0));
         ge_put(&c.l, GE(GE_ATE, 1));
     }
 
     /* skid marks: same pass as the shadows (blended, no depth write, no alpha test) */
     if (in->nskid && in->skid_v && in->skid_tex) {
+        put_world(&c, ident, s_zero);
         bind(&c, in->skid_tex, NULL);
         ge_put(&c.l, GE(GE_ATE, 0));
         ge_put(&c.l, GE(GE_ABE, 1));
         ge_put(&c.l, GE(GE_ZMSK, 1));
+        zbias(&c.l, 1);
         for (int i = 0; i < in->nskid; i++) {
             const Group *g = &in->skid_g[i];
             if (!g->count) continue;
@@ -505,10 +621,10 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
                                     pdist(&clip[2], g->cx, g->cy, g->cz) < g->r ||
                                     pdist(&clip[3], g->cx, g->cy, g->cz) < g->r ||
                                     pdist(&clip[4], g->cx, g->cy, g->cz) < g->r);
-            if (need) st->tris += emit_near(&c, g, in->skid_v, clip);
-            else { ge_draw(&c.l, 3, in->skid_v + g->first, g->count); st->tris += g->count / 3; }
+            st->tris += emit_near(&c, g, in->skid_v, need ? clip : NULL, in->org);
         }
         ge_put(&c.l, GE(GE_ZMSK, 0));
+        zbias(&c.l, 0);
         ge_put(&c.l, GE(GE_ABE, 0));
         ge_put(&c.l, GE(GE_ATE, 1));
     }
@@ -563,7 +679,16 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
         for (int p = 0; p < 2; p++)
             if (in->nglare[p] && in->glare_tex[p]) {
                 bind(&c, in->glare_tex[p], NULL);
-                ge_draw(&c.l, 6, in->glare_v[p], in->nglare[p]);
+                int n = in->nglare[p];
+                if (c.vb + n > c.vend) { st->overflow = 1; continue; }
+                Vert *q = c.vb;
+                for (int k = 0; k < n; k++) {
+                    q[k] = in->glare_v[p][k];
+                    q[k].x -= in->org[0]; q[k].y -= in->org[1]; q[k].z -= in->org[2];
+                }
+                c.vb += n;
+                put_world(&c, ident, s_zero);
+                ge_draw(&c.l, 6, q, n);
             }
         ge_put(&c.l, GE(GE_BLEND, 2 | (3 << 4)));    /* back to src alpha, 1 - src alpha */
         ge_put(&c.l, GE(GE_ZMSK, 0));
