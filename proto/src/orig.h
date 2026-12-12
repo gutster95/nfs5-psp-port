@@ -56,7 +56,8 @@ typedef struct {
     struct OSmack *smk; int nsmk; /* smackables (signs, cones, posts, parked trucks: .col v3) */
     int bytes;
 } OWorld;
-void oworld_objects_reset(OWorld *w);   /* smashed boxes back (race start) */
+void oworld_objects_reset(OWorld *w);
+int oworld_add_box(OWorld *w, const float pos[3], const float ax[3][3], const float half[3], uint32_t tag);   /* smashed boxes back (race start) */
 extern int g_oobj_hits, g_osmash, g_oobj_near;      /* object contacts / smashed boxes (log) */
 int oworld_load(OWorld *w, const char *path);   /* 0 = ok */
 void oworld_free(OWorld *w);

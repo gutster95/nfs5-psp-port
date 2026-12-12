@@ -21,10 +21,44 @@ def unswizzle(b, w, h):
     return np.frombuffer(b, np.uint8, w * h).reshape(h // 8, w // 16, 8, 16).transpose(0, 2, 1, 3).reshape(h, w)
 
 
-def make_clut(pal, npaint, paint):
+# livery (assets.c car_make_clut): colours 1..4 as 0xBBGGRR and the stripe package; None = colour 1 = the
+# file's paint, 2/3 = colour 1, 4 = grey
+LIVERY = None
+_PKG = None
+
+
+def _packages(path):
+    global _PKG
+    if _PKG is None:
+        p = os.path.join(os.path.dirname(path), 'packages.bin')
+        b = open(p, 'rb').read() if os.path.exists(p) else b''
+        _PKG = [list(b[i:i + 18]) for i in range(0, len(b) - 17, 18)]
+    return _PKG
+
+
+def make_clut(pal, npaint, paint, layout=0, path=''):
     clut = pal.copy()
+    if layout & 0x80000000:         # banded layout: 7 ramps (convert.py RAMP_LEVELS)
+        cols = list(LIVERY[:4]) if LIVERY else [paint, paint, paint, 0x646362]
+        pkg = LIVERY[4] if LIVERY else 0
+        pk = _packages(path)
+        table = pk[pkg] if pkg < len(pk) else [3 if b in (14, 15) else 0 for b in range(18)]
+        levels = [layout & 255] + [(layout >> 8) & 255] * 6
+        bands = [3, 1, 5, 6, 7, 12, 14]
+        o = 0
+        for g, n in enumerate(levels):
+            slot = 0 if g == 0 else table[bands[g]]
+            if g == 3 and layout & 0x10000:
+                slot = 1
+            c = cols[slot]
+            for i in range(n):
+                lv = int(pal[o + i, 0])
+                clut[o + i, :3] = [(c >> sh & 255) * lv >> 8 for sh in (0, 8, 16)]
+                clut[o + i, 3] = 255
+            o += n
+        return clut
     pr, pg, pb = paint & 255, (paint >> 8) & 255, (paint >> 16) & 255
-    for i in range(npaint):   # same formula as assets.c car_make_clut
+    for i in range(npaint):   # old single-ramp files
         lv = int(pal[i, 0])
         hl = lv - 200 if lv > 200 else 0
         clut[i, :3] = [min(255, (c * lv + (255 - c) * lv * 12 // 100) // 255 + hl) for c in (pr, pg, pb)]
@@ -42,12 +76,12 @@ def load(path, paint_idx=0):
     paints = struct.unpack_from('<8I', d, 68)
     pages, o = [], op
     for _ in range(npages):
-        w, h, flags, npaint = struct.unpack_from('<HHHH', d, o)
+        w, h, flags, npaint, _lv, layout = struct.unpack_from('<HHHHII', d, o)
         pal = np.frombuffer(d, np.uint8, 1024, o + 16).reshape(256, 4).copy()
         idx = unswizzle(d[o + 1040:o + 1040 + w * h], w, h)
         plain = pal.copy()
         if npaint:
-            pal = make_clut(pal, npaint, paints[paint_idx % max(npaints, 1)])
+            pal = make_clut(pal, npaint, paints[paint_idx % max(npaints, 1)], layout, path)
         pages.append(dict(w=w, h=h, flags=flags, npaint=npaint, rgba=pal[idx], plain=plain[idx]))
         o += 1040 + w * h
         o += -o % 16

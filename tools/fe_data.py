@@ -424,7 +424,10 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             acc = 'Movie(%s)' % c.get('othersource', '')
             ex[0] = 1 if c.get('audio', '0') == '1' else 0
             ex[1] = 1 if c.get('id', '').upper() == 'NFS5.MOVIECIRCLE' else 0
-        flags = medium & 0xff
+        flags = medium & 7
+        # transition on (FEControl 0x4c7550, keywords 0x5d83dc..: same 1, left 2, right 4, top 8, bottom 0x10,
+        # fade 0x20): bits 3..5 = 1 fade, 2 left, 3 right, 4 top, 5 bottom
+        flags |= {'FADE': 1, 'LEFT': 2, 'RIGHT': 3, 'TOP': 4, 'BOTTOM': 5}.get(c.get('transon', '').strip().upper(), 0) << 3
         cb = c.get('callback', '')
         if not cb and not c.get('destination', '') and c.get('name', '') in ('ID_CREDSFWD', 'ID_CREDSBACK'):
             cb = c['name'][3:]   # credits.lay: the buttons are found by name (FECreditsCallBackList)

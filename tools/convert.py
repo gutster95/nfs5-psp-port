@@ -69,6 +69,24 @@ def _pow2(n, lo, hi):
     return 1 << (n - 1).bit_length()
 
 
+# car paint (the original's colour bands, page compositor 0x444130): pixel colour = band colour x red channel / 256.
+# Bands are grouped by what the stripe packages (CarModel/packages.ini) and the stripe style can change: group 0 =
+# bands that always take colour 1 (the body, band 3), groups 1..5 = bands 1, 5, 6, 7, 12, group 6 = bands 14/15
+# (colour 4 = the interior colour). Each group is a grey ramp in the shared paint palette; the engine tints them.
+BAND_GROUP = np.zeros(256, np.uint8)
+for _b, _g in {1: 1, 5: 2, 6: 3, 7: 4, 12: 5, 14: 6, 15: 6}.items():
+    BAND_GROUP[_b] = _g
+BAND_GROUP[255] = 255
+RAMP_LEVELS = (40, 12, 12, 12, 12, 12, 12)
+RAMP_OFS = tuple(int(x) for x in np.cumsum((0,) + RAMP_LEVELS[:-1]))
+NPAINT_BANDS = sum(RAMP_LEVELS)          # 112
+PAINT_LAYOUT = 0x80000000 | RAMP_LEVELS[0] | RAMP_LEVELS[1] << 8   # TexRec pad[1]: banded paint layout (+ stripe << 16)
+
+
+def _painted(pm):
+    return pm != 255 if pm.dtype == np.uint8 else pm
+
+
 def _prep(arr, maxsize, paint_mask=None, force_opaque=False, cutout=False):
     """resize to power-of-two <= maxsize; returns (RGBA array, paint mask). cutout: alpha becomes 0/255"""
     img = Image.fromarray(arr, 'RGBA')
@@ -81,7 +99,9 @@ def _prep(arr, maxsize, paint_mask=None, force_opaque=False, cutout=False):
         a[..., 3] = 255
     elif cutout:
         a[..., 3] = np.where(a[..., 3] >= 64, 255, 0)
-    if paint_mask is not None:
+    if paint_mask is not None and paint_mask.dtype == np.uint8:     # paint group map (255 = unpainted)
+        pm = np.asarray(Image.fromarray(paint_mask).resize((w, h), Image.NEAREST)).copy()
+    elif paint_mask is not None:
         pm = np.asarray(Image.fromarray(paint_mask.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 127
     else:
         pm = np.zeros((h, w), bool)
@@ -91,10 +111,14 @@ def _prep(arr, maxsize, paint_mask=None, force_opaque=False, cutout=False):
 def _palette(items, npaint):
     """one palette for all (array, paint mask) items: entries 0..npaint-1 grey ramp, the rest quantized"""
     pal = np.zeros((256, 4), np.uint8)
-    if npaint:
+    if npaint == NPAINT_BANDS:
+        for o, n in zip(RAMP_OFS, RAMP_LEVELS):
+            pal[o:o + n, :3] = (np.arange(n) * 255 // (n - 1))[:, None]
+        pal[:npaint, 3] = 255
+    elif npaint:
         pal[:npaint, :3] = (np.arange(npaint) * 255 // (npaint - 1))[:, None]
         pal[:npaint, 3] = 255
-    rest = [np.where(pm[..., None], 0, a).astype(np.uint8).reshape(-1, 4) for a, pm in items]
+    rest = [np.where(_painted(pm)[..., None], 0, a).astype(np.uint8).reshape(-1, 4) for a, pm in items]
     rest = np.concatenate(rest)[None]
     q = Image.fromarray(rest, 'RGBA').quantize(256 - npaint, method=Image.Quantize.FASTOCTREE)
     p = np.frombuffer(bytes(q.getpalette('RGBA')), np.uint8).reshape(-1, 4)[:256 - npaint]
@@ -144,17 +168,26 @@ def _encode(a, pm, pal, npaint, blended, mips=False):
         dd = ((px[i:i + 4096, None, :] - cand[None]) ** 2).sum(-1)
         idx[i:i + 4096] = dd.argmin(1) + npaint
     idx = idx.reshape(h, w)
-    if npaint:
+    layout = 0
+    if npaint == NPAINT_BANDS and pm.dtype == np.uint8:
+        red = a[..., 0].astype(np.float32)          # the original scales the band colour by the red channel
+        g = np.where(pm == 255, 0, pm).astype(np.int32)
+        lv = np.array(RAMP_LEVELS)[g]
+        idx = np.where(pm != 255, np.array(RAMP_OFS)[g] + np.clip(red * (lv - 1) / 255 + 0.5, 0, lv - 1).astype(np.int32),
+                       idx)
+        layout = PAINT_LAYOUT
+    elif npaint:
         lum = a[..., :3].astype(np.float32).mean(-1)
         idx = np.where(pm, np.clip(lum * (npaint - 1) / 255 + 0.5, 0, npaint - 1).astype(np.int32), idx)
     idx = idx.astype(np.uint8)
+    pm = _painted(pm)
     flags = 4 if pm.any() else 0
     if blended:
         flags |= 2
     elif (pal[np.unique(idx)][:, 3] < 128).any():
         flags |= 1
     levels = _mips(a, pal, npaint, bool(flags & 1)) if mips and not npaint else []
-    rec = struct.pack('<HHHHII', w, h, flags, npaint if pm.any() else 0, len(levels), 0) + pal.tobytes() + \
+    rec = struct.pack('<HHHHII', w, h, flags, npaint if pm.any() else 0, len(levels), layout if pm.any() else 0) + pal.tobytes() + \
         swizzle(idx, w, h) + b''.join(levels)
     return rec + b'\0' * (-len(rec) % 16)
 
@@ -567,11 +600,48 @@ def car_paints(root, car):
         with open(f, encoding='latin1') as fh:
             cp.read_string(fh.read())
         for s in cp.sections():
+            # the rgb fields are often left 0 (901 section 2: black rgb, hsv white); hsv (0..255 each) is reliable
             try:
-                out.append((int(cp[s]['color1.r']), int(cp[s]['color1.g']), int(cp[s]['color1.b']), 255))
-            except KeyError:
+                import colorsys
+                h, sat, v = (int(cp[s][f'color1.{k}']) / 255.0 for k in 'hsv')
+                out.append(tuple(int(round(x * 255)) for x in colorsys.hsv_to_rgb(h, sat, v)) + (255,))
+            except (KeyError, ValueError):
                 pass
     return out[:8] or [(200, 30, 30, 255)]
+
+
+def race_decal_font(root, out_path):
+    """CarModel/RaceDecal.ffn -> cars/decal.fnt: 'NF5D', u16 line height, u16 pad, then per digit 0..9 <BBbbB3x>
+    (w, h, x offset, y offset, advance) and w*h bytes of 4-bit levels (0 empty, 1..3 the shadow/outline colour,
+    9+ the number colour)."""
+    from fe_data import Font
+    f = Font(_find(os.path.join(root, 'GameData', 'CarModel'), 'RaceDecal.ffn'))
+    out = struct.pack('<4sHH', b'NF5D', f.line, 0)
+    body = b''
+    for c in '0123456789':
+        w, h, gx, gy, adv, xo, yo = f.glyphs[ord(c)]
+        out += struct.pack('<BBbbB3x', w, h, xo, yo, adv)
+        body += f.alpha4[gy:gy + h, gx:gx + w].astype(np.uint8).tobytes()
+    with open(out_path, 'wb') as fh:
+        fh.write(out + body)
+
+
+def stripe_packages(root, out_path):
+    """cars/packages.bin: CarModel/packages.ini (loaded by 0x443760): per package 18 bytes = the colour (0..3 =
+    colour 1..4) of bands 0..17 (keys band0..band17, default 0, bands 14/15 default 3). OwnedCar.PackageNum
+    selects one (0 = package1 = no stripes); 0x443db0 fills the car's 18 band colours from it."""
+    p = os.path.join(root, 'GameData', 'CarModel', 'packages.ini')
+    cp = configparser.ConfigParser(strict=False, interpolation=None)
+    with open(p, encoding='latin1') as fh:
+        cp.read_string(fh.read())
+    n = int(cp['header'].get('count', 0))
+    out = bytearray()
+    for k in range(1, n + 1):
+        sec = cp[f'package{k}'] if cp.has_section(f'package{k}') else {}
+        out += bytes(int(sec.get(f'band{b}', 3 if b in (14, 15) else 0)) & 3 for b in range(18))
+    with open(out_path, 'wb') as f:
+        f.write(out)
+    return n
 
 
 def driver_cams(root, out_path):
@@ -635,22 +705,17 @@ DRIVER_PARTS = ('Driver', 'LODDriver', 'LeftArm', 'RightArm', 'LeftHand', 'Right
 
 def build_car(root, car, out_path, style_idx=0):
     d, tpg, st = cm.load_car(root, car, style_idx)
-    pages = cm.texture_pages(d, tpg, st, root)
+    bandmaps = {}
+    pages = cm.texture_pages(d, tpg, st, root, bands=bandmaps)
+    page_size = {k: (a.shape[1], a.shape[0]) for k, a in pages.items()}
+    stripe = tpg.has_section(f'style{style_idx + 1}') and tpg[f'style{style_idx + 1}'].get('stripe', '0') == '1'
     mats = cm.materials(d)
     env_slot = cm.env_slots(d)   # CarExtEnv / CarWindow: sphere-map reflection slot
     env_verts = []               # reflection pass vertices (LOD 1/2 = our LOD 0/1): s8 normal, pad, f32 xyz
     nenv = 0
     arts = cm.select_articles(d, st)
-    # which pages are blended (windows, shadows) / paintable (exterior)
-    blended_pages, paint_pages = set(), set()
-    for k, (page, shader) in mats.items():
-        # CarWindow pages are drawn opaque (tinted): the interior is not rendered, so see-through glass would show
-        # an empty shell; it also saves blending work on the GE
-        if shader.startswith('CarExt'):
-            paint_pages.add(page)
-    # interior (CarInt): its light grey pixels take the car's interior colour (nfs5.car +0x528 list), e.g. the
-    # flat grey trim page and the steering wheel; same grey ramp as the paint, a second CLUT per car instance
-    int_pages = {page for page, shader in mats.values() if shader.startswith('CarInt')}
+    # which pages are blended (windows, shadows); painted pages follow from the colour bands (below)
+    blended_pages = set()
     # rims: their image's alpha marks the wheel disc (0 around it); kept as a cut-out on the pages CarWheel
     # materials use (the page alpha elsewhere is a reflectivity mask, so the cut-out is enabled per batch)
     cutout_pages = {page for page, shader in mats.values() if shader.startswith('CarWheel')}
@@ -661,6 +726,14 @@ def build_car(root, car, out_path, style_idx=0):
     roof_flags, roof_extra, roof_drop = cm.roof_articles(d, st)
     arts = [a for a in arts if a[0] not in roof_drop]
     arts = arts + [a for a in roof_extra if a[0] not in {n for n, _ in arts}]
+    # race number plates (slot 10 type 1): batch flag 0x4000, drawn only with a number, UVs moved into the 128 x 64
+    # number texture made at run time (field at its top left); pad2 = field width | height << 16
+    decal_rect = cm.race_decal(d, tpg, root)
+    decal_names = set()
+    if decal_rect:
+        dec = [a for a in cm.decal_articles(d) if a[0] not in {n for n, _ in arts}]
+        decal_names = {n for n, _ in dec}
+        arts = arts + dec
     lod_pieces = {L: cm.car_mesh(d, arts, L) for L in CAR_LODS}
     int_arts = cm.select_interior(d, st)
     hand_arts = [a for a in int_arts if cm.m.base_info(d, a[1])[0] == 56]
@@ -674,8 +747,6 @@ def build_car(root, car, out_path, style_idx=0):
     copy_of = cm.copy_pages(tpg)            # the second exterior page is an identical copy: reuse the source page
     mats = {k: (copy_of.get(pg, pg), sh) for k, (pg, sh) in mats.items()}
     blended_pages = {copy_of.get(pg, pg) for pg in blended_pages}
-    paint_pages = {copy_of.get(pg, pg) for pg in paint_pages}
-    int_pages = {copy_of.get(pg, pg) for pg in int_pages}
     cutout_pages = {copy_of.get(pg, pg) for pg in cutout_pages} - blended_pages
     used = {mats.get(p['mat'], (-1,))[0] for pcs in list(lod_pieces.values()) + [int_pieces] for p in pcs}
     # steering wheel: turns with the steering about its column (the wheel's normal), pivot = its centre
@@ -714,27 +785,37 @@ def build_car(root, car, out_path, style_idx=0):
                              int(round(np.degrees(np.arctan2(tip[1], tip[0])))))
     page_ids = sorted(k for k in pages if k in used)
     page_index = {k: i for i, k in enumerate(page_ids)}
-    # all paintable pages share one palette, so a single paint CLUT per car instance colours all of them
+    # colour bands (the original recolours every tinted image, whatever the material: body, trim stripes, the
+    # interior in colour 4); pages with only a few band pixels (antialiased cut-out rims) stay unpainted. All painted
+    # pages share one palette, so a single paint CLUT per car instance colours all of them.
+    paint_pages = set()
     prepped = {}
     for k in page_ids:
         arr = pages[k]
-        pm = None
-        if k in paint_pages or k in int_pages:
-            # light grey pixels take the paint colour; whether they are painted is decided per batch by the
-            # material's shader (CarExt* paint, CarInt interior colour), so rims on a shared page keep their colours
-            a = arr.astype(np.int32)
-            pm = ((a[..., :3].max(-1) - a[..., :3].min(-1)) < 24) & (a[..., :3].min(-1) > 60)
-        prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, pm,
+        gm = None
+        bm = bandmaps.get(k)
+        # blended pages (WheelShadow's Shadow.fsh, glass) keep their alpha as transparency: reading it as colour
+        # bands made the soft wheel-arch shadow an opaque black / paint-coloured half disc over the wheels
+        if bm is not None and k not in blended_pages and (bm != 255).sum() >= max(200, bm.size // 100):
+            gm = BAND_GROUP[bm]
+            arr = arr.copy()
+            arr[..., 3] = np.where(gm != 255, 255, arr[..., 3])     # painted pixels come out opaque (0x444130)
+            paint_pages.add(k)
+        prepped[k] = _prep(arr, CAR_TEX_MAX if k in paint_pages else 128, gm,
                            force_opaque=k not in blended_pages and k not in cutout_pages, cutout=k in cutout_pages)
-    paint_ids = [k for k in page_ids if prepped[k][1].any()]
-    shared = _palette([prepped[k] for k in paint_ids], 64) if paint_ids else None
+    paint_ids = [k for k in page_ids if k in paint_pages and _painted(prepped[k][1]).any()]
+    shared = _palette([prepped[k] for k in paint_ids], NPAINT_BANDS) if paint_ids else None
     recs = []
     for k in page_ids:
         a, pm = prepped[k]
         if k in paint_ids:
-            recs.append(_encode(a, pm, shared, 64, k in blended_pages))
+            rec = bytearray(_encode(a, pm, shared, NPAINT_BANDS, k in blended_pages))
+            if stripe:                     # .tpg style stripe=1: band 6 takes colour 2 (0x437b00, 0x443db0)
+                struct.pack_into('<I', rec, 12, struct.unpack_from('<I', rec, 12)[0] | 1 << 16)
+            recs.append(bytes(rec))
         else:
-            recs.append(_encode(a, pm, _palette([(a, pm)], 0), 0, k in blended_pages))
+            recs.append(_encode(a, np.zeros(a.shape[:2], bool), _palette([(a, np.zeros(a.shape[:2], bool))], 0), 0,
+                                k in blended_pages))
     light = np.array([0.35, 0.85, -0.4])
     light /= np.linalg.norm(light)
     batches, verts, dmgs = [], [], []
@@ -804,8 +885,17 @@ def build_car(root, car, out_path, style_idx=0):
                 extra = nenv
                 nenv += n
                 env = 2048 | env_slot[p['mat']] << 12
-            flags = env | (2 if page in blended_pages else 0) | (4 if shader.startswith('CarExt') else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
-                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0) |                 (1024 if shader.startswith('CarInt') and not p['part'].startswith(DRIVER_PARTS + ('Decal', 'Needle')) else 0)
+            if p['part'] in decal_names:
+                pw, ph = page_size.get(page, (256, 256))
+                uv[:, 0] = (uv[:, 0] * pw - decal_rect[0]) / 128.0
+                uv[:, 1] = (uv[:, 1] * ph - decal_rect[1]) / 64.0
+                rec['u'], rec['v'] = uv[:, 0], uv[:, 1]
+                verts[-1] = rec.tobytes()
+                env, extra = 0x4000, decal_rect[2] | decal_rect[3] << 16
+            flags = env | (2 if page in blended_pages else 0) | (4 if page in paint_ids else 0) |                     (8 if shader.startswith('CarWheel') and page in cutout_pages else 0) |                 (32 if shader.startswith('CarWindow') or 'Glass' in p['part'] else 0) | roof_flags.get(p['part'], 0) |                 (256 if L == 'int' and (p['part'].startswith(('DriverBody', 'LODDriver', 'Head')) or 'Arm' in p['part'] or
+                                        p['part'].startswith('Legs')) else 0) |                 (512 if L == 'int' and 'Hand' in p['part'] else 0)
+            if env == 0x4000:
+                flags = 0x4000
             batches.append(struct.pack('<IIhHBBh3fI', nvert, n, page_index.get(page, -1), flags, part, p.get('frame', 0),
                                        rest, *pivot, extra))
             nvert += n
@@ -1336,6 +1426,8 @@ def main():
             if (f.lower().startswith(t.lower() + '_st') or f.lower() == t.lower() + '_cameras.scn') and f.lower().endswith('.scn'):
                 shutil.copyfile(os.path.join(tdir, f), os.path.join(out, 'tracks', f.lower()))
     print('driver cameras', driver_cams(root, os.path.join(out, 'cars', 'drivercam.txt')), flush=True)
+    print('stripe packages', stripe_packages(root, os.path.join(out, 'cars', 'packages.bin')), flush=True)
+    race_decal_font(root, os.path.join(out, 'cars', 'decal.fnt'))
     used = body_styles(root)
     for c in cars if not coll_only else []:
         print('car', c, build_car(root, c, os.path.join(out, 'cars', c + '.car')), flush=True)

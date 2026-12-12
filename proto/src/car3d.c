@@ -1,4 +1,4 @@
-/* 3D car in the front end (FE 3DCar controls: dealer, garage, used cars, quick race car selection, factory
+﻿/* 3D car in the front end (FE 3DCar controls: dealer, garage, used cars, quick race car selection, factory
  * driver, car compare). The original shows the selected car turning in its paint; here the converted race
  * model (LOD 0, the catalogue variant's body style) is drawn with the GE into the control's rectangle.
  * One model is cached; it is freed before a race is loaded. */
@@ -17,9 +17,17 @@ static CarModel s_m;
 static int s_loaded;
 static char s_key[64];
 static uint32_t s_clut[256] __attribute__((aligned(64)));
-static uint32_t s_paint = 0xFFFFFFFF;
+static TexRec *s_decal;              /* race number texture of the shown car (car3d_decal) */
+static int s_dnum = -1, s_dnum_want = -1, s_dbody = -1;
+static uint32_t s_cur[5], s_want[5];   /* livery of the cached CLUT / the next draw: colours 1..4, package */
+static int s_dirty = 1, s_have_liv;
 static float s_miny;            /* lowest point of the cached car (LOD 0): it stands on the room floor */
 static float s_box[4];          /* its footprint: min x, max x, min z, max z (the floor shadow) */
+/* the previously shown car, kept for the dealer row's slide (the original draws it leaving, 0x4e8c70) */
+static CarModel s_pm;
+static int s_ploaded;
+static uint32_t s_pclut[256] __attribute__((aligned(64)));
+static float s_pminy, s_pbox[4];
 
 /* the front end room (FEData/Models, tools/room_data.py): one cached */
 typedef struct {
@@ -38,6 +46,8 @@ static char s_pic_key[32];
 static float s_pic_t;
 
 void car3d_free(void) {
+    if (s_ploaded) car_free(&s_pm);
+    s_ploaded = 0;
     if (s_loaded) car_free(&s_m);
     s_loaded = 0;
     s_key[0] = 0;
@@ -94,7 +104,17 @@ static int load(const char *base, const char *model, int style) {
     if (s_loaded && !strcmp(key, s_key)) return 0;
     /* only the old car: the room stays (freeing it here dropped the background for a frame on every car change
        and drew it from freed memory) */
-    if (s_loaded) car_free(&s_m);
+    if (s_ploaded) car_free(&s_pm);
+    s_ploaded = 0;
+    if (s_loaded) {   /* keep it as the previous car (its CLUT and placement) */
+        s_pm = s_m;
+        s_ploaded = 1;
+        memcpy(s_pclut, s_clut, sizeof(s_clut));
+        sceKernelDcacheWritebackRange(s_pclut, sizeof(s_pclut));
+        s_pminy = s_miny;
+        memcpy(s_pbox, s_box, sizeof(s_box));
+        memset(&s_m, 0, sizeof(s_m));
+    }
     s_loaded = 0;
     s_key[0] = 0;
     snprintf(p, sizeof(p), "%sdata/cars/%s_s%d.car", base, m, style);
@@ -117,12 +137,12 @@ static int load(const char *base, const char *model, int style) {
         }
     }
     snprintf(s_key, sizeof(s_key), "%s", key);
-    s_paint = 0;   /* force a new CLUT */
+    s_dirty = 1;   /* force a new CLUT */
     return 0;
 }
 
 /* opaque batches (depth write), then the translucent ones; paint = use the paint CLUT on CarExt batches */
-static void draw_model(const CarModel *m, int paint) {
+static void draw_model_ex(const CarModel *m, int paint, const uint32_t *clut, const TexRec *decal) {
     const Batch *b = m->batches + m->lod_first[0];
     int n = m->lod_count[0];
     for (int pass = 0; pass < 2; pass++) {
@@ -134,10 +154,12 @@ static void draw_model(const CarModel *m, int paint) {
                 if (b[i].flags & BATCH_CUTOUT) sceGuEnable(GU_ALPHA_TEST);
                 else sceGuDisable(GU_ALPHA_TEST);
             }
-            const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
+            if ((b[i].flags & BATCH_DECAL) && !(paint && decal)) continue;
+            const TexRec *t = (b[i].flags & BATCH_DECAL) ? decal
+                            : (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
             if (t) {
                 sceGuEnable(GU_TEXTURE_2D);
-                const void *pal = paint && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT) ? (const void *)s_clut : (const void *)t->pal;
+                const void *pal = paint && (t->flags & TEX_PAINT) && (b[i].flags & BATCH_PAINT) ? (const void *)clut : (const void *)t->pal;
                 sceGuClutLoad(32, pal);
                 sceGuTexImage(0, t->w, t->h, t->w, tex_pixels(t));
                 sceGuTexFlush();
@@ -147,6 +169,8 @@ static void draw_model(const CarModel *m, int paint) {
         }
     }
 }
+
+static void draw_model(const CarModel *m, int paint) { draw_model_ex(m, paint, s_clut, s_decal); }
 
 static void gu_3d_state(void) {
     sceGuClearDepth(0);
@@ -175,12 +199,37 @@ static void gu_2d_state(void) {
     sceGuShadeModel(GU_FLAT);
 }
 
+void car3d_livery(const uint32_t *col, int pkg) {
+    memcpy(s_want, col, 16);
+    s_want[4] = (uint32_t)pkg;
+    s_have_liv = 1;
+}
+
+void car3d_decal(int num) { s_dnum_want = num; }
+
+/* the race number texture for the next draw (rebuilt when the number, the body colour or the model changes) */
+static void set_decal(uint32_t body) {
+    int num = s_dnum_want, fw, fh;
+    s_dnum_want = -1;
+    if (num < 0 || !car_decal_size(&s_m, &fw, &fh)) num = -1;
+    if (num == s_dnum && (int)body == s_dbody && !s_dirty) return;
+    free(s_decal);
+    s_decal = num >= 0 ? car_decal_make(num, body, fw, fh) : NULL;
+    s_dnum = num;
+    s_dbody = (int)body;
+}
+
+/* the paint CLUT: the livery given by car3d_livery for this draw, else body colour `paint` everywhere */
 static void set_paint(uint32_t paint) {
-    paint |= 0xFF000000u;
-    if (paint != s_paint) {
-        car_make_clut(&s_m, paint, s_clut);
+    uint32_t w[5] = {paint & 0xFFFFFF, paint & 0xFFFFFF, paint & 0xFFFFFF, 0x646362, 0};
+    if (s_have_liv) memcpy(w, s_want, sizeof(w));
+    s_have_liv = 0;
+    set_decal(w[0]);
+    if (s_dirty || memcmp(w, s_cur, sizeof(w))) {
+        car_make_clut(&s_m, w, (int)w[4], s_clut);
         sceKernelDcacheWritebackRange(s_clut, sizeof(s_clut));
-        s_paint = paint;
+        memcpy(s_cur, w, sizeof(w));
+        s_dirty = 0;
     }
 }
 
@@ -304,11 +353,71 @@ static int room_clip(const Vert *v, int n, Vert **out) {
 
 const FeImg *g_room_film;
 
-static void room_draw(int from, int to, int blended) {
-    const Batch *b = s_room.batches;
+/* track room (0x4ea9b0): the panel wall is a trivision sign. Every slat is a triangular prism with the picture's
+   strip on each face (pages 2..4 of the original, each holding another picture); after 512 ticks (4 s) of the
+   128 Hz timer all slats turn a third about their x axis in 64 ticks (0.5 s) to the next face, whose page has been
+   loaded with the next picture meanwhile. A track change turns the room a quarter (the wall is drawn on four
+   sides) at 1/350 turn per tick (0.68 s per quarter) and restarts the pictures. */
+static int s_flip_n, s_flipping, s_turn_q, s_tr_sel = -1;
+static float s_flip_t0 = -1, s_turn, s_now;
+void car3d_room_turn(int dir) {
+    s_turn_q += dir > 0 ? 1 : -1;
+    s_flip_n = 0;
+    s_flipping = 1;      /* the original starts a flip at once with the new track's pictures */
+    s_flip_t0 = s_now;
+}
+static float flip_angle(float t) {   /* slat angle in turns */
+    if (s_flip_t0 < 0) s_flip_t0 = t;
+    if (!s_flipping && t - s_flip_t0 > 4.0f) { s_flipping = 1; s_flip_t0 = t; }
+    float f = 0;
+    if (s_flipping) {
+        f = (t - s_flip_t0) * 2.0f;
+        if (f >= 1) { s_flip_n++; s_flipping = 0; s_flip_t0 = t; f = 0; }
+    }
+    return (s_flip_n + f) * 0.3334f;
+}
+static float s_flip_a;
+/* picture shown on slat face f (0..2): of the flips n-1, n, n+1 the one on that face */
+static const TexRec *flip_pic(int f) {
+    for (int c = s_flip_n - 1; c <= s_flip_n + 1; c++)
+        if (((c % 3) + 3) % 3 == f) return s_pics[((c % s_npics) + s_npics) % s_npics];
+    return s_pics[0];
+}
+
+static void room_draw(const CarModel *rm, int from, int to, int blended) {
+    const Batch *b = rm->batches;
     for (int i = from; i < to; i++) {
-        const TexRec *t = (b[i].page >= 0 && b[i].page < s_room.npages) ? s_room.pages[b[i].page] : NULL;
-        if ((b[i].flags & 16) && s_npics) t = s_pics[(int)(s_pic_t / 4.0f) % s_npics];   /* next picture every 4 s */
+        if (s_tr_sel >= 0 && (s_tr_sel ? b[i].part == 0 : b[i].part != 0)) continue;   /* track room: floor / wall */
+        const TexRec *t = (b[i].page >= 0 && b[i].page < rm->npages) ? rm->pages[b[i].page] : NULL;
+        const Vert *src = rm->verts + b[i].first;
+        static Vert slat[64];
+        if (b[i].part == 5 && b[i].count <= 64) {   /* garage fan: turns about z through its pivot (pad2 = turns/s) */
+            float sp;
+            memcpy(&sp, &b[i].pad2, 4);
+            float a = s_pic_t * sp * 6.2831853f, c = cosf(a), sn = sinf(a);
+            for (uint32_t k = 0; k < b[i].count; k++) {
+                Vert o = src[k];
+                float x = o.x - b[i].px, y = o.y - b[i].py;
+                o.x = b[i].px + x * c - y * sn;
+                o.y = b[i].py + x * sn + y * c;
+                slat[k] = o;
+            }
+            src = slat;
+        }
+        if ((b[i].flags & 16) && s_npics) {
+            t = b[i].part >= 1 && b[i].part <= 3 ? flip_pic(b[i].part - 1) : s_pics[0];
+            if (b[i].part >= 1 && b[i].part <= 3 && b[i].count <= 64) {   /* turn the slat about its x axis */
+                float a = -s_flip_a * 6.2831853f, c = cosf(a), sn = sinf(a);
+                for (uint32_t k = 0; k < b[i].count; k++) {
+                    Vert o = src[k];
+                    float y = o.y - b[i].py, z = o.z - b[i].pz;
+                    o.y = b[i].py + y * c - z * sn;
+                    o.z = b[i].pz + y * sn + z * c;
+                    slat[k] = o;
+                }
+                src = slat;
+            }
+        }
         const FeImg *film = (b[i].flags & 32) ? g_room_film : NULL;
         if (film) {   /* the film frame (ABGR, rows of bw) as the page's top-left texels, as the original copies it */
             sceKernelDcacheWritebackRange(film->px, (unsigned)film->bw * film->h * 4);
@@ -318,7 +427,7 @@ static void room_draw(int from, int to, int blended) {
             sceGuTexFlush();
             if (!blended) sceGuDisable(GU_ALPHA_TEST);
             Vert *cv;
-            int m = room_clip(s_room.verts + b[i].first, b[i].count, &cv);
+            int m = room_clip(rm->verts + b[i].first, b[i].count, &cv);
             if (m > 0)
                 sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                                m, NULL, cv);
@@ -335,60 +444,77 @@ static void room_draw(int from, int to, int blended) {
             if (t && (t->flags & 1)) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
         }
         Vert *cv;
-        int m = room_clip(s_room.verts + b[i].first, b[i].count, &cv);
+        int m = room_clip(src, b[i].count, &cv);
         if (m > 0)
             sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                            m, NULL, cv);
     }
 }
 
+/* dealer showroom row (0x4e8c70 / update 0x4e93b0): one segment per car of the dealer list at steps of XOff 10.53 /
+   ZOff -2.1 (constructor 0x4e89f0; z negated here), dealer2a at the first car, dealer2c at the last, dealer2b
+   between; when the car changes by one the row slides to the new platform in 2 s (256 ticks of the 128 Hz timer; to a lower index: sideways
+   in the first 60 %, then forward; to a higher one: forward in the first 40 %, then sideways). The previous car
+   (kept by load() with its CLUT) leaves on its own platform meanwhile, as in the original. */
+static CarModel s_dseg[2];
+static int s_dseg_loaded, s_row_want = -1, s_row_n, s_row_idx = -1, s_row_dir;
+static float s_row_t0 = -1e9f;
+#define DEALER_XOFF 10.53f
+#define DEALER_ZOFF (-2.1f)
+void car3d_room_row(int idx, int n) { s_row_want = idx; s_row_n = n; }
+static void dealer_load(const char *base) {
+    if (s_dseg_loaded) return;
+    char p[320];
+    for (int k = 0; k < 2; k++) {
+        snprintf(p, sizeof(p), "%sdata/fe/room/dealer_%c.car", base, 'b' + k);
+        if (car_load(&s_dseg[k], p)) { if (k) car_free(&s_dseg[0]); return; }
+    }
+    s_dseg_loaded = 1;
+}
+/* the row's slide offset (original space) for the time t; *k0..*k1 = the segments to draw */
+static void dealer_slide(float t, float *sx, float *sz, int *k0, int *k1) {
+    float tt = (t - s_row_t0) / 2.0f;   /* 256 ticks of the 128 Hz game timer */
+    *sx = *sz = 0;
+    *k0 = -1;
+    *k1 = 1;
+    if (tt < 0 || tt >= 1 || !s_row_dir) return;
+    if (s_row_dir > 0) {   /* old - new = 1 */
+        float h = (tt < 0.6f ? tt : 0.6f) * (1.0f / 0.6f), u = (tt - 0.6f) * 2.5f;
+        u = u < 0 ? 0 : u > 1 ? 1 : u;
+        *sx = -(1 - h) * DEALER_XOFF;
+        *sz = -(1 - u) * DEALER_ZOFF;
+        *k1 = 2;
+    } else {
+        float h = (tt < 0.4f ? tt : 0.4f) * 2.5f, u = (tt - 0.4f) * (1.0f / 0.6f);
+        u = u < 0 ? 0 : u > 1 ? 1 : u;
+        *sx = (1 - u) * DEALER_XOFF;
+        *sz = (1 - h) * DEALER_ZOFF;
+        *k0 = -2;
+    }
+}
+
 /* full-screen room with the car in its centre (before the layout's background, which is transparent where the
    room shows). The original turns the view about the car (YRot = time / Spin, 0x4e9ff0); the camera stands at
    -(X, Y, Z) of the room parameters (world translation), here mirrored in z like the models. */
-int car3d_room(const char *base, const char *room, const char *model, int style, uint32_t paint, const char *track,
-               float t) {
-    if (!room || !room[0] || room_load(base, room)) return 0;
-    int car = model && model[0] && !load(base, model, style);
-    if (car) set_paint(paint);
-    if (!strcmp(room, "track")) pics_load(base, track);
-    s_pic_t = t;
-    /* Spin > 0: the view turns about the car; < 0: the car turns on its platform; 0: fixed view */
-    float yaw = s_rp.spin > 0 ? t / s_rp.spin * 6.2831853f : 0;
-    float cyaw = s_rp.spin < 0 ? t / -s_rp.spin * 6.2831853f : 0;
-    float cy = cosf(yaw), sy = sinf(yaw);
-    float ex = -s_rp.cam[0], ey = -s_rp.cam[1], ez = s_rp.cam[2];   /* camera (z mirrored) */
-    /* turning views: a 35 % wider view than the original's 4:3 framing, so the car's bottom is not cut while it
-       turns on the 16:9 screen (user, 2026-12-11; moving the camera back put it behind the garage pillars) */
-    float fov = s_rp.fov;
-    if (s_rp.spin != 0) fov = 2.0f * atanf(1.35f * tanf(fov * 0.5f * 3.14159265f / 180.0f)) * 180.0f / 3.14159265f;
-    float eye[3] = {ex * cy + ez * sy, ey, -ex * sy + ez * cy};
-    float dx = -sy, dz = -cy;                                         /* looks at the room centre, level */
-    float pitch = s_rp.xrot;
-    float at[3] = {eye[0] + dx * cosf(pitch), eye[1] + sinf(pitch), eye[2] + dz * cosf(pitch)};
-    float up[3] = {0, 1, 0};
-    float view[16], proj[16], mm[16];
-    mat_lookat(view, eye, at, up);
-    mat_persp(proj, fov, (float)SCR_W / SCR_H, 0.3f, 120.0f);
-    sceGuViewport(2048, 2048, SCR_W, SCR_H);
-    sceGuScissor(0, 0, SCR_W, SCR_H);
-    sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
-    sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)view);
-    gu_3d_state();
+/* model matrix of a room copy (translation, yaw) and the clip planes in its own space */
+static float s_pic_t0;
+static void seg_begin(const float *eye, const float *fwd, float fov, const float *o, float yaw, float *mm) {
+    float c = cosf(yaw), sn = sinf(yaw);
+    /* world = local * M (rows): x_w = x c + z sn, z_w = -x sn + z c; local = inverse */
+    float ex = eye[0] - o[0], ez = eye[2] - o[2];
+    float e2[3] = {ex * c - ez * sn, eye[1], ex * sn + ez * c};
+    float f2[3] = {fwd[0] * c - fwd[2] * sn, fwd[1], fwd[0] * sn + fwd[2] * c};
+    room_planes(e2, f2, fov, (float)SCR_W / SCR_H);
     mat_identity(mm);
+    mm[0] = c; mm[2] = -sn; mm[8] = sn; mm[10] = c;
+    mm[12] = o[0]; mm[14] = o[2];
     sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
-    sceGuDisable(GU_ALPHA_TEST);
-    sceGuDisable(GU_CULL_FACE);   /* the rooms are seen from inside and not consistently wound */
-    /* the room's opaque part, then the car, then the room's light casts and glass */
-    float fwd[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]};
-    room_planes(eye, fwd, fov, (float)SCR_W / SCR_H);
-    s_rvused = 0;
-    const Batch *b = s_room.batches;
-    int nb = s_room.lod_count[0], nop = 0;
-    while (nop < nb && !(b[nop].flags & BATCH_BLEND)) nop++;
-    sceGuDisable(GU_BLEND);
-    sceGuDepthMask(GU_FALSE);
-    room_draw(0, nop, 0);
-    if (car) {
+}
+
+static void room_car(const CarModel *m, const uint32_t *clut, const TexRec *decal, float miny, const float *box,
+                     float cyaw, float ox, float oz) {
+    float mm[16];
+    {
         mat_identity(mm);
         float c = cosf(cyaw), sn = sinf(cyaw);
         mm[0] = c; mm[2] = -sn; mm[8] = sn; mm[10] = c;
@@ -397,10 +523,11 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
            race shadow's SHAD texture (rounded corners, soft rim; user's choice) on a quad on the floor under the
            car, untextured black if it is missing */
         mm[13] = 0.015f;
+        mm[12] = ox; mm[14] = oz;   /* dealer row sliding */
         sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
         static Vert sq[6] __attribute__((aligned(16)));
         const TexRec *shad = fx_tex(TFX_SHAD);
-        const float x0 = s_box[0], x1 = s_box[1], z0 = s_box[2], z1 = s_box[3];
+        const float x0 = box[0], x1 = box[1], z0 = box[2], z1 = box[3];
         const float q[4][2] = {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}};
         static const int ord[6] = {0, 1, 2, 0, 2, 3};
         for (int k = 0; k < 6; k++) {
@@ -421,16 +548,138 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
         sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 6, NULL, sq);
         sceGuDepthMask(GU_FALSE);
         sceGuDisable(GU_BLEND);
-        mm[13] = -s_miny;
+        mm[13] = -miny;
         sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
-        draw_model(&s_m, 1);
+        draw_model_ex(m, 1, clut, decal);
         mat_identity(mm);
         sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
     }
+}
+
+int car3d_room(const char *base, const char *room, const char *model, int style, uint32_t paint, const char *track,
+               float t) {
+    if (!room || !room[0] || room_load(base, room)) return 0;
+    int car = model && model[0] && !load(base, model, style);
+    if (car) set_paint(paint);
+    if (!strcmp(room, "track")) pics_load(base, track);
+    s_pic_t = t;
+    /* Spin > 0: the view turns about the car; < 0: the car turns on its platform; 0: fixed view */
+    float yaw = s_rp.spin > 0 ? t / s_rp.spin * 6.2831853f : 0;
+    float cyaw = s_rp.spin < 0 ? t / -s_rp.spin * 6.2831853f : 0;
+    float cy = cosf(yaw), sy = sinf(yaw);
+    float ex = -s_rp.cam[0], ey = -s_rp.cam[1], ez = s_rp.cam[2];   /* camera (z mirrored) */
+    float pitch = s_rp.xrot;
+    /* turning views: a 35 % wider view than the original's 4:3 framing, so the car's bottom is not cut while it
+       turns on the 16:9 screen (user, 2026-12-11; moving the camera back put it behind the garage pillars) */
+    float fov = s_rp.fov;
+    if (s_rp.spin != 0) fov = 2.0f * atanf(1.35f * tanf(fov * 0.5f * 3.14159265f / 180.0f)) * 180.0f / 3.14159265f;
+    float eye[3] = {ex * cy + ez * sy, ey, -ex * sy + ez * cy};
+    float dx = -sy, dz = -cy;                                         /* looks at the room centre, level */
+    float at[3] = {eye[0] + dx * cosf(pitch), eye[1] + sinf(pitch), eye[2] + dz * cosf(pitch)};
+    float up[3] = {0, 1, 0};
+    float view[16], proj[16], mm[16];
+    mat_lookat(view, eye, at, up);
+    mat_persp(proj, fov, (float)SCR_W / SCR_H, 0.3f, 120.0f);
+    sceGuViewport(2048, 2048, SCR_W, SCR_H);
+    sceGuScissor(0, 0, SCR_W, SCR_H);
+    sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
+    sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)view);
+    gu_3d_state();
+    mat_identity(mm);
+    sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
+    sceGuDisable(GU_ALPHA_TEST);
+    sceGuDisable(GU_CULL_FACE);   /* the rooms are seen from inside and not consistently wound */
+    /* the room's opaque part, then the car, then the room's light casts and glass */
+    float fwd[3] = {at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]};
+    s_rvused = 0;
+    /* segments: the room alone, or the dealer row around the selected car */
+    int row = !strcmp(room, "dealer") && s_row_want >= 0;
+    if (row) dealer_load(base);
+    if (row && !s_dseg_loaded) row = 0;
+    float sx = 0, sz = 0;
+    int k0 = 0, k1 = 0;
+    if (row) {
+        if (s_row_idx >= 0 && s_row_want != s_row_idx) {
+            int d = s_row_idx - s_row_want;
+            s_row_dir = d == 1 ? 1 : d == -1 ? -1 : 0;
+            s_row_t0 = t;
+        }
+        s_row_idx = s_row_want;
+        dealer_slide(t, &sx, &sz, &k0, &k1);
+    } else s_row_idx = -1;
+    s_row_want = -1;
+    const CarModel *seg[5];
+    float so[5][3];
+    int nseg = 0;
+    float syaw[5] = {0};
+    int ssel[5] = {-1, -1, -1, -1, -1};
+    s_now = t;
+    if (!strcmp(room, "track")) {   /* floor turned by the room's yaw, the wall on its four sides */
+        s_flip_a = flip_angle(t);
+        float target = s_turn_q * 0.25f, step = (t - s_pic_t0) * 128.0f / 350.0f;
+        if (step < 0 || step > 0.25f) step = 0.25f;
+        if (s_turn < target) s_turn = s_turn + step > target ? target : s_turn + step;
+        else if (s_turn > target) s_turn = s_turn - step < target ? target : s_turn - step;
+        for (int k = 0; k < 5; k++) {
+            float y = (s_turn + (k ? (k - 1) * 0.25f : 0)) * 6.2831853f;
+            /* the camera stands in the opposite wall (at 6.2 m, the wall 5.5..6.4 m from the centre): a copy turned
+               behind it would put its slats right before the eye (the original's near plane / culling hides it) */
+            if (k && cosf(y) < -0.75f) continue;
+            seg[nseg] = &s_room;
+            so[nseg][0] = so[nseg][1] = so[nseg][2] = 0;
+            syaw[nseg] = y;
+            ssel[nseg] = k ? 1 : 0;
+            nseg++;
+        }
+    } else
+    for (int k = k0; k <= k1; k++) {
+        int j = s_row_idx + k;
+        if (row && j < 0) continue;
+        seg[nseg] = !row || j == 0 ? &s_room : j >= s_row_n - 1 ? &s_dseg[1] : &s_dseg[0];
+        so[nseg][0] = sx + k * DEALER_XOFF;
+        so[nseg][1] = 0;
+        so[nseg][2] = -(sz + k * DEALER_ZOFF);
+        nseg++;
+    }
+    s_pic_t0 = t;
+    sceGuDisable(GU_BLEND);
+    sceGuDepthMask(GU_FALSE);
+    for (int g = 0; g < nseg; g++) {
+        const Batch *b = seg[g]->batches;
+        int nb = seg[g]->lod_count[0], nop = 0;
+        while (nop < nb && !(b[nop].flags & BATCH_BLEND)) nop++;
+        seg_begin(eye, fwd, fov, so[g], syaw[g], mm);
+        s_tr_sel = ssel[g];
+        /* the wall's four copies: back faces culled as in the original (the copy behind the camera is seen from
+           its back); the wall data is wound consistently, the floor and the other rooms are not */
+        if (ssel[g] == 1) { sceGuFrontFace(GU_CW); sceGuEnable(GU_CULL_FACE); } else sceGuDisable(GU_CULL_FACE);
+        room_draw(seg[g], 0, nop, 0);
+    }
+    s_tr_sel = -1;
+    sceGuDisable(GU_CULL_FACE);
+    if (car) room_car(&s_m, s_clut, s_decal, s_miny, s_box, cyaw, sx, -sz);
+    /* dealer row: the previous car leaves on its platform (old - new = s_row_dir segments along the row) */
+    if (car && row && s_row_dir && s_ploaded && t - s_row_t0 < 2.0f)
+        room_car(&s_pm, s_pclut, NULL, s_pminy, s_pbox, cyaw, sx + s_row_dir * DEALER_XOFF,
+                 -(sz + s_row_dir * DEALER_ZOFF));
     sceGuDepthMask(GU_TRUE);
     sceGuEnable(GU_BLEND);
     sceGuDisable(GU_ALPHA_TEST);
-    room_draw(nop, nb, 1);
+    for (int g = 0; g < nseg; g++) {
+        const Batch *b = seg[g]->batches;
+        int nb = seg[g]->lod_count[0], nop = 0;
+        while (nop < nb && !(b[nop].flags & BATCH_BLEND)) nop++;
+        seg_begin(eye, fwd, fov, so[g], syaw[g], mm);
+        s_tr_sel = ssel[g];
+        /* the wall's four copies: back faces culled as in the original (the copy behind the camera is seen from
+           its back); the wall data is wound consistently, the floor and the other rooms are not */
+        if (ssel[g] == 1) { sceGuFrontFace(GU_CW); sceGuEnable(GU_CULL_FACE); } else sceGuDisable(GU_CULL_FACE);
+        room_draw(seg[g], nop, nb, 1);
+    }
+    s_tr_sel = -1;
+    sceGuDisable(GU_CULL_FACE);
+    mat_identity(mm);
+    sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
     sceGuDepthMask(GU_FALSE);
     gu_2d_state();
     return 1;

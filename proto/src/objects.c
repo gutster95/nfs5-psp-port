@@ -173,8 +173,8 @@ static int debris_setup(Track *t, const OWorld *w, const char *smp) {
 }
 
 /* ambient article animations (tracks/<t>.anm, convert.py anim_deltas): vans, the church bell, the rescue helicopter,
-   cranes, workers. Per frame the motion from the placed vertices, looped (approximation: the frame time 0.1 s is
-   not in the data; the original's playback was not traced) */
+   cranes, workers. Per frame the motion from the placed vertices, looped. Frame time 0.1 s as the original
+   (WAnimatableArticleBundle 0x477740 builds the QuatAnim with the constant 0.1 at 0x4779eb; not in the data) */
 typedef struct {
     int g0, ng, nf;
     float dt;
@@ -258,9 +258,12 @@ void objects_animate(Track *t, float dt, const float *eye, const float *back, fl
             }
             if (!vis) continue;
         }
-        float period = (a->nf - 1) * a->dt, ft = fmodf(s_at, period) / a->dt;
+        /* QuatAnim frame lookup 0x470e90: looped animations take frame index % (frames - 2) and blend to the next,
+           so the last frame is never shown */
+        int span = a->nf > 2 ? a->nf - 2 : 1;
+        float period = span * a->dt, ft = fmodf(s_at, period) / a->dt;
         int k = (int)ft;
-        if (k > a->nf - 2) k = a->nf - 2;
+        if (k > span - 1) k = span - 1;
         float u = ft - k, m[12];
         const float *p = a->fr + k * 12, *q = p + 12;
         for (int j = 0; j < 12; j++) m[j] = p[j] + (q[j] - p[j]) * u;

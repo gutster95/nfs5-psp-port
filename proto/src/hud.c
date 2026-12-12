@@ -30,6 +30,7 @@ static Gauge s_tach, s_speed;
 static FeImg s_back;           /* circletach: dark disc behind each dial */
 static FeImg s_count[3][2];
 static FeImg s_disc, s_ring, s_car;   /* map: circlefull, circleoutline, radar car */
+static FeImg s_dpc[7];                /* damage silhouette: car.fsh C1..C6, CarN */
 static FeImg s_place[9], s_pring;      /* finishing place digits 1..8 (congrats2..4), ring (congrats1) */    /* countdown 1, 2, 3: solid, outline */
 static int s_ready, s_mph, s_pivot;
 static float s_lay[11][2];
@@ -110,6 +111,7 @@ void hud_setup(const uint8_t *car, int mph, int night) {
     img(&s_disc, "circlefull", 0);
     img(&s_ring, "circleoutline", 0);
     img(&s_car, "radar", 0);
+    for (int k = 0; k < 7; k++) img(&s_dpc[k], "car", k);
     /* 321go: 2Sol 3Sol 3OL 2OL, 321go2: 1Sol 1OL */
     img(&s_count[0][0], "321go2", 0); img(&s_count[0][1], "321go2", 1);
     img(&s_count[1][0], "321go", 0);  img(&s_count[1][1], "321go", 3);
@@ -241,19 +243,56 @@ static void value_box(int x, int y, int w, const char *value, int label, uint32_
     fe_text(F7, x + 2, y + 9, hs(label), 0xFFFFFFFF, 0);
 }
 
+/* damage silhouette (HGraphicDamage 0x4229d0 layout, 0x422470 update): a top view of the car, front left, built
+   from the car.fsh pieces at fixed pixel offsets from the outline CarN (120 x 27 = the right half); the pieces
+   C4/C5/C6 and the outline are drawn again flipped below (0x423c70 mode 1: shifted by 2 (27 - y) - h - 1, the
+   outline by 27 - 1) for the left side. Each piece takes the colour of its zone: level = (int)(damage / 10),
+   0 = 0x55058228, 1..10 from the table 0x42218c.. (green -> yellow -> red, alpha 0xaa); outline 0xcc000000. */
+static void draw_silhouette(const float zd[9], float x0, float y0, float sc) {
+    static const uint32_t lvl[11] = {0x55058228, 0xaa058228, 0xaa02912d, 0xaa009b32, 0xaaffe100, 0xaaffcd05,
+                                     0xaaffb405, 0xaaffa005, 0xaadc6e05, 0xaadc4605, 0xaadc1905};
+    /* piece (car.fsh index), offset, zone of the upper copy, zone of the flipped copy (-1 none) */
+    static const struct { int8_t img, x, y, z0, z1; } pc[6] = {
+        {3, 2, 2, 2, 0}, {0, 1, 5, 1, -1}, {4, 54, 1, 3, 7}, {5, 95, 4, 4, 6}, {2, 110, 17, 5, -1}, {1, 64, 9, 8, -1}};
+    int opaque = s_alpha == 0xFF000000u;
+    for (int i = 0; i <= 6; i++) {
+        const FeImg *im = i < 6 ? &s_dpc[(int)pc[i].img] : &s_dpc[6];
+        if (!im->px) continue;
+        int px = i < 6 ? pc[i].x : 0, py = i < 6 ? pc[i].y : 0;
+        for (int f = 0; f < 2; f++) {
+            uint32_t argb;
+            if (i < 6) {
+                int z = f ? pc[i].z1 : pc[i].z0;
+                if (z < 0) break;
+                int l = (int)(zd[z] / 10.0f);
+                argb = lvl[l < 0 ? 0 : l > 10 ? 10 : l];
+            } else argb = 0xcc000000u;
+            if (opaque) argb |= 0xFF000000u;
+            uint32_t abgr = (argb & 0xFF00FF00u) | (argb >> 16 & 0xFF) | (argb & 0xFF) << 16;
+            float y = (float)py;
+            if (f) y += (i < 6 ? 2 * (27 - py) - im->h : 27) - 1;
+            float l = x0 + px * sc, r = l + im->w * sc, t = y0 + y * sc, b = t + im->h * sc;
+            float q[8] = {l, t, r, t, r, b, l, b};
+            if (f) { q[1] = q[3] = b; q[5] = q[7] = t; }   /* flipped vertically */
+            fe_img_quad(im, q, abgr);
+        }
+    }
+}
+
 /* damage display (Display.Damage): bars or percentages for the zones front, rear, left, right; the car icon
-   variant shows the radar car tinted by the worst zone (the original's car icon pieces are not placed yet) */
+   variant is the original's silhouette coloured per zone over a legend bar */
 static void draw_damage(const HudInfo *h, int x, int y) {
     static const char *zn[4] = {"F", "R", "L", "R"};
     int mode = g_disp[DISP_DAMAGE];
     char s[16];
-    if (mode == 1) {   /* the original's panel: car icon coloured green -> yellow -> red, legend bar, label */
+    if (mode == 1) {   /* the original's panel: car silhouette, legend bar green -> yellow -> red, label */
         float m = 0;
         for (int k = 0; k < 4; k++) if (h->dmg[k] > m) m = h->dmg[k];
-        int r = m < 0.5f ? (int)(510 * m) : 255, g = m < 0.5f ? 200 : (int)(200 * (1 - m) * 2);
-        const int w = 62, hh = 50;
+        const int w = 62, hh = 52;
         fe_rect(x, y, w, hh - 7, PANEL_BG);
-        if (s_car.px) {   /* radar car (front up) turned to lie across the panel, front left */
+        if (s_dpc[6].px) draw_silhouette(h->zdmg, x + 1, y + 1, 0.5f);
+        else if (s_car.px) {   /* no silhouette data: radar car tinted by the worst zone */
+            int r = m < 0.5f ? (int)(510 * m) : 255, g = m < 0.5f ? 200 : (int)(200 * (1 - m) * 2);
             float cx = x + w * 0.5f, cy = y + 15, hl = 26, hw = 11;
             float q[8] = {cx - hl, cy + hw, cx - hl, cy - hw, cx + hl, cy - hw, cx + hl, cy + hw};
             fe_img_quad(&s_car, q, 0xFF000000u | (uint32_t)g << 8 | (uint32_t)r);
@@ -261,11 +300,11 @@ static void draw_damage(const HudInfo *h, int x, int y) {
         for (int i = 0; i < w - 6; i++) {   /* legend: green -> yellow -> red */
             float f = (float)i / (w - 7);
             int lr = f < 0.5f ? (int)(510 * f) : 255, lg = f < 0.5f ? 200 : (int)(400 * (1 - f));
-            fe_rect(x + 3 + i, y + 34, 1, 3, 0xFF000000u | (uint32_t)lg << 8 | (uint32_t)lr);
+            fe_rect(x + 3 + i, y + 37, 1, 3, 0xFF000000u | (uint32_t)lg << 8 | (uint32_t)lr);
         }
-        fe_rect(x + 3 + (int)(m * (w - 7)), y + 32, 1, 7, 0xFFFFFFFF);
-        fe_text(F7, x + 2, y + 25, "0%", text_col(), 0);
-        fe_text(F7, x + w - 2, y + 25, "100%", text_col(), 2);
+        fe_rect(x + 3 + (int)(m * (w - 7)), y + 35, 1, 7, 0xFFFFFFFF);
+        fe_text(F7, x + 2, y + 28, "0%", text_col(), 0);
+        fe_text(F7, x + w - 2, y + 28, "100%", text_col(), 2);
         fe_rect(x, y + hh - 7, w, 7, LABEL_BG);
         fe_text(F7, x + 2, y + hh - 8, hs(12), 0xFFFFFFFF, 0);
     } else if (mode == 2) {

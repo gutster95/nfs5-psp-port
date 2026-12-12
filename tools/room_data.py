@@ -34,7 +34,7 @@ ROOMS = {
     'dealer': (['dealer2a'], (0, -1.1, 4.8), 0.0, 37.5, -30, (110, 110, 110), (110, 110, 110), (0, -0.99, 0.15)),
     'factory': (['factory'], (0, -1.1, 4.8), 0.0, 37.5, 30, (110, 120, 110), (50, 50, 50), (0, -0.99, 0.1)),
     'track': (['track', 'trackwall'], (0, -2.15, 6.2), -0.04, 25.0, 0, (55, 65, 76), (115, 115, 115),
-              (-0.29, -1.5, 0.29)),   # fixed view of the flip-panel wall
+              (-0.29, -1.5, 0.29)),   # fixed view of the flip-panel wall (hand-tuned; see CLAUDE.md, track room)
     'victory': (['victory'], (0, -1.1, 5.2), 0.0, 32.0, 30, (75, 75, 75), (110, 110, 110), (0, -0.98, 0.2)),
 }
 TEX_MAX = 256
@@ -70,7 +70,9 @@ def build_room(root, name, files, sun, sundir, amb, out_path):
             if not lv or art.startswith('Glare'):
                 continue
             tr = m.transform(d, ents, lv[0])
-            for p in m.mesh(d, ents, lv[0]):
+            meshes = m.mesh(d, ents, lv[0])
+            pmats = sorted({p['mat'] for p in meshes})
+            for p in meshes:
                 pos = p['pos']
                 if tr is not None:
                     pos = pos @ tr[:3, :3] + tr[3, :3]
@@ -94,11 +96,26 @@ def build_room(root, name, files, sun, sundir, amb, out_path):
                 rec['x'], rec['y'], rec['z'] = pos[:, 0], pos[:, 1], pos[:, 2]
                 verts.append(rec.tobytes())
                 flags = 2 if bl else 0
-                if f == 'trackwall' and art.startswith('Panel'):
-                    flags |= 16          # flip panel: shows the selected track's picture (trackpic_<track>.tex)
+                part, piv = 0, (0.0, 0.0, 0.0)   # part 1..3 track room slat faces, 4 track room wall, 5 fan
+                if f == 'trackwall':
+                    # the track room (0x4ea9b0): the wall is drawn on four sides (part 4); a panel is a triangular
+                    # slat (part = face 1..3, pivot = its tr translation) turning a third about x to the next picture
+                    part = 4
+                    if art.startswith('Panel'):
+                        flags |= 16      # flip panel: shows the selected track's pictures (trackpic_<track>.tex)
+                        part = 1 + pmats.index(p['mat'])
+                        if tr is not None:
+                            piv = (float(tr[3, 0]), float(tr[3, 1]), -float(tr[3, 2]))
+                spin = 0.0
+                if f == 'garage' and art in ('Fan01', 'Fan02'):
+                    # garage fans (0x4e9c40): objects 1 / 2 turn by time / 128 and time x 0.0052083 per tick of
+                    # the 128 Hz timer, in turns: 1 and 2/3 turns per second, about their own axis (z)
+                    part, spin = 5, (1.0 if art == 'Fan01' else 2.0 / 3.0)
+                    if tr is not None:
+                        piv = (float(tr[3, 0]), float(tr[3, 1]), -float(tr[3, 2]))
                 if name == 'victory' and page == 5:
                     flags |= 32          # DoorLit on image.fsh (persistent page): the era film (0x4fec40), UVs 192x144 of 256
-                batches.append(struct.pack('<IIhHB3x3fI', nvert, n, page_index.get(page, -1), flags, 0, 0, 0, 0, 0))
+                batches.append(struct.pack('<IIhHB3x3ff', nvert, n, page_index.get(page, -1), flags, part, *piv, spin))
                 nvert += n
                 tris += n // 3
                 radius = max(radius, float(np.linalg.norm(pos, axis=1).max()))
@@ -162,6 +179,12 @@ def main():
         tris, pages, kb = build_room(root, name, files, sun, sdir, amb, os.path.join(od, name + '.car'))
         print(f'{name}: {tris} triangles, {pages} pages, {kb} KB')
         lines.append(' '.join(str(v) for v in (name, *cam, xrot, fov, spin, *amb, *sun, *sdir)))
+    # the dealer is a row of showroom segments (0x4e8c70): dealer2a at the first car, dealer2c at the last, dealer2b
+    # between, one per car at XOff/ZOff steps; the row slides when the car changes -> dealer_b.car, dealer_c.car
+    for k, f in (('b', 'dealer2b'), ('c', 'dealer2c')):
+        _, cam, xrot, fov, spin, amb, sun, sdir = ROOMS['dealer']
+        tris, pages, kb = build_room(root, 'dealer_' + k, [f], sun, sdir, amb, os.path.join(od, f'dealer_{k}.car'))
+        print(f'dealer_{k}: {tris} triangles, {pages} pages, {kb} KB')
     with open(os.path.join(od, 'rooms.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     track_pictures(root, od)

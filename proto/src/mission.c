@@ -282,7 +282,8 @@ void mission_attach_smacks(Mission *m, Track *t, OWorld *w) {
     for (int i = 0; i < m->ninst; i++) {
         MsInst *in = &m->inst[i];
         in->smk = -1;
-        if (!in->cone) continue;
+        int endw = in->fourcc == FCC('E', 'N', 'D', 'W');   /* animdefs ENDW: collideType kBox (arrows: none) */
+        if (!in->cone && !endw) continue;
         float R[3][3], lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
         for (int r = 0; r < 3; r++) {   /* unit axes (the GEOM rows; the scale is separate) */
             float l = sqrtf(dot3(in->m[r], in->m[r]));
@@ -297,6 +298,11 @@ void mission_attach_smacks(Mission *m, Track *t, OWorld *w) {
         float half[3], pos[3];
         for (int a = 0; a < 3; a++) { in->off[a] = (lo[a] + hi[a]) * 0.5f; half[a] = (hi[a] - lo[a]) * 0.5f; }
         for (int k = 0; k < 3; k++) pos[k] = in->pos0[k] + in->off[0] * R[0][k] + in->off[1] * R[1][k] + in->off[2] * R[2][k];
+        if (endw) {   /* a solid box like the track's kBox objects (no radius in animdefs: contact code 0) */
+            oworld_add_box(w, pos, (const float (*)[3])R, half, in->fourcc);
+            place_inst(t, in);   /* in->m now holds the unit axes */
+            continue;
+        }
         /* animdefs CONE: kSmackable, kAudPylon (contact code 0x10), mass 20 */
         in->smk = oworld_add_smack(w, pos, (const float (*)[3])R, half, 20.0f / 128.0f, in->fourcc, 0x10);
         in->smk_ver = in->smk >= 0 ? w->smk[in->smk].version : 0;

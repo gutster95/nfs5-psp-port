@@ -267,12 +267,14 @@ static Track g_track;
 static CarModel g_models[MAX_CARS];
 static int g_nmodels;
 static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
-static uint32_t __attribute__((aligned(64))) g_icluts[MAX_CARS][256];   /* interior colour */
 
 typedef struct {
     int track, car, opponents, view, me, traffic, manual, difficulty;
     int cat[MAX_CARS];        /* front end: nfs5.car index per racer (-1: g_cars model of `car`) */
     uint32_t paint[MAX_CARS]; /* body colour per racer (R | G << 8 | B << 16) */
+    uint32_t stripe[MAX_CARS][2];   /* stripe colours 1/2 when has_stripe & 1 (else from the catalogue colour entry) */
+    uint32_t intc[MAX_CARS];        /* interior colour when has_stripe & 2 */
+    uint8_t has_stripe[MAX_CARS];
     int laps, direction;
     float tune[17];           /* car setup (tune.c order, TUNE_N) */
     int has_tune;
@@ -473,6 +475,8 @@ static void place_traffic(void) {
     }
 }
 static int g_at_night = -1;   /* autotest `night N`: force night (2) / dusk (1) / day (0) */
+static int g_at_decal = -1;   /* autotest `decal N`: race number N on the player's car */
+static TexRec *g_decals[MAX_CARS];   /* race number textures (player: OwnedCar.DecalNum) */
 static int g_at_view = -1;    /* autotest `view N`: view distance index for shots */
 static int g_at_slice = -1;   /* autotest `slice N`: shots at this centre-line slice */
 static int g_at_sweep;        /* autotest `sweep N`: shots mode takes one shot every N slices along the whole track */
@@ -594,6 +598,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     track_free(&g_track);
     for (int i = 0; i < MAX_CARS; i++) damage_free(&g_dmg[i]);
     for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
+    for (int i = 0; i < MAX_CARS; i++) { free(g_decals[i]); g_decals[i] = NULL; }
     g_nmodels = 0;
     g_night = g_at_night >= 0 ? g_at_night : su->night;
     hud_setup(su->cat[0] >= 0 ? fg_car(su->cat[0]) : NULL, 0, g_night == 2);
@@ -722,9 +727,19 @@ static int load_race(const Setup *su, char *err, int errn) {
         CarModel *m = &g_models[g_nmodels];
         int cat = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
         g_car_rgb[i] = cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)];
-        car_make_clut(m, g_car_rgb[i], g_cluts[g_nmodels]);
-        car_make_iclut(m, cat >= 0 ? fg_car_interior_rgb(cat, i == 0 ? g_player_interior : 0) : 0x707070,
-                       g_icluts[g_nmodels]);
+        {   /* livery: body, stripe 1/2, interior colour and stripe package (paint bands, assets.c car_make_clut) */
+            uint32_t col[4] = {g_car_rgb[i], g_car_rgb[i], g_car_rgb[i], 0x646362};
+            int pkg = 0;
+            if (cat >= 0) {
+                fg_livery(cat, g_car_rgb[i], i == 0 ? g_player_pcode : -1, i == 0 ? g_player_interior : 0, col, &pkg);
+                if (su->has_stripe[i] & 1) { col[1] = su->stripe[i][0]; col[2] = su->stripe[i][1]; }
+                if (su->has_stripe[i] & 2) col[3] = su->intc[i];
+            }
+            car_make_clut(m, col, pkg, g_cluts[g_nmodels]);
+            int dn = i == 0 && cat >= 0 ? fg_race_number(g_player_interior) : -1, fw, fh;
+            if (i == 0 && g_at_decal >= 0) dn = g_at_decal;
+            if (dn >= 0 && car_decal_size(m, &fw, &fh)) g_decals[i] = car_decal_make(dn, col[0], fw, fh);
+        }
         if (cat >= 0) {   /* the catalogue variant's own .sim and sound bank (nfs5.car +0xb1, +0x179) */
             char phy[320], sim[64];
             snprintf(sim, sizeof(sim), "%s", fg_car_sim(cat));
@@ -877,6 +892,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "cops ", 5)) g_at_cops = atoi(line + 5);
         else if (!strncmp(line, "hud ", 4)) g_hud = atoi(line + 4);
         else if (!strncmp(line, "night ", 6)) g_at_night = atoi(line + 6);
+        else if (!strncmp(line, "decal ", 6)) g_at_decal = atoi(line + 6);
         else if (!strncmp(line, "view ", 5)) g_at_view = atoi(line + 5);
         else if (!strncmp(line, "slice ", 6)) g_at_slice = atoi(line + 6);
         else if (!strncmp(line, "sweep ", 6)) g_at_sweep = atoi(line + 6);
@@ -2018,11 +2034,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             int k = in.ncars++;
             in.cars[k].model = &g_models[i];
             in.cars[k].clut = g_cluts[i];
-            in.cars[k].iclut = g_icluts[i];
             vehicle_matrices(&g_veh[i], in.cars[k].m, in.cars[k].wm);
             in.cars[k].dverts = damage_verts(&g_dmg[i]);
             in.cars[k].denv = damage_env(&g_dmg[i]);
             in.cars[k].roof_down = i == 0 && g_roof_down;
+            in.cars[k].decal = g_decals[i];
         }
         in.skip = ((g_fx_off >> 3) & 3) | (g_fx_off & 512) | (g_at_holes ? 1024 : 0);   /* fxoff 512: track back faces not culled */
         in.use_mips = !(g_fx_off & 32);   /* fxoff 32: track mip levels off (cost check) */
@@ -2057,7 +2073,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             float wm[4][16];
             ck.model = &g_models[0];
             ck.clut = g_cluts[0];
-            ck.iclut = g_icluts[0];
+            ck.decal = g_decals[0];
             ck.dverts = damage_verts(&g_dmg[0]);
             vehicle_matrices(&g_veh[0], ck.m, wm);
             for (int k = 0; k < 3; k++) ck.m[12 + k] -= in.org[k];   /* drawn with view_rebased */
@@ -2437,6 +2453,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.record = su->fe_track >= 0 ? record_time(su->fe_track, su->direction) / 64.0f : 0;
             hi.best = session ? g_rs.best[0] : 0; hi.last = session ? g_rs.last[0] : 0;
             for (int k = 0; k < 4; k++) hi.dmg[k] = pv->dmg[k];
+            for (int k = 0; k < 9; k++) hi.zdmg[k] = pv->oc.damage[k];
             hi.place_done = session && g_rs.state == RS_DONE ? hi.position : 0;
             hi.mission = su->mission > 0;
             if (hi.mission) {
@@ -2517,6 +2534,7 @@ static void fe_race_setup(Setup *su) {
     }
     su->cat[0] = g_race.car;
     g_player_interior = -1;   /* the career setups below set the owned car's */
+    g_player_pcode = -1;
     su->paint[0] = fg_car_colour_rgb(g_race.car, g_race.colour);
     su->carry = 0;
     memset(su->nparts, 0, sizeof(su->nparts));
@@ -2532,6 +2550,8 @@ static void fe_race_setup(Setup *su) {
         trk = cr.track; dir = 0; laps = cr.laps; traffic = 0; traffic_n = cr.traffic;
         for (int i = 0; i < cr.n; i++) {
             su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i];
+            su->stripe[i][0] = cr.stripe[i][0]; su->stripe[i][1] = cr.stripe[i][1];
+            su->intc[i] = cr.intc[i]; su->has_stripe[i] = cr.has_stripe[i];
             su->nparts[i] = cr.nparts[i];
             memcpy(su->parts[i], cr.parts[i], sizeof(cr.parts[i]));
         }
@@ -2557,6 +2577,8 @@ static void fe_race_setup(Setup *su) {
         memcpy(su->tcat, cr.tcat, sizeof(su->tcat));
         for (int i = 0; i < cr.n; i++) {
             su->cat[i] = cr.cat[i]; su->paint[i] = cr.paint[i]; su->driver[i] = cr.driver[i];
+            su->stripe[i][0] = cr.stripe[i][0]; su->stripe[i][1] = cr.stripe[i][1];
+            su->intc[i] = cr.intc[i]; su->has_stripe[i] = cr.has_stripe[i];
             su->nparts[i] = cr.nparts[i];
             memcpy(su->parts[i], cr.parts[i], sizeof(cr.parts[i]));
         }
@@ -2759,6 +2781,8 @@ int main(int argc, char **argv) {
         make_path(p, sizeof(p), "data/sound/sfx.snd");
         audio_sfx_load(p);
         fx_load();
+        car_packages_load(g_base);
+        car_decal_font_load(g_base);
         char q[320];
         make_path(p, sizeof(p), "data/sound/speech.snd");
         make_path(q, sizeof(q), "data/sound/speech.txt");
@@ -2932,7 +2956,7 @@ int main(int argc, char **argv) {
         old = pad.Buttons;
         if (pressed & PSP_CTRL_SELECT) user_shot(fb);
         int act = fe_update(pad.Buttons, pressed);
-        if (fres && pressed) { fprintf(fres, "key %x screen %s act %d focus %s\n", pressed, fe_screen(), act, fe_focus_info()); fflush(fres); }
+        if (fres && pressed) { extern int g_room_row[2]; fprintf(fres, "key %x screen %s act %d focus %s row %d/%d\n", pressed, fe_screen(), act, fe_focus_info(), g_room_row[0], g_room_row[1]); fflush(fres); }
         if (fres && pressed && movie_name()[0]) { char mb[200]; movie_debug(mb, sizeof(mb)); fprintf(fres, "film %s %s\n", movie_name(), mb); fflush(fres); }
         if (act == FE_QUIT) break;
         if (act == FE_REPLAY || act == FE_RACE) movie_close();   /* the film buffers go before a race loads */

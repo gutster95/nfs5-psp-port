@@ -34,11 +34,12 @@ static void steer_matrix(float *o, const float *p, float tilt, float ang) {
     memcpy(o, R, sizeof(R));
 }
 
-static void bind(const CarModel *m, const Batch *b, const uint32_t *clut, const uint32_t *iclut) {
-    const TexRec *t = (b->page >= 0 && b->page < m->npages) ? m->pages[b->page] : NULL;
+static void bind(const CarModel *m, const Batch *b, const uint32_t *clut, const TexRec *decal) {
+    const TexRec *t = (b->flags & BATCH_DECAL) ? decal : (b->page >= 0 && b->page < m->npages) ? m->pages[b->page] : NULL;
+    if (b->flags & BATCH_DECAL) clut = NULL;
     if (!t) { sceGuDisable(GU_TEXTURE_2D); return; }
     sceGuEnable(GU_TEXTURE_2D);
-    const uint32_t *p = batch_clut(t, b->flags, clut, iclut);
+    const uint32_t *p = batch_clut(t, b->flags, clut);
     sceGuClutLoad(32, p ? (const void *)p : (const void *)t->pal);
     sceGuTexImage(0, t->w, t->h, t->w, tex_pixels(t));
     sceGuTexFlush();
@@ -121,7 +122,8 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
                 if (pass == 0) {
                     if (b[i].flags & BATCH_CUTOUT) sceGuEnable(GU_ALPHA_TEST); else sceGuDisable(GU_ALPHA_TEST);
                 }
-                bind(m, &b[i], ck->clut, ck->iclut);
+                if ((b[i].flags & BATCH_DECAL) && !ck->decal) continue;
+                bind(m, &b[i], ck->clut, ck->decal);
                 const Vert *vb = (ck->dverts && b[i].first < m->ndeform) ? ck->dverts : m->verts;
                 sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                                b[i].count, NULL, vb + b[i].first);

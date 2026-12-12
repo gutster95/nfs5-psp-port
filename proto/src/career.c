@@ -110,6 +110,10 @@ typedef struct {
     PartInst part[MAX_PARTS];
     float zone[10];      /* the original model's damage zones, carried between races */
 } OwnedCar;
+/* interior: bits 0..7 = interior colour entry, bits 8..15 = race number + 1 (0 = none; OwnedCar.DecalNum, the
+   original's car +0x510, -1..99) */
+#define INT_IDX(c) ((c)->interior & 0xff)
+#define DECAL_NUM(c) ((((c)->interior >> 8) & 0xff) - 1)
 typedef struct {
     int done;
     int16_t pts[8];
@@ -333,26 +337,99 @@ static int bonus_prize_cat(void) {
     int t = P.bonus_era ? bonus_event() : -1;
     return t >= 0 ? car_by_id(rd16(trn(t) + 0x30)) : -1;
 }
+/* used car market (UsedCarMarket, 0x4f7db0 per year): 0x4f80c0 offers every catalogue model at least two years
+   old (first year +0x1f8 < year - 1, +0x204 not 2/3) when AGE_TAB[age] <= rand % 60, appending in catalogue order
+   and dropping the oldest offer past 24 (here past MAX_USED: the newest offers stay, as in the original). A used
+   car (0x4f82c0): random colour entry (body + its stripe colours) and interior, a random stripe package with 49 %,
+   mileage and age from banded tables (0x5b7b48 / 0x5b7bc8), a share of the compatible parts fitted (0x4f8590,
+   bands 0x5b7b08), price 0x4f8e50: value + mileage and condition percentages (0x5b7c08 / 0x5b7c48) + the parts'
+   value over the stock parts' + age x value / 100, at least 5 % of the value; a race number with 19 %. Not ported:
+   the yearly sales between offers (0x4f7e90), the part wear (approx: from the mileage). */
+static int part_installed(const OwnedCar *c, int pi);
+static int part_slot_like(const OwnedCar *c, int pi);
+static int npackages(void);
+static int interior_count(int cat);
+static const int AGE_TAB[61] = {5, 10, 15, 20, 25, 35, 50, 70, 80, 80, 70, 50, 40, 30, 20, 10, 5, 5, 5, 5, 5, 5, 5,
+                                5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,
+                                5, 5, 4, 4, 4, 3, 3, 3, 2, 2};
+static int band_pick(const int (*t)[4], int n) {   /* {lo, hi, min, max}: rand % 100 in lo..hi -> min + rand % (max - min) */
+    int r = rnd(100), v = 0;
+    for (int i = 0; i < n; i++)
+        if (t[i][0] <= r && r <= t[i][1]) v = t[i][2] + (t[i][3] > t[i][2] ? rnd(t[i][3] - t[i][2]) : 0);
+    return v;
+}
+static int s_used_age[MAX_USED];   /* 0x69c of the offers (price) */
+static int used_price(const OwnedCar *c, int age) {
+    static const int KM[5][3] = {{0, 5000, 0}, {5001, 10000, -10}, {10001, 15000, -15}, {15001, 20000, -25},
+                                 {20001, 1000000, -30}};
+    static const int COND[5][3] = {{0, 5, -1}, {6, 10, -6}, {11, 15, -11}, {16, 25, -16}, {26, 100, -26}};
+    const uint8_t *r = fg_car(c->cat);
+    int idx = P.year - 1950;
+    idx = idx < 0 ? 0 : idx > 51 ? 51 : idx;
+    int v = (int)(rd32(r + 0x208) * f32(r + 0x20c + idx * 4) / 100.0f), km = 0, cond = 0;
+    for (int i = 0; i < 5; i++) if (KM[i][0] <= c->km && c->km <= KM[i][1]) km = KM[i][2] * v / 100;
+    int d = (int)overall_damage(c);
+    for (int i = 0; i < 5; i++) if (COND[i][0] <= d && d <= COND[i][1]) cond = COND[i][2] * v / 100;
+    int parts = 0;
+    OwnedCar st;
+    car_stock(&st, c->cat);
+    for (int k = 0; k < c->nparts; k++) parts += part_value_base(c->part[k].part);
+    for (int k = 0; k < st.nparts; k++) parts -= part_value_base(st.part[k].part);
+    int p = parts + age * v / 100 + cond + km + v;
+    return p < v / 20 ? v / 20 : p;
+}
+static void used_fit_parts(OwnedCar *c) {   /* 0x4f8590: a banded share of the compatible parts */
+    static const int PCT[4][4] = {{0, 5, 0, 0}, {6, 45, 1, 10}, {46, 75, 11, 20}, {76, 100, 21, 50}};
+    const uint8_t *r = fg_car(c->cat);
+    int list[40], nl = 0, n = rd16(r + 0x32e);
+    for (int k = 0; k < n && k < 40; k++) {
+        int pi = prt_by_id(rd16(r + 0x330 + k * 2));
+        if (pi >= 0 && rd16(prt(pi) + 0x46) <= P.year) list[nl++] = pi;
+    }
+    int fit = band_pick(PCT, 4) * nl / 100;
+    for (int f = 0; f < fit && nl; f++) {
+        int pi = list[rnd(nl)];
+        if (part_installed(c, pi)) continue;
+        int k = part_slot_like(c, pi);
+        if (k < 0) {
+            if (c->nparts >= MAX_PARTS) continue;
+            k = c->nparts++;
+        }
+        c->part[k].part = (int16_t)pi;
+    }
+}
 static void used_build(void) {
+    static const int KMB[4][4] = {{0, 5, 0, 0}, {6, 20, 2000, 15000}, {21, 80, 15000, 25000}, {81, 100, 25000, 100000}};
+    static const int AGEB[4][4] = {{0, 5, 0, 0}, {6, 20, 1, 2}, {21, 80, 3, 10}, {81, 100, 11, 50}};
     if (P.used_year == P.year) return;
     P.used_year = P.year;
     s_rnd = P.year * 7919u + 17;
-    int pool[160], np = 0;
-    for (int i = 0; i < fg_ncars() && np < 160; i++) {
-        const uint8_t *r = fg_car(i);
-        if (fg_car_kind(i) != 0 || fg_car_avail(i) == 3 || rd32(r + 0x208) <= 0) continue;
-        if (rd16(r + 0x1f8) <= P.year) pool[np++] = i;
-    }
     P.nused = 0;
-    for (int k = 0; k < MAX_USED && np > 0; k++) {
-        int j = rnd(np);
-        OwnedCar *c = &P.used[P.nused++];
-        car_stock(c, pool[j]);
-        pool[j] = pool[--np];
-        c->paint = rnd(fg_car_colours(c->cat));
-        c->km = 15000 + rnd(105000);
-        for (int q = 0; q < c->nparts; q++) c->part[q].damage = 10 + rnd(55);
+    for (int i = 0; i < fg_ncars(); i++) {
+        const uint8_t *r = fg_car(i);
+        int y0 = rd16(r + 0x1f8), av = fg_car_avail(i), age = P.year - y0;
+        if (fg_car_kind(i) != 0 || av == 2 || av == 3 || rd32(r + 0x208) <= 0 || y0 >= P.year - 1) continue;
+        if (AGE_TAB[age > 60 ? 60 : age] > rnd(60)) continue;
+        if (P.nused == MAX_USED) {   /* drop the oldest offer */
+            memmove(&P.used[0], &P.used[1], sizeof(P.used[0]) * (MAX_USED - 1));
+            memmove(&s_used_age[0], &s_used_age[1], sizeof(s_used_age[0]) * (MAX_USED - 1));
+            P.nused--;
+        }
+        OwnedCar *c = &P.used[P.nused];
+        car_stock(c, i);
+        int k = rnd(fg_car_colours(i)), npk = npackages();
+        c->paint = k | (k + 1) << 8 | (k + 1) << 16;
+        if (rnd(100) > 50 && npk > 1) c->paint |= rnd(npk) << 24;
+        c->interior = rnd(interior_count(i));
+        if (rnd(100) > 80) c->interior |= (rnd(100) - 1 + 1) << 8;   /* a race number with 19 % (-1..98) */
+        c->km = band_pick(KMB, 4);
+        s_used_age[P.nused] = band_pick(AGEB, 4);
+        used_fit_parts(c);
+        /* part wear (not traced): grows with the mileage */
+        for (int q = 0; q < c->nparts; q++) c->part[q].damage = (float)(c->km / 2500 + rnd(1 + c->km / 2500));
+        P.nused++;
     }
+    for (int k = 0; k < P.nused; k++) P.used[k].price = used_price(&P.used[k], s_used_age[k]);
     if (s_usel >= P.nused) s_usel = 0;
 }
 
@@ -573,7 +650,7 @@ static int car_field(const OwnedCar *c, const char *prm, char *o, int n) {
     char m[24];
     if (prm_is(prm, "CURRENTVALUE")) { snprintf(o, n, "%s", money(m, sizeof(m), car_value(c))); return 1; }
     if (prm_is(prm, "PURCHASEPRICE")) { snprintf(o, n, "%s", money(m, sizeof(m), c->price)); return 1; }
-    if (prm_is(prm, "ASKINGPRICE")) { snprintf(o, n, "%s", money(m, sizeof(m), car_value(c))); return 1; }
+    if (prm_is(prm, "ASKINGPRICE")) { snprintf(o, n, "%s", money(m, sizeof(m), c->price > 0 ? c->price : car_value(c))); return 1; }
     if (prm_is(prm, "MILEAGE")) { snprintf(o, n, "%d km", c->km); return 1; }
     if (prm_is(prm, "CLASSLISTING")) { snprintf(o, n, "%s", fe_str(rd32(fg_car(c->cat) + 0x1ac))); return 1; }
     if (prm_is(prm, "OVERALLDAMAGE")) { snprintf(o, n, "%d%%", (int)(overall_damage(c) + 0.5f)); return 1; }
@@ -605,6 +682,24 @@ static const OwnedCar *dealer_car(void) {
     s_dealer_car.price = car_new_price(s_dealer[s_dsel]);
     return &s_dealer_car;
 }
+/* paint code of an owned car (OwnedCar.paint): body colour entry | (stripe 1 entry + 1) << 8 |
+   (stripe 2 entry + 1) << 16 | stripe package << 24; 0 in a stripe field = that colour entry's own stripe colour
+   (old profiles hold the bare body entry) */
+static int stripe_entry(const OwnedCar *c, int which) {
+    int v = c->paint >> (which * 8) & 0xff;
+    return v ? v - 1 : c->paint & 0xff;
+}
+static int npackages(void) {
+    static int n = -1;
+    if (n < 0) {   /* data/cars/packages.bin: 18 bytes per package (CarModel/packages.ini, 8 packages) */
+        char p[320];
+        snprintf(p, sizeof(p), "%sdata/cars/packages.bin", s_base);
+        FILE *f = fopen(p, "rb");
+        n = 1;
+        if (f) { fseek(f, 0, SEEK_END); n = (int)(ftell(f) / 18); fclose(f); if (n < 1) n = 1; if (n > 16) n = 16; }
+    }
+    return n;
+}
 static int interior_count(int cat) { int k = fg_car(cat) ? rd16(fg_car(cat) + 0x528) : 1; return k < 1 ? 1 : k > 8 ? 8 : k; }
 static int evo(void) { return g_race.mode == MODE_EVOLUTION && s_have_profile; }
 
@@ -613,11 +708,21 @@ int career_text(const char *acc, char *o, int n) {
     char m[24];
     if (acc_is(acc, "UserList.NameInput")) { snprintf(o, n, "%s", s_input); return 1; }
     if (!evo()) return 0;
-    if (acc_is(acc, "OwnedCars.Car") || acc_is(acc, "OwnedCar.ExtColour") || acc_is(acc, "OwnedCar.IntColour")) {
+    if (acc_is(acc, "OwnedCars.Car") || acc_is(acc, "OwnedCar.ExtColour") || acc_is(acc, "OwnedCar.IntColour") ||
+        acc_is(acc, "OwnedCar.S1Colour") || acc_is(acc, "OwnedCar.S2Colour") || acc_is(acc, "OwnedCar.PackageNum") ||
+        acc_is(acc, "OwnedCar.DecalNum")) {
         if (!P.nowned) { snprintf(o, n, "-"); return 1; }
+        if (acc_is(acc, "OwnedCar.DecalNum")) {
+            int k = DECAL_NUM(&P.car[P.sel]);
+            if (k < 0) snprintf(o, n, "-"); else snprintf(o, n, k < 10 ? "0%d" : "%d", k);
+            return 1;
+        }
         const OwnedCar *c = &P.car[P.sel];
-        if (acc_is(acc, "OwnedCar.ExtColour")) { snprintf(o, n, "%d", c->paint + 1); return 1; }
-        if (acc_is(acc, "OwnedCar.IntColour")) { snprintf(o, n, "%d", c->interior + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.ExtColour")) { snprintf(o, n, "%d", (c->paint & 0xff) + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.S1Colour")) { snprintf(o, n, "%d", stripe_entry(c, 1) + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.S2Colour")) { snprintf(o, n, "%d", stripe_entry(c, 2) + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.PackageNum")) { snprintf(o, n, "%d", (c->paint >> 24 & 15) + 1); return 1; }
+        if (acc_is(acc, "OwnedCar.IntColour")) { snprintf(o, n, "%d", INT_IDX(c) + 1); return 1; }
         return car_field(c, prm, o, n);
     }
     if (acc_is(acc, "DealerCar.Car")) {
@@ -712,11 +817,50 @@ int career_step(const char *acc, int d) {
     if (!evo()) return 0;
     if (acc_is(acc, "OwnedCars.Car")) { if (P.nowned) P.sel = ((P.sel + d) % P.nowned + P.nowned) % P.nowned; return 1; }
     if (acc_is(acc, "OwnedCar.ExtColour")) {
-        if (P.nowned) { OwnedCar *c = &P.car[P.sel]; int k = fg_car_colours(c->cat); c->paint = ((c->paint + d) % k + k) % k; profile_save(); }
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            int k = fg_car_colours(c->cat);
+            c->paint = (c->paint & ~0xff) | ((((c->paint & 0xff) + d) % k + k) % k);
+            profile_save();
+        }
+        return 1;
+    }
+    if (acc_is(acc, "OwnedCar.S1Colour") || acc_is(acc, "OwnedCar.S2Colour")) {   /* paint shop stripe colours */
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            int which = acc[10] == '1' ? 1 : 2, k = fg_car_colours(c->cat);
+            int e = ((stripe_entry(c, which) + d) % k + k) % k;
+            c->paint = (c->paint & ~(0xff << (which * 8))) | (e + 1) << (which * 8);
+            profile_save();
+        }
+        return 1;
+    }
+    if (acc_is(acc, "OwnedCar.PackageNum")) {   /* stripe package (CarModel/packages.ini; 1 = none) */
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            int k = npackages(), v = (((c->paint >> 24 & 15) + d) % k + k) % k;
+            c->paint = (c->paint & 0x00FFFFFF) | v << 24;
+            profile_save();
+        }
         return 1;
     }
     if (acc_is(acc, "OwnedCar.IntColour")) {
-        if (P.nowned) { OwnedCar *c = &P.car[P.sel]; int k = interior_count(c->cat); c->interior = ((c->interior + d) % k + k) % k; profile_save(); }
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            int k = interior_count(c->cat);
+            c->interior = (c->interior & ~0xff) | ((INT_IDX(c) + d) % k + k) % k;
+            profile_save();
+        }
+        return 1;
+    }
+    if (acc_is(acc, "OwnedCar.DecalNum")) {   /* race number -1 (none) .. 99 */
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            int v = (DECAL_NUM(c) + 1 + d) % 101;
+            if (v < 0) v += 101;
+            c->interior = (c->interior & 0xff) | v << 8;
+            profile_save();
+        }
         return 1;
     }
     if (acc_is(acc, "DealerCar.Car")) {
@@ -969,7 +1113,7 @@ int career_callback(const char *cb) {
             used_build();
             if (!P.nused) return -1;
             c = P.used[s_usel];
-            price = car_value(&c);
+            price = c.price > 0 ? c.price : car_value(&c);
         } else {
             const OwnedCar *d = dealer_car();
             if (!d) return -1;
@@ -991,7 +1135,18 @@ int career_callback(const char *cb) {
         profile_save();
         return -1;
     }
-    if (!strcmp(cb, "SHOWDAMAGE") || !strcmp(cb, "SHOWPARTS") || !strcmp(cb, "CHANGEDECAL")) return -1;
+    if (!strcmp(cb, "CHANGEDECAL")) {   /* X: number on (the last one, else 1) / off */
+        if (P.nowned) {
+            OwnedCar *c = &P.car[P.sel];
+            static int last = 1;
+            int k = DECAL_NUM(c);
+            if (k >= 0) last = k;
+            c->interior = (c->interior & 0xff) | (k >= 0 ? 0 : last + 1) << 8;
+            profile_save();
+        }
+        return -1;
+    }
+    if (!strcmp(cb, "SHOWDAMAGE") || !strcmp(cb, "SHOWPARTS")) return -1;
     /* parts shop */
     if (!strcmp(cb, "BUYPARTCALLBACK")) {
         if (s_npl && s_nshop < 16) {
@@ -1123,21 +1278,32 @@ const char *career_car3d(const char *acc) {
     return NULL;
 }
 /* catalogue index and body colour (GE order) of the car a 3D-car control shows; -2 = not a career control */
+/* dealer room row: position of the car a 3D control shows in its list (DealerCar: the dealer's models of the year,
+   UsedCar: the offers) */
+int career_dealer_row(const char *acc, int *idx, int *n) {
+    if (!evo()) return 0;
+    if (!strncmp(acc, "DealerCar", 9)) { dealer_build(); *idx = s_dsel; *n = s_ndealer; return s_ndealer > 0; }
+    if (!strncmp(acc, "UsedCar", 7)) { *idx = s_usel; *n = P.nused; return P.nused > 0; }
+    return 0;
+}
 int career_car3d_cat(const char *acc, uint32_t *paint) {
     if (!evo()) return -2;
     if (acc_is(acc, "OwnedCars.Car")) {
         if (!P.nowned) return -1;
         *paint = fg_car_colour_rgb(P.car[P.sel].cat, P.car[P.sel].paint);
+        fg_car3d_hint(P.car[P.sel].paint, P.car[P.sel].interior);
         return P.car[P.sel].cat;
     }
     if (acc_is(acc, "DealerCar.Car")) {
         if (!s_ndealer) return -1;
         *paint = fg_car_colour_rgb(s_dealer[s_dsel], s_dcol);
+        fg_car3d_hint(s_dcol, s_dint);
         return s_dealer[s_dsel];
     }
     if (acc_is(acc, "UsedCar.Car")) {
         if (!P.nused) return -1;
         *paint = fg_car_colour_rgb(P.used[s_usel].cat, P.used[s_usel].paint);
+        fg_car3d_hint(P.used[s_usel].paint, P.used[s_usel].interior);
         return P.used[s_usel].cat;
     }
     if (acc_is(acc, "PrizeCars.Car")) {
@@ -1152,9 +1318,14 @@ int career_colour(const char *acc, uint32_t *rgb) {
     if (!evo()) return 0;
     if (acc_is(acc, "DealerCar.Colour") && s_ndealer) { *rgb = fg_car_colour_rgb(s_dealer[s_dsel], s_dcol); return 1; }
     if (acc_is(acc, "OwnedCar.ExtColour") && P.nowned) { *rgb = fg_car_colour_rgb(P.car[P.sel].cat, P.car[P.sel].paint); return 1; }
+    if ((acc_is(acc, "OwnedCar.S1Colour") || acc_is(acc, "OwnedCar.S2Colour")) && P.nowned) {
+        int which = acc[10] == '1' ? 1 : 2;
+        *rgb = fg_car_stripe_rgb(P.car[P.sel].cat, stripe_entry(&P.car[P.sel], which), which);
+        return 1;
+    }
     if (acc_is(acc, "DealerCar.IntColour") || acc_is(acc, "OwnedCar.IntColour")) {
         int cat = acc[0] == 'D' ? (s_ndealer ? s_dealer[s_dsel] : -1) : (P.nowned ? P.car[P.sel].cat : -1);
-        int k = acc[0] == 'D' ? s_dint : P.nowned ? P.car[P.sel].interior : 0;
+        int k = acc[0] == 'D' ? s_dint : P.nowned ? INT_IDX(&P.car[P.sel]) : 0;
         const uint8_t *r = fg_car(cat);
         if (!r) return 0;
         const uint8_t *e = r + 0x530 + k * 16;   /* interior colours: 16-byte entries, bytes A R G B */
@@ -1222,6 +1393,7 @@ int career_testdrive_setup(CareerRace *cr) {
         cr->cat[0] = s_dealer[s_dsel];
         cr->paint[0] = fg_car_colour_rgb(cr->cat[0], s_dcol);
         g_player_interior = s_dint;
+        g_player_pcode = s_dcol;
         return 0;
     }
     if (td == 4) {   /* practice run of the prize car */
@@ -1229,6 +1401,7 @@ int career_testdrive_setup(CareerRace *cr) {
         if (cr->cat[0] < 0) return -1;
         cr->paint[0] = fg_car_colour_rgb(cr->cat[0], 0);
         g_player_interior = -1;
+        g_player_pcode = -1;
         return 0;
     }
     if (td == 2 && P.nused) c = &P.used[s_usel];
@@ -1236,6 +1409,7 @@ int career_testdrive_setup(CareerRace *cr) {
     if (!c) return -1;
     if (td == 3) cr->tune = P.tune[P.sel];
     g_player_interior = c->interior;
+    g_player_pcode = c->paint;
     cr->cat[0] = c->cat;
     cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
     memcpy(cr->zone, c->zone, sizeof(cr->zone));
@@ -1277,6 +1451,7 @@ int career_race_setup(CareerRace *cr) {
         const OwnedCar *c = &P.car[P.cur_car];
         cr->tune = P.tune[P.cur_car];
         g_player_interior = c->interior;
+        g_player_pcode = c->paint;
         cr->cat[0] = c->cat;
         cr->paint[0] = fg_car_colour_rgb(c->cat, c->paint);
         memcpy(cr->zone, c->zone, sizeof(cr->zone));
@@ -1295,6 +1470,9 @@ int career_race_setup(CareerRace *cr) {
         cr->cat[p] = car_by_id(rd16(e + 2));
         const uint8_t *col = e + 0x38;    /* paint entry at +0x34 like the car's (+0x3e8): flags, body A R G B */
         cr->paint[p] = col[1] | col[2] << 8 | col[3] << 16;
+        cr->stripe[p][0] = col[5] | col[6] << 8 | col[7] << 16;      /* +0x3c / +0x40 stripe colours 1/2 */
+        cr->stripe[p][1] = col[9] | col[10] << 8 | col[11] << 16;
+        cr->has_stripe[p] = 1;
         if (cr->cat[p] < 0) cr->cat[p] = cr->cat[0];
         int np = rd16(e + 4);   /* the opponent's parts: u16 count + ids */
         for (int k = 0; k < np && k < 20 && 6 + k * 2 < 0x34; k++) {

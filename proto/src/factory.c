@@ -302,6 +302,12 @@ int factory_race_setup(CareerRace *cr, int *scene, int *night, int *cops) {
     const uint8_t *col = r + 0xa0;   /* A R G B like the car's paint entries: body colour */
     cr->paint[0] = col[1] | col[2] << 8 | col[3] << 16;
     if (!(col[0] | col[1] | col[2] | col[3])) cr->paint[0] = fg_car_colour_rgb(cr->cat[0], 0);
+    else {   /* +0xa4 / +0xa8 stripe colours 1/2, +0xb0 interior colour (the paint entry layout, then the interior) */
+        cr->stripe[0][0] = col[5] | col[6] << 8 | col[7] << 16;
+        cr->stripe[0][1] = col[9] | col[10] << 8 | col[11] << 16;
+        cr->intc[0] = col[17] | col[18] << 8 | col[19] << 16;
+        cr->has_stripe[0] = 3;
+    }
     cr->driver[0] = -1;
     int np = rd16(r + 0x72);
     for (int k = 0; k < np && k < 20; k++) {

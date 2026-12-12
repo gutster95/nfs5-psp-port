@@ -340,8 +340,10 @@ static void emit_car(Ctx *c, const SceneIn *in, const CarInst *ci, const Plane *
                     ate ^= 1;
                     ge_put(&c->l, GE(GE_ATE, ate));
                 }
-                const TexRec *t = (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
-                bind(c, t, batch_clut(t, b[i].flags, ci->clut, ci->iclut));
+                if ((b[i].flags & BATCH_DECAL) && !ci->decal) continue;
+                const TexRec *t = (b[i].flags & BATCH_DECAL) ? ci->decal
+                                : (b[i].page >= 0 && b[i].page < m->npages) ? m->pages[b[i].page] : NULL;
+                bind(c, t, (b[i].flags & BATCH_DECAL) ? NULL : batch_clut(t, b[i].flags, ci->clut));
                 const Vert *vb = (ci->dverts && b[i].first < m->ndeform) ? ci->dverts : m->verts;
                 ge_draw(&c->l, 3, vb + b[i].first, b[i].count);
                 c->st->car_tris += b[i].count / 3;

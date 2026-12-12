@@ -2356,6 +2356,36 @@ int oworld_add_smack(OWorld *w, const float pos[3], const float ax[3][3], const 
     w->bytes += (int)sizeof(OSmack);
     return w->nsmk++;
 }
+/* a kBox object at run time (Factory Driver ENDW walls): bounds of the oriented box, footprint = its bottom face's
+   corners in xz, broad radius as the converter (collision_data.track_objects) */
+int oworld_add_box(OWorld *w, const float pos[3], const float ax[3][3], const float half[3], uint32_t tag) {
+    OObj *n = realloc(w->obj, sizeof(OObj) * (size_t)(w->nobj + 1));
+    if (!n) return -1;
+    w->obj = n;
+    OObj *o = &w->obj[w->nobj];
+    memset(o, 0, sizeof(*o));
+    o->shape = 2;
+    o->tag = tag;
+    for (int k = 0; k < 3; k++) { o->bmin[k] = 1e30f; o->bmax[k] = -1e30f; }
+    static const int sg[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+    for (int c = 0; c < 8; c++) {
+        float p[3];
+        for (int k = 0; k < 3; k++)
+            p[k] = pos[k] + ((c & 1) ? half[0] : -half[0]) * ax[0][k] + ((c & 2) ? half[1] : -half[1]) * ax[1][k] +
+                   ((c & 4) ? half[2] : -half[2]) * ax[2][k];
+        for (int k = 0; k < 3; k++) { if (p[k] < o->bmin[k]) o->bmin[k] = p[k]; if (p[k] > o->bmax[k]) o->bmax[k] = p[k]; }
+    }
+    for (int c = 0; c < 4; c++) {
+        o->corner[c][0] = pos[0] + sg[c][0] * half[0] * ax[0][0] + sg[c][1] * half[2] * ax[2][0];
+        o->corner[c][1] = pos[2] + sg[c][0] * half[0] * ax[0][2] + sg[c][1] * half[2] * ax[2][2];
+    }
+    float cx = (o->bmin[0] + o->bmax[0]) * 0.5f, cz = (o->bmin[2] + o->bmax[2]) * 0.5f;
+    float dx = o->bmax[0] - cx, dz = o->bmax[2] - cz;
+    o->radius = sqrtf(dx * dx + dz * dz) * 1.05f;
+    w->bytes += (int)sizeof(OObj);
+    return w->nobj++;
+}
+
 void oworld_objects_reset(OWorld *w) {
     for (int i = 0; i < w->nobj; i++) w->obj[i].flags &= 3;
     for (int i = 0; i < w->nsmk; i++) smack_init(&w->smk[i]);

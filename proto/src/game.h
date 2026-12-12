@@ -246,6 +246,7 @@ typedef struct {
     uint32_t col[MAX_CARS];              /* racer's paint (ABGR) for the list's colour squares */
     float gap[MAX_CARS];                 /* seconds ahead (+) / behind (-) of the player (list column) */
     float record, best, last, dmg[4];
+    float zdmg[9];                       /* the player's original damage zones 0..8 (0..100), car +0x4e4.. */
     int place_done;
     /* Factory Driver: time limit left (s, shown when limit > 0), cones knocked and the cone limit (-1 none) */
     float limit, limit_left;

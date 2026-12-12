@@ -67,6 +67,7 @@ int fg_car_colours(int i) {
 }
 uint32_t fg_car_colour_rgb(int i, int k) {
     const uint8_t *r = fg_car(i);
+    k &= 0xff;   /* paint codes carry the stripe choices above the body entry */
     if (!r || k < 0 || k >= fg_car_colours(i)) return 0xC0C0C0;
     const uint8_t *e = r + 0x3e8 + k * 16 + 4;
     return e[1] | e[2] << 8 | e[3] << 16;
@@ -81,7 +82,32 @@ uint32_t fg_car_interior_rgb(int i, int k) {
     const uint8_t *e = r + 0x530 + k * 16;
     return e[1] | e[2] << 8 | e[3] << 16;
 }
+int fg_race_number(int interior) { return interior < 0 ? -1 : ((interior >> 8) & 0xff) - 1; }
 int g_player_interior = -1;   /* interior colour index of the player's car (career), -1 = the first */
+int g_player_pcode = -1;
+/* colour entries (+0x3e8, 16 bytes): pad, body, stripe 1, stripe 2, each A R G B; the paint shop's ExtColour,
+   S1Colour and S2Colour lists all index them (0x4f0c60 / 0x4f0da0 / 0x4f0e60: +0x3ec / +0x3f0 / +0x3f4) */
+uint32_t fg_car_stripe_rgb(int i, int k, int which) {
+    const uint8_t *r = fg_car(i);
+    if (!r || k < 0 || k >= fg_car_colours(i) || which < 1 || which > 2) return 0xC0C0C0;
+    const uint8_t *e = r + 0x3e8 + k * 16 + 4 + 4 * which;
+    return e[1] | e[2] << 8 | e[3] << 16;
+}
+void fg_livery(int cat, uint32_t rgb, int pcode, int interior, uint32_t col[4], int *pkg) {
+    int k = -1;
+    rgb &= 0xFFFFFF;
+    if (pcode >= 0) k = pcode & 0xff;
+    else
+        for (int j = 0; j < fg_car_colours(cat); j++)
+            if (fg_car_colour_rgb(cat, j) == rgb) { k = j; break; }
+    int s1 = pcode >= 0 && (pcode >> 8 & 0xff) ? (pcode >> 8 & 0xff) - 1 : k;
+    int s2 = pcode >= 0 && (pcode >> 16 & 0xff) ? (pcode >> 16 & 0xff) - 1 : k;
+    col[0] = rgb;
+    col[1] = s1 >= 0 ? fg_car_stripe_rgb(cat, s1, 1) : rgb;
+    col[2] = s2 >= 0 ? fg_car_stripe_rgb(cat, s2, 2) : rgb;
+    col[3] = fg_car_interior_rgb(cat, interior < 0 ? interior : interior & 0xff);   /* bits 8..15: race number */
+    *pkg = pcode >= 0 ? (pcode >> 24) & 15 : 0;
+}
 const char *fg_trk_name(int i) { const uint8_t *r = fg_trk(i); return r ? (const char *)r + 8 : ""; }
 int fg_trk_title(int i) { const uint8_t *r = fg_trk(i); return r ? s32(r + 4) : -1; }
 int fg_trk_unlock(int i) { const uint8_t *r = fg_trk(i); return r ? s16(r + 0x6c) : 3; }
@@ -620,9 +646,26 @@ int fg_callback(const char *cb, const char *dest) {
 }
 
 static int s_room_active;
+int g_room_row[2] = {-1, 0};   /* dealer row position / list size of the last drawn room (autotest log) */
 
 /* the car a 3D car control shows (catalogue index, -1 none) and its paint */
-static int car3d_cat(const FeCtl *c, uint32_t *paint) {
+static int s_hint_pcode = -1, s_hint_int;
+void fg_car3d_hint(int pcode, int interior) { s_hint_pcode = pcode; s_hint_int = interior; }
+static int car3d_cat_of(const FeCtl *c, uint32_t *paint);
+static int car3d_cat(const FeCtl *c, uint32_t *paint) {   /* + its livery for car3d (fg_livery) */
+    s_hint_pcode = -1;
+    s_hint_int = 0;
+    int cat = car3d_cat_of(c, paint);
+    if (cat >= 0) {
+        uint32_t col[4];
+        int pkg;
+        fg_livery(cat, *paint, s_hint_pcode, s_hint_int, col, &pkg);
+        car3d_livery(col, pkg);
+        car3d_decal(fg_race_number(s_hint_int));
+    }
+    return cat;
+}
+static int car3d_cat_of(const FeCtl *c, uint32_t *paint) {
     *paint = 0;
     int cat = factory_car3d_cat(c->acc, paint);
     if (cat == -2) { cat = compare_car3d_cat(c->acc); if (cat >= 0) *paint = fg_car_colour_rgb(cat, 0); }
@@ -654,6 +697,26 @@ int fg_draw_room(const char *room, const FeCtl *ctl, int n) {
         if (strcasecmp(movie_name(), nm)) movie_open(nm, 0, 1);
         movie_update();
         g_room_film = movie_frame();
+    }
+    if (!strcmp(name, "track")) {   /* a track change turns the room to the next wall */
+        static int last = -1;
+        int cur = g_race.track, nt = 0;
+        while (fg_trk(nt)) nt++;
+        if (last >= 0 && cur != last) {
+            int d = cur - last;
+            if (nt > 2 && (d > nt / 2 || d < -nt / 2)) d = d > 0 ? -1 : 1;   /* wrapped around the list */
+            car3d_room_turn(d);
+        }
+        last = cur;
+    }
+    if (!strcmp(name, "dealer")) {   /* the showroom row: the dealer list position of the shown car */
+        int idx, cnt;
+        for (int i = 0; i < n; i++)
+            if (ctl[i].type == CT_CAR3D && career_dealer_row(ctl[i].acc, &idx, &cnt)) {
+                car3d_room_row(idx, cnt);
+                g_room_row[0] = idx; g_room_row[1] = cnt;
+                break;
+            }
     }
     s_room_active = car3d_room(s_base, name, cat >= 0 ? fg_car_model(cat) : NULL, cat >= 0 ? fg_car_style(cat) : 0,
                                paint, fg_trk_name(g_race.track), frame / 60.0f);

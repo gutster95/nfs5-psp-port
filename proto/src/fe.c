@@ -79,7 +79,12 @@ int fe_font_line(int font) { return s_font[font].line; }
 typedef struct { int16_t u, v; uint32_t c; int16_t x, y, z, pad; } TV;   /* textured */
 typedef struct { uint32_t c; int16_t x, y, z, pad; } CV;                 /* colour only */
 
+/* control transition (FEControl 0x4c8760 / 0x4c8840): offset and alpha applied by the primitives below */
+static int s_tdx, s_tdy, s_ta = 256;
+static uint32_t tcol(uint32_t c) { return s_ta >= 256 ? c : (c & 0x00FFFFFFu) | (((c >> 24) * s_ta >> 8) << 24); }
+
 void fe_rect(int x, int y, int w, int h, uint32_t c) {
+    x += s_tdx; y += s_tdy; c = tcol(c);
     if (w <= 0 || h <= 0 || !(c >> 24)) return;
     CV *v = sceGuGetMemory(2 * sizeof(CV));
     v[0].c = c; v[0].x = x; v[0].y = y; v[0].z = 0;
@@ -89,6 +94,7 @@ void fe_rect(int x, int y, int w, int h, uint32_t c) {
 }
 
 void fe_line(int x0, int y0, int x1, int y1, uint32_t c) {
+    x0 += s_tdx; x1 += s_tdx; y0 += s_tdy; y1 += s_tdy; c = tcol(c);
     if (!(c >> 24)) return;
     CV *v = sceGuGetMemory(2 * sizeof(CV));
     v[0].c = c; v[0].x = x0; v[0].y = y0; v[0].z = 0;
@@ -97,7 +103,7 @@ void fe_line(int x0, int y0, int x1, int y1, uint32_t c) {
     sceGuDrawArray(GU_LINES, GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, 2, 0, v);
 }
 
-static void outline(int x, int y, int w, int h, uint32_t c) {
+static void outline(int x, int y, int w, int h, uint32_t c) {   /* through fe_rect: transition applied there */
     fe_rect(x, y, w, 1, c); fe_rect(x, y + h - 1, w, 1, c);
     fe_rect(x, y, 1, h, c); fe_rect(x + w - 1, y, 1, h, c);
 }
@@ -120,6 +126,7 @@ static void bind_font(const Font *f) {
 }
 
 int fe_text(int font, int x, int y, const char *s, uint32_t c, int align) {
+    x += s_tdx; y += s_tdy; c = tcol(c);
     if (font < 0 || font >= NFONT || !s_font[font].tex || !*s || !(c >> 24)) return 0;
     const Font *f = &s_font[font];
     int w = fe_text_width(font, s);
@@ -145,7 +152,10 @@ int fe_text(int font, int x, int y, const char *s, uint32_t c, int align) {
     return w;
 }
 
-int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t c) {
+/* wrapped text; scroll > 0 shifts it up by that many pixels and draws only the lines inside the box */
+static int wrap_at(int font, int x, int y, int w, int h, const char *s, uint32_t c, int scroll);
+int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t c) { return wrap_at(font, x, y, w, h, s, c, -1); }
+static int wrap_at(int font, int x, int y, int w, int h, const char *s, uint32_t c, int scroll) {
     char line[256];
     int lines = 0, lh = s_font[font].line;
     while (*s) {
@@ -159,7 +169,10 @@ int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t c) {
         }
         memcpy(line, s, n);
         line[n] = 0;
-        if (h <= 0 || (lines + 1) * lh <= h + lh / 2) fe_text(font, x, y + lines * lh, line, c, 0);
+        if (scroll >= 0) {
+            int ly = lines * lh - scroll;
+            if (ly >= 0 && ly + lh <= h + lh / 2) fe_text(font, x, y + ly, line, c, 0);
+        } else if (h <= 0 || (lines + 1) * lh <= h + lh / 2) fe_text(font, x, y + lines * lh, line, c, 0);
         lines++;
         s += n;
         if (*s == ' ' || *s == '\n') s++;
@@ -209,6 +222,7 @@ static void bind_img(const Img *im, int linear) {
 
 /* image scaled into a rectangle (bilinear when scaled) */
 void fe_img_draw(const FeImg *im, int x, int y, int w, int h, uint32_t abgr) {
+    x += s_tdx; y += s_tdy; abgr = tcol(abgr);
     if (!im->px || w <= 0 || h <= 0) return;
     bind_img(im, w != im->w || h != im->h);
     int strips = (im->w + 63) / 64;
@@ -229,8 +243,8 @@ void fe_img_tris(const FeImg *im, const float *v4, int n, uint32_t abgr) {
     typedef struct { float u, v; uint32_t c; float x, y, z; } FV;
     FV *v = sceGuGetMemory(n * sizeof(FV));
     for (int i = 0; i < n; i++) {
-        v[i].u = v4[4 * i + 2]; v[i].v = v4[4 * i + 3]; v[i].c = abgr;
-        v[i].x = v4[4 * i]; v[i].y = v4[4 * i + 1]; v[i].z = 0;
+        v[i].u = v4[4 * i + 2]; v[i].v = v4[4 * i + 3]; v[i].c = tcol(abgr);
+        v[i].x = v4[4 * i] + s_tdx; v[i].y = v4[4 * i + 1] + s_tdy; v[i].z = 0;
     }
     sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, n, 0, v);
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
@@ -247,8 +261,8 @@ void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr) {
     const float uv[8] = {0, 0, (float)im->w, 0, (float)im->w, (float)im->h, 0, (float)im->h};
     for (int i = 0; i < 6; i++) {
         int k = idx[i];
-        v[i].u = uv[2 * k]; v[i].v = uv[2 * k + 1]; v[i].c = abgr;
-        v[i].x = p[2 * k]; v[i].y = p[2 * k + 1]; v[i].z = 0;
+        v[i].u = uv[2 * k]; v[i].v = uv[2 * k + 1]; v[i].c = tcol(abgr);
+        v[i].x = p[2 * k] + s_tdx; v[i].y = p[2 * k + 1] + s_tdy; v[i].z = 0;
     }
     sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 6, 0, v);
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
@@ -363,8 +377,12 @@ static void patch_hidden_rows(Screen *s, short (*rc)[4], int nr) {
     if (changed) sceKernelDcacheWritebackRange(im->px, (unsigned)im->bw * im->h);
 }
 
+static int s_wrap_t0;   /* frame the screen opened (scrolling briefing text starts there) */
+static uint32_t s_trans_t0;   /* system time (us) of the last screen load: the controls' transition on */
 static int load_screen(Screen *s, const char *name) {
+    s_trans_t0 = sceKernelGetSystemTimeLow();
     unload(s);
+    s_wrap_t0 = s_frame;
     char rel[64];
     snprintf(rel, sizeof(rel), "lay/%s.lyt", name);
     int n;
@@ -479,7 +497,7 @@ int fe_init(const char *base) {
 static uint32_t dim(uint32_t c) { return (c & 0x00FFFFFF) | ((c >> 26) << 24); }
 
 static void draw_ctl(const FeCtl *c, int focused) {
-    char buf[256];
+    char buf[1024];   /* mission briefings run to ~700 characters */
     int en = fg_enabled(c);
     switch (c->type) {
     case CT_LABEL:
@@ -501,6 +519,9 @@ static void draw_ctl(const FeCtl *c, int focused) {
         const char *s = fe_str(c->sid);
         if (c->flags & 7) fe_text(F7, c->x + c->w / 2, c->y + 1, s, tc, 1);
         else fe_text(F7, c->x + 4, c->y + 1, s, tc, 0);
+        /* paint shop race number (CHANGEDECAL): its value on the right (port: left/right change it, X on/off) */
+        if (!strcmp(c->cb, "CHANGEDECAL") && fg_text("OwnedCar.DecalNum", buf, sizeof(buf)))
+            fe_text(F7, c->x + c->w - 4, c->y + 1, buf, tc, 2);
         break;
     }
     case CT_COMBO: case CT_COLORBOX: {
@@ -532,7 +553,17 @@ static void draw_ctl(const FeCtl *c, int focused) {
         if (fg_text(c->acc, buf, sizeof(buf))) fe_text(F7, c->x + c->w / 2, c->y + 1, buf, 0xFFFFFFFF, 1);
         break;
     case CT_WRAPWATCH:
-        if (fg_text(c->acc, buf, sizeof(buf))) fe_wrap(c->font, c->x, c->y, c->w, c->h, buf, c->c0);
+        if (fg_text(c->acc, buf, sizeof(buf))) {
+            /* text longer than its box (mission briefings): scrolls up a pixel every 3 frames after 3 s, holds
+               3 s at the end, then starts over (port addition; the original's animating box was not traced) */
+            int lh = s_font[c->font].line, over = wrap_at(c->font, 0, 0, c->w, 0, buf, 0, 1 << 20) * lh - c->h;
+            int sc = -1;
+            if (over > 0) {
+                int t = (s_frame - s_wrap_t0) % (180 + over * 3 + 180);
+                sc = t < 180 ? 0 : t < 180 + over * 3 ? (t - 180) / 3 : over;
+            }
+            wrap_at(c->font, c->x, c->y, c->w, c->h, buf, c->c0, sc);
+        }
         break;
     case CT_WRAPTEXT:
         fe_wrap(c->font, c->x, c->y, c->w, c->h, fe_str(c->sid), c->c0);
@@ -637,6 +668,26 @@ void fe_end2d(void) {
     sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
 }
 
+/* transition on of a control (0x4e09e0: the counter runs 512 -> 0 over 64 ticks of the 128 Hz timer = 0.5 s;
+   0x4c8760 moves left/right/up/down by a screen size x counter / 512, 0x4c8840 fades with alpha 255 - counter / 2).
+   The transition off (the old screen's controls leaving before the new one loads) is not done. */
+static void trans_begin(const FeCtl *c) {
+    int kind = (c->flags >> 3) & 7;
+    uint32_t dt = sceKernelGetSystemTimeLow() - s_trans_t0;
+    s_tdx = s_tdy = 0;
+    s_ta = 256;
+    if (!kind || dt >= 500000) return;
+    int k = 512 - (int)(dt * 512 / 500000);   /* 512 .. 0 */
+    switch (kind) {
+    case 1: s_ta = 256 - k / 2; break;
+    case 2: s_tdx = -SW * k / 512; break;
+    case 3: s_tdx = SW * k / 512; break;
+    case 4: s_tdy = -SH * k / 512; break;
+    case 5: s_tdy = SH * k / 512; break;
+    }
+}
+static void trans_end(void) { s_tdx = s_tdy = 0; s_ta = 256; }
+
 void fe_draw(void) {
     s_frame++;
     fe_begin2d();
@@ -645,11 +696,11 @@ void fe_draw(void) {
     draw_img(&s_cur.bg, 0, 0);
     for (int i = 0; i < s_cur.n; i++) {
         const FeCtl *c = &s_cur.c[i];
-        if (c->type != CT_HEADER && fg_visible(c)) draw_ctl(c, i == s_cur.focus);
+        if (c->type != CT_HEADER && fg_visible(c)) { trans_begin(c); draw_ctl(c, i == s_cur.focus); trans_end(); }
     }
     fg_draw_screen(s_cur.name);
     for (int i = 0; i < s_cur.n; i++)
-        if (s_cur.c[i].type == CT_HEADER) draw_ctl(&s_cur.c[i], 0);
+        if (s_cur.c[i].type == CT_HEADER) { trans_begin(&s_cur.c[i]); draw_ctl(&s_cur.c[i], 0); trans_end(); }
     /* help text of the focused control, race and back hints */
     if (s_cur.focus >= 0 && s_cur.c[s_cur.focus].help > 0)
         fe_text(F7, 4, SH - 10, fe_str(s_cur.c[s_cur.focus].help), 0xFFC0C0C0, 0);
@@ -780,6 +831,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_SETBTN || c->type == CT_BAR ||
                     c->type == CT_CHRONSLIDER || c->type == CT_DEADZONE) && fg_step(c->acc, lr)) lr = 0;
+    if (c && lr && c->type == CT_GOTO && !strcmp(c->cb, "CHANGEDECAL")) { fg_step("OwnedCar.DecalNum", lr); lr = 0; }
     if (c && lr && c->type == CT_TAB && flip_tab(lr)) return FE_NONE;   /* on the tab row: flip the page */
     if (lr) move_focus(lr, 0);
     if (ud && !move_focus(0, ud)) cycle_focus(ud);

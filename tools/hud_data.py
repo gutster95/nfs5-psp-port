@@ -5,7 +5,7 @@ Writes into <out>/fe/hud/ (read through the front end's file loader):
                    dials (speedK/speedKN/speedM/speedMN/tach/tachN: style index = shape index, as SPEEDOSTYLE*/
                    TACHSTYLE in the car record +0x300..), needles (needle/needleN tach, needle2/needle2N speedo:
                    NEEDLESTYLE index, shape 5 = centre cap), countdown digits (321go, 321go2), place digits
-                   (congrats2..4), factory portraits (FactoryPeople)
+                   (congrats2..4), factory portraits (FactoryPeople), damage silhouette pieces (car: C1..C6, CarN)
   layout.txt       the default layout (config 0, 640x480): item positions as screen fractions (+0x188.., 11 pairs,
                    order of the globals 0x60c828..0x60c878) and sizes in pixels (+0x94..)
 
@@ -24,7 +24,7 @@ from fe_data import write_image           # noqa: E402
 from refpack import decompress            # noqa: E402
 
 FILES = ('circletach', 'circlefull', 'circleoutline', 'speedK', 'speedKN', 'speedM', 'speedMN', 'tach', 'tachN', 'needle', 'needleN', 'needle2', 'needle2N',
-         '321go', '321go2', 'congrats1', 'congrats2', 'congrats3', 'congrats4', 'FactoryPeople', 'radar')
+         '321go', '321go2', 'congrats1', 'congrats2', 'congrats3', 'congrats4', 'FactoryPeople', 'radar', 'car')
 
 
 def find(root, *parts):

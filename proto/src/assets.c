@@ -254,58 +254,117 @@ void car_free(CarModel *c) {
     memset(c, 0, sizeof(*c));
 }
 
-/* palette of the paintable page with the grey ramp (entries 0..npaint-1) multiplied by the paint colour */
-void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut) {
-    const TexRec *t = NULL;
-    for (int i = 0; i < c->npages; i++)
-        if (c->pages[i]->flags & TEX_PAINT) { t = c->pages[i]; break; }
-    if (!t) return;
-    memcpy(clut, t->pal, 1024);
-    int pr = paint & 255, pg = (paint >> 8) & 255, pb = (paint >> 16) & 255;
-    for (int i = 0; i < t->npaint; i++) {
-        int l = t->pal[i] & 255;
-        /* paint x brightness, lifted 12 % toward white so dark paints keep their shading, plus a highlight boost */
-        int hl = l > 200 ? (l - 200) : 0;
-        int r = (pr * l + (255 - pr) * l * 12 / 100) / 255 + hl;
-        int g = (pg * l + (255 - pg) * l * 12 / 100) / 255 + hl;
-        int b = (pb * l + (255 - pb) * l * 12 / 100) / 255 + hl;
-        if (r > 255) r = 255;
-        if (g > 255) g = 255;
-        if (b > 255) b = 255;
-        clut[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+/* stripe packages (data/cars/packages.bin = CarModel/packages.ini, 0x443760): per package the colour slot 0..3 of
+   each of the 18 colour bands; without the file every band takes colour 1 except 14/15 (colour 4) */
+static uint8_t s_pkg[16][18];
+static int s_npkg;
+void car_packages_load(const char *base) {
+    char p[320];
+    snprintf(p, sizeof(p), "%sdata/cars/packages.bin", base);
+    int n = 0;
+    uint8_t *b = load_blob(p, &n);
+    s_npkg = 0;
+    if (b) {
+        s_npkg = n / 18 > 16 ? 16 : n / 18;
+        memcpy(s_pkg, b, s_npkg * 18);
+        free(b);
     }
-    sceKernelDcacheWritebackRange(clut, 1024);
 }
 
-/* interior colour: the grey ramp times the colour, doubled (the trim page is a mid grey, about 90) */
-void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut) {
+/* race number font (data/cars/decal.fnt = CarModel/RaceDecal.ffn): line height, per digit w, h, x/y offset,
+   advance and 4-bit levels */
+static uint8_t *s_dfont;
+static int s_dfont_n;
+void car_decal_font_load(const char *base) {
+    char p[320];
+    snprintf(p, sizeof(p), "%sdata/cars/decal.fnt", base);
+    free(s_dfont);
+    s_dfont = load_blob(p, &s_dfont_n);
+    if (s_dfont && (s_dfont_n < 88 || memcmp(s_dfont, "NF5D", 4))) { free(s_dfont); s_dfont = NULL; }
+}
+
+/* race number texture (0x444c80, racedecal branch): the light grey field (232) with the number centred in it,
+   "0%d" below 10, in RaceDecal.ffn; on a body colour with HSV value >= 190 (0x443ca0 -> +0xaa) black with a white
+   outline, else white with a black outline. 128 x 64, 8-bit swizzled, the field (fw x fh) at the top left. The
+   font's levels: 1..3 the outline/shadow, 9+ the number (between: blended). free() the result. */
+TexRec *car_decal_make(int num, uint32_t body, int fw, int fh) {
+    if (!s_dfont || num < 0) return NULL;
+    enum { W = 128, H = 64 };
+    TexRec *t = memalign(16, sizeof(TexRec) + W * H);
+    if (!t) return NULL;
+    memset(t, 0, sizeof(TexRec));
+    t->w = W;
+    t->h = H;
+    int r = body & 255, g = (body >> 8) & 255, b = (body >> 16) & 255;
+    int v = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    uint32_t fill = v < 190 ? 0xFFFFFFFFu : 0xFF000000u, edge = v < 190 ? 0xFF000000u : 0xFFFFFFFFu;
+    for (int i = 0; i < 16; i++) {
+        int k = i >= 9 ? 256 : i <= 3 ? 0 : (i - 3) * 256 / 6;
+        uint32_t c = 0xFF000000u;
+        for (int sh = 0; sh < 24; sh += 8) {
+            int a = (edge >> sh) & 255, z = (fill >> sh) & 255;
+            c |= (uint32_t)((a * (256 - k) + z * k) >> 8) << sh;
+        }
+        t->pal[i] = c;
+    }
+    t->pal[16] = 0xFFE8E8E8u;
+    static uint8_t lin[W * H];
+    memset(lin, 16, sizeof(lin));
+    char txt[8];
+    snprintf(txt, sizeof(txt), num < 10 ? "0%d" : "%d", num % 100);
+    int line = s_dfont[4] | s_dfont[5] << 8, tw = 0;
+    const uint8_t *rec = s_dfont + 8, *bits[10];
+    const uint8_t *q = s_dfont + 8 + 80;
+    for (int d = 0; d < 10; d++) { bits[d] = q; q += rec[d * 8] * rec[d * 8 + 1]; }
+    if (q > s_dfont + s_dfont_n) { free(t); return NULL; }
+    for (const char *c = txt; *c; c++) tw += rec[(*c - '0') * 8 + 4];
+    int x = (fw - tw) / 2, y = (fh - line) / 2;
+    for (const char *c = txt; *c; c++) {
+        const uint8_t *e = rec + (*c - '0') * 8;
+        int gw = e[0], gh = e[1], gx = x + (int8_t)e[2], gy = y + (int8_t)e[3];
+        for (int j = 0; j < gh; j++)
+            for (int i = 0; i < gw; i++) {
+                int px = gx + i, py = gy + j, lv = bits[*c - '0'][j * gw + i];
+                if (lv && px >= 0 && py >= 0 && px < fw && py < fh) lin[py * W + px] = (uint8_t)lv;
+            }
+        x += e[4];
+    }
+    uint8_t *o = (uint8_t *)t + sizeof(TexRec);   /* swizzled: 16-byte x 8-row blocks */
+    for (int yy = 0; yy < H; yy++)
+        for (int xx = 0; xx < W; xx++)
+            o[((yy >> 3) * (W / 16) + (xx >> 4)) * 128 + (yy & 7) * 16 + (xx & 15)] = lin[yy * W + xx];
+    sceKernelDcacheWritebackRange(t, sizeof(TexRec) + W * H);
+    return t;
+}
+
+/* the car's paint palette (page compositor 0x444130 with the band colours of 0x443db0): every ramp of the shared
+   paint palette is a colour band group (convert.py RAMP_LEVELS: group 0 = the bands that always take colour 1,
+   then bands 1, 5, 6, 7, 12 and 14/15); entry = band colour x grey / 256. col: colours 1..4 (0xBBGGRR: body,
+   stripe 1, stripe 2, interior), pkg: OwnedCar.PackageNum (0 = package1, no stripes). A .tpg style with stripe=1
+   paints band 6 in colour 2 (0x437b00). Files with the old single ramp take colour 1 only. */
+void car_make_clut(const CarModel *c, const uint32_t *col, int pkg, uint32_t *clut) {
     const TexRec *t = NULL;
     for (int i = 0; i < c->npages; i++)
         if (c->pages[i]->flags & TEX_PAINT) { t = c->pages[i]; break; }
     if (!t) return;
     memcpy(clut, t->pal, 1024);
-    int cr = colour & 255, cg = (colour >> 8) & 255, cb = (colour >> 16) & 255;
-    /* PC screenshot (Boxster, red 984141): a deep red on the grey trim -> the colour's saturation x1.5 and the
-       ramp scaled by 1/240 (the trim greys are light, around 200) */
-    {
-        int y = (cr + cg + cb) / 3;
-        cr = y + (cr - y) * 3 / 2; cg = y + (cg - y) * 3 / 2; cb = y + (cb - y) * 3 / 2;
-        cr = cr < 0 ? 0 : cr > 255 ? 255 : cr;
-        cg = cg < 0 ? 0 : cg > 255 ? 255 : cg;
-        cb = cb < 0 ? 0 : cb > 255 ? 255 : cb;
-    }
-    for (int i = 0; i < t->npaint; i++) {
-        int l = t->pal[i] & 255;
-        int r = cr * l / 240, g = cg * l / 240, b = cb * l / 240;
-        /* near white (gauge faces, chrome highlights on the same pages) keeps its grey */
-        int w = l <= 232 ? 256 : l >= 250 ? 0 : (250 - l) * 256 / 18;
-        r = (r * w + l * (256 - w)) >> 8;
-        g = (g * w + l * (256 - w)) >> 8;
-        b = (b * w + l * (256 - w)) >> 8;
-        if (r > 255) r = 255;
-        if (g > 255) g = 255;
-        if (b > 255) b = 255;
-        clut[i] = 0xFF000000u | (b << 16) | (g << 8) | r;
+    uint32_t layout = t->pad[1];
+    static const uint8_t band[7] = {3, 1, 5, 6, 7, 12, 14};
+    int o = 0;
+    for (int g = 0; g < 7; g++) {
+        int n = (layout & 0x80000000u) ? (int)(g ? (layout >> 8) & 255 : layout & 255) : (g ? 0 : t->npaint);
+        int slot = 0;
+        if (g && (layout & 0x80000000u)) {
+            slot = pkg >= 0 && pkg < s_npkg ? s_pkg[pkg][band[g]] & 3 : (band[g] == 14 ? 3 : 0);
+            if (g == 3 && (layout & 0x10000)) slot = 1;
+        }
+        uint32_t cc = col[slot];
+        int cr = cc & 255, cg = (cc >> 8) & 255, cb = (cc >> 16) & 255;
+        for (int i = 0; i < n && o + i < 256; i++) {
+            int l = t->pal[o + i] & 255;
+            clut[o + i] = 0xFF000000u | ((cb * l >> 8) << 16) | ((cg * l >> 8) << 8) | (cr * l >> 8);
+        }
+        o += n;
     }
     sceKernelDcacheWritebackRange(clut, 1024);
 }

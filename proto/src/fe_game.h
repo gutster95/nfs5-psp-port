@@ -54,7 +54,15 @@ int fg_car_year(int i);
 int fg_car_price(int i);
 int fg_car_colours(int i);
 uint32_t fg_car_interior_rgb(int i, int k); /* interior colour option k (GE order) */
+int fg_race_number(int interior);   /* OwnedCar interior bits 8..15: race number + 1 -> -1 (none) .. 99 */
 extern int g_player_interior;               /* career: the player's interior option (-1 = first) */
+extern int g_player_pcode;                  /* career: the owned car's paint code (-1 = from the colour), see fg_livery */
+/* livery of catalogue car cat (colours 1..4 for car_make_clut, stripe package): body = rgb; stripe colours from the
+   catalogue colour entry whose body colour is rgb (or the paint code's choices), interior colour entry `interior`.
+   Paint code (OwnedCar.paint): body entry | (stripe 1 entry + 1) << 8 | (stripe 2 entry + 1) << 16 | package << 24 */
+void fg_livery(int cat, uint32_t rgb, int pcode, int interior, uint32_t col[4], int *pkg);
+void fg_car3d_hint(int pcode, int interior);   /* career: paint code / interior of the car a 3D control shows */
+uint32_t fg_car_stripe_rgb(int cat, int k, int which);   /* which 1/2: stripe colour of colour entry k */
 uint32_t fg_car_colour_rgb(int i, int k);   /* body colour of paint option k, GE order (R | G << 8 | B << 16) */
 const char *fg_trk_name(int i);
 int fg_trk_title(int i);
@@ -86,6 +94,7 @@ void career_draw_screen(const char *screen);
 int career_goto(const char *dest);
 const char *career_car3d(const char *acc);
 int career_car3d_cat(const char *acc, uint32_t *paint);   /* -2 = not this control */
+int career_dealer_row(const char *acc, int *idx, int *n);   /* dealer room row position, 0 = not a dealer list */
 int career_colour(const char *acc, uint32_t *rgb);          /* a goto button without callback; -1 = stay */
 const char *career_player_name(void);
 int career_driver_sid(int idx);
@@ -94,6 +103,9 @@ typedef struct {
     int track, direction, laps, n;
     int cat[8], driver[8];
     uint32_t paint[8];
+    uint32_t stripe[8][2];         /* stripe colours 1/2 per participant when has_stripe & 1 */
+    uint32_t intc[8];              /* interior colour when has_stripe & 2 */
+    uint8_t has_stripe[8];
     float zone[10];     /* the player's car damage carried over */
     const uint8_t *parts[8][20];   /* installed parts per participant (nfs5.prt records) */
     int nparts[8];

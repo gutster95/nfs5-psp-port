@@ -56,11 +56,14 @@ typedef struct { uint32_t first, count; int16_t page; uint16_t flags; uint8_t pa
 /* CUTOUT: rims (alpha test only for them); PAINT: material uses a CarExt* shader -> paint CLUT;
    WINDOW: CarWindow glass (left out in the driver's view) */
 enum { BATCH_BLEND = 2, BATCH_PAINT = 4, BATCH_CUTOUT = 8, BATCH_WINDOW = 32, BATCH_ROOF_UP = 64, BATCH_ROOF_DOWN = 128,
-       BATCH_DRIVER = 256, BATCH_HANDS = 512, BATCH_INTERIOR = 1024, BATCH_ENV = 2048 };
+       BATCH_DRIVER = 256, BATCH_HANDS = 512, BATCH_INTERIOR = 1024, BATCH_ENV = 2048,
+       BATCH_DECAL = 0x4000 };
+/* DECAL: race number plate (slot 10 type 1 articles), drawn with the car instance's number texture
+   (car_decal_make; UVs in its 128 x 64 space) or left out; pad2 = field width | height << 16 */
 /* ENV: CarExtEnv / CarWindow batch of LOD 0/1 with a sphere-map reflection pass (R3DSpecularTextureLayer 0x445520):
    slot (flags >> 12) & 3 = carcmn.fsh SPC1..3, pad2 = first vertex in CarModel.env */
 typedef struct { int8_t n[3], pad; float x, y, z; } EnvVert;   /* GU_NORMAL_8BIT | GU_VERTEX_32BITF */
-/* INTERIOR: CarInt material, its grey pixels take the interior colour (CarInst.iclut) */
+/* INTERIOR: unused since 2026-12-12 (the interior colour is colour 4 of the car's paint bands) */
 /* cockpit set: DRIVER = body, head, arms, legs (seen from outside, not from the driver's eye); HANDS = the detailed
    hands of the driver's view, one copy per steering frame (Batch.pad[0] = frame + 1) */
 /* ROOF_UP / ROOF_DOWN: convertible top up (soft top) / down (folded top), drawn by the CarInst's roof state */
@@ -91,12 +94,12 @@ typedef struct {
 typedef struct {
     const CarModel *model;
     const uint32_t *clut;          /* paint palette for the paintable page (256 entries) or 0 */
-    const uint32_t *iclut;         /* interior colour palette (BATCH_INTERIOR batches) or 0 */
     float m[16];                   /* model matrix, column major */
     float wm[4][16];               /* wheel matrices (batch part 1..4: FL FR RL RR) */
     const Vert *dverts;            /* deformed copy of the first ndeform vertices (damage) or 0 */
     const EnvVert *denv;           /* its reflection stream (with dverts) or 0 */
     int roof_down;                 /* convertible with the top down: folded top, and the cockpit is drawn (LOD 0/1) */
+    const TexRec *decal;           /* race number texture or 0 (no number: plates left out) */
 } CarInst;
 
 typedef struct {
@@ -154,13 +157,19 @@ int track_cells(Track *t);   /* (re)build the culling cells; returns the cell co
 int track_grow(Track *t, int add_groups, int add_verts);
 int car_load(CarModel *c, const char *path);
 void car_free(CarModel *c);
-void car_make_clut(const CarModel *c, uint32_t paint, uint32_t *clut);
-void car_make_iclut(const CarModel *c, uint32_t colour, uint32_t *clut);   /* interior colour (x2 modulation) */
+void car_packages_load(const char *base);
+void car_make_clut(const CarModel *c, const uint32_t *col, int pkg, uint32_t *clut);   /* col: colours 1..4 */
+void car_decal_font_load(const char *base);
+TexRec *car_decal_make(int num, uint32_t body, int fw, int fh);   /* body 0xBBGGRR; NULL: no number */
+static inline int car_decal_size(const CarModel *c, int *fw, int *fh) {   /* field size of the plates, 0: none */
+    for (int i = 0; i < c->nbatches; i++)
+        if (c->batches[i].flags & BATCH_DECAL) { *fw = c->batches[i].pad2 & 0xFFFF; *fh = c->batches[i].pad2 >> 16; return 1; }
+    return 0;
+}
 /* palette for batch b: the paint / interior CLUT when the batch and its page take it, else 0 (page palette) */
-static inline const uint32_t *batch_clut(const TexRec *t, unsigned flags, const uint32_t *clut, const uint32_t *iclut) {
+static inline const uint32_t *batch_clut(const TexRec *t, unsigned flags, const uint32_t *clut) {
     if (!t || !(t->flags & TEX_PAINT)) return 0;
     if (flags & BATCH_PAINT) return clut;
-    if (flags & BATCH_INTERIOR) return iclut;   /* the original tints the whole trim (PC screenshot: Boxster red) */
     return 0;
 }
 void path_at(const Track *t, float s, float *pos, float *fwd);

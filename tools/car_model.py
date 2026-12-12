@@ -119,12 +119,50 @@ def _image_wanted(tpg, fileno, img, style):
     return False
 
 
-def texture_pages(d, tpg, style, root=None):
+def race_decal(d, tpg, root=None):
+    """The race number field: (x, y, w, h) on its page of the image a `.tpg` marks racedecal=1 (decr, 72 x 48, light
+    grey), or None. The original draws the number into it with CarModel/RaceDecal.ffn (0x444c80); the field is shown
+    by the slot 10 type 1 articles (DecalDoorL/R, DecalHoodR) whose UVs cover it."""
+    fsh = _fsh_entries(d)
+    for f in range(1, int(tpg['header'].get('numfiles', 0)) + 1):
+        blob = _fsh_blob(d, fsh, root, tpg, f)
+        if blob is None:
+            continue
+        det = tpg[f'file{f}.details'] if tpg.has_section(f'file{f}.details') else {}
+        for name, x, y, arr in _fsh_images(blob):
+            sec = f'file{f}.{name.strip()}'
+            if tpg.has_section(sec) and tpg[sec].get('racedecal', '0') != '0':
+                return (x + int(det.get('offsetx', 0)), y + int(det.get('offsety', 0)), arr.shape[1], arr.shape[0])
+    return None
+
+
+def decal_articles(d):
+    """slot 10 type 1 articles (the race number plates)"""
+    out = []
+    for name, ents in m.articles(d):
+        bi = m.base_info(d, ents)
+        if bi is not None and bi[0] == 10 and bi[1] == 1 and bi[2] in EXTERIOR_FLAGS:
+            out.append((name, ents))
+    return out
+
+
+def alpha_bands(alpha):
+    """colour band per pixel from the image alpha, as the original's page compositor 0x444130 reads it:
+    q = (a + 1) * 20 >> 8; q 0 / 10 / 20 (a < 12, 127..139, >= 243) keep the pixel, else band 18 - q (q < 10) or
+    19 - q. 255 = not painted."""
+    q = ((alpha.astype(np.int32) + 1) * 20) >> 8
+    b = np.where(q < 10, 18 - q, 19 - q)
+    return np.where(np.isin(q, (0, 10, 20)), 255, b).astype(np.uint8)
+
+
+def texture_pages(d, tpg, style, root=None, bands=None):
     """page index (0-based) -> RGBA array; pages without an embedded FSH are missing.
     Several files may share a page (they are composited). A "mirror" page (tpg sourcetpage; fileN.details mirror=1,
     mirroroffsetx/y = 0) is an unflipped copy of its source page for the other side of the car (presumably so each
     side can carry its own damage). Verified on the 993: with the copy, 0 % of the mirror-page triangles sample
-    empty atlas space; with a horizontal flip 5 % do and the roof shows the windscreen-frame strip."""
+    empty atlas space; with a horizontal flip 5 % do and the roof shows the windscreen-frame strip.
+    bands: a dict that receives page -> colour band map (uint8, 255 = unpainted) of the images the .tpg does not
+    exclude with tint=0 (the original recolours those pixels: band colour x the pixel's red channel / 256)."""
     fsh = _fsh_entries(d)
     hdr = tpg['header']
     avail = {}
@@ -147,6 +185,7 @@ def texture_pages(d, tpg, style, root=None):
         pg = pages[p]
         if pg['img'] is None:
             pg['img'] = np.zeros((pg['h'], pg['w'], 4), np.uint8)
+            pg['bands'] = np.full((pg['h'], pg['w']), 255, np.uint8)
         canvas = pg['img']
         ox, oy = int(det.get('offsetx', 0)), int(det.get('offsety', 0))
         for name, x, y, arr in _fsh_images(blob):
@@ -159,11 +198,19 @@ def texture_pages(d, tpg, style, root=None):
             h = min(h, pg['h'] - y)
             if w > 0 and h > 0:
                 canvas[y:y + h, x:x + w] = arr[:h, :w]
+                sec = f'file{f}.{name.strip()}'
+                tinted = not (tpg.has_section(sec) and tpg[sec].get('tint', '1') == '0')
+                pg['bands'][y:y + h, x:x + w] = alpha_bands(arr[:h, :w, 3]) if tinted else 255
                 pg['rects'].append((x, y, w, h))
     for p, pg in pages.items():
         if pg['img'] is None and pg['src'] and pages[pg['src']]['img'] is not None:
             pg['img'] = pages[pg['src']]['img'].copy()
+            pg['bands'] = pages[pg['src']]['bands'].copy()
             pg['copy_of'] = pg['src']
+    if bands is not None:
+        for p, pg in pages.items():
+            if pg['img'] is not None:
+                bands[p - 1] = pg['bands']
     return {p - 1: pg['img'] for p, pg in pages.items() if pg['img'] is not None}
 
 
