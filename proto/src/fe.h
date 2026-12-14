@@ -51,6 +51,7 @@ void fe_img_quad(const FeImg *im, const float p[8], uint32_t abgr);
 /* 2D drawing helpers (also used by fe_game.c, race.c); fe_begin2d/fe_end2d wrap 2D drawing inside a 3D frame */
 void fe_begin2d(void);
 void fe_end2d(void);
+int fe_text_fit(int font, int x, int y, const char *s, uint32_t c, int align, int maxw);   /* squeezed into maxw */
 void fe_rect(int x, int y, int w, int h, uint32_t abgr);
 void fe_line(int x0, int y0, int x1, int y1, uint32_t abgr);
 int fe_text(int font, int x, int y, const char *s, uint32_t abgr, int align);   /* returns width */
@@ -58,8 +59,6 @@ int fe_text_width(int font, const char *s);
 int fe_wrap(int font, int x, int y, int w, int h, const char *s, uint32_t abgr); /* word wrap, returns lines */
 int fe_font_line(int font);
 
-/* option pages: hide what has no meaning on the PSP (options.c), called when a screen is loaded */
-void options_filter(const char *screen, FeCtl *c, int n);
 
 /* bindings, implemented by fe_game.c */
 int fg_text(const char *acc, char *out, int n);

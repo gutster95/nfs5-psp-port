@@ -841,6 +841,7 @@ typedef struct {
     int camlog;         /* write camlog.txt: the player's pose and the camera of every frame */
     char profile[16];   /* mode fe: load this Evolution profile first */
     char fescreen[32];  /* mode fe: open this screen first (test of a screen without a key path) */
+    int fescreens;      /* mode fe: open every screen named in fescreens.txt in turn, shot_s_<name>.bmp each */
     char fetrack[32];   /* mode fe: preset the quick race track (nfs5.trk name) and laps */
     int felaps, fekoopp;
     int fereplay;       /* mode fe: after a forced finish, view the replay (screenshots) and save it */
@@ -873,6 +874,7 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "difficulty ", 11)) a->difficulty = atoi(line + 11);
         else if (!strncmp(line, "fetrack ", 8)) strncpy(a->fetrack, line + 8, 31);
         else if (!strncmp(line, "fescreen ", 9)) strncpy(a->fescreen, line + 9, 31);
+        else if (!strncmp(line, "fescreens ", 10)) a->fescreens = atoi(line + 10);
         else if (!strncmp(line, "profile ", 8)) strncpy(a->profile, line + 8, 15);
         else if (!strncmp(line, "roof ", 5)) a->roof = atoi(line + 5);
         else if (!strncmp(line, "rearview ", 9)) a->rearview = atoi(line + 9);
@@ -2935,10 +2937,38 @@ int main(int argc, char **argv) {
     int kpos = 0, kwait = 30, nshot = 0;
     unsigned int old = PSP_CTRL_CROSS;
     int fb = 0;
+    /* screen sweep (autotest fescreens 1): fescreens.txt lists screen names, each shown for 50 frames */
+    char *scr_list = NULL, *scr_next = NULL, scr_cur[32] = "";
+    int scr_wait = 0;
+    if (keys && at.fescreens) {
+        char sp[320];
+        make_path(sp, sizeof(sp), "fescreens.txt");
+        FILE *sf = fopen(sp, "rb");
+        if (sf) {
+            fseek(sf, 0, SEEK_END); int sn = ftell(sf); fseek(sf, 0, SEEK_SET);
+            scr_list = malloc(sn + 1);
+            if (scr_list) { sn = fread(scr_list, 1, sn, sf); scr_list[sn] = 0; scr_next = scr_list; }
+            fclose(sf);
+        }
+    }
     for (;;) {
         SceCtrlData pad;
         sceCtrlReadBufferPositive(&pad, 1);
-        if (keys) {   /* scripted input: one key every 10 frames */
+        if (scr_next) {   /* screen sweep: no input; shoot the shown screen, then open the next */
+            pad.Buttons = 0;
+            if (scr_wait > 0) scr_wait--;
+            else {
+                if (scr_cur[0]) { char nm[48]; snprintf(nm, sizeof(nm), "shot_s_%s.bmp", scr_cur); save_bmp(nm, fb); }
+                while (*scr_next == '\r' || *scr_next == '\n' || *scr_next == ' ') scr_next++;
+                if (!*scr_next) break;
+                int l = strcspn(scr_next, "\r\n ");
+                snprintf(scr_cur, sizeof(scr_cur), "%.*s", l < 31 ? l : 31, scr_next);
+                scr_next += l;
+                fe_reset(scr_cur);
+                if (fres) { fprintf(fres, "screen %s focus %s\n", fe_screen(), fe_focus_info()); fflush(fres); }
+                scr_wait = 50;
+            }
+        } else if (keys) {   /* scripted input: one key every 10 frames */
             pad.Buttons = 0;
             if (kwait > 0) kwait--;
             else if (!keys[kpos]) break;

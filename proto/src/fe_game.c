@@ -414,11 +414,15 @@ int fg_step(const char *acc, int d) {
 }
 
 /* list boxes: test drive locations (Track1.Track as a ListBox: the quick race tracks) */
-float fg_list_col(const char *acc, int k) {
+float fg_list_col(const char *acc, int k) {   /* < 0: left-aligned at the list's left edge */
     /* Track.Records: the trackrecords.lay column labels PLAYER / CAR / TIME (x 236 / 343 / 434 of the list 177..465) */
     if (acc_is(acc, "Track.Records")) { static const float c[3] = {0.205f, 0.576f, 0.892f}; return c[k % 3]; }
     /* advancedrepair.lay: part name, then DAMAGE / COST at x 520 of the list 101..~540 */
-    if (acc_is(acc, "Parts.OwnedDamageRepairList") || acc_is(acc, "Parts.RepairShoppingList")) return k ? 0.95f : 0.4f;
+    if (acc_is(acc, "Parts.OwnedDamageRepairList") || acc_is(acc, "Parts.RepairShoppingList")) return k ? 0.95f : -1.0f;
+    /* parts.lay: part name from the left, COST at x 492 of the list 102..539 */
+    if (acc_is(acc, "Parts.AllParts") || acc_is(acc, "Parts.ShoppingList")) return k ? 0.892f : -1.0f;
+    /* usedcars parts view: PART INVENTORY from the left, DAMAGE at x 487 of the list 101..539 */
+    if (acc_is(acc, "Parts.UsedDamageList")) return k ? 0.881f : -1.0f;
     return (k + 0.5f) / 3.0f;
 }
 
@@ -766,6 +770,27 @@ void fg_draw_ctl(const FeCtl *c, int focused) {
             car3d_draw(s_base, fg_car_model(cat), fg_car_style(cat), paint, c->x, c->y, c->w, c->h,
                        (frame++ % 720) * (3.14159265f / 360.0f));
         }
+        break;
+    }
+    case CT_CARLOGO: {   /* the model's script logo (0x4c1949 / 0x4c1b70): FEData/Art/Finallogos<n>, pair +0x1f6 */
+        if (!c->acc[0]) break;
+        uint32_t paint;
+        const uint8_t *r = fg_car(car3d_cat_of(c, &paint));
+        if (!r || strncasecmp((const char *)r + 0x147, "finallogos", 10)) break;
+        int f = r[0x147 + 10] == '2', i = *(const int16_t *)(r + 0x1f6);
+        static FeImg logo[2][32];
+        static uint8_t tried[2][32];
+        if (i < 0 || i >= 32) break;
+        if (!tried[f][i]) {
+            char rel[32];
+            snprintf(rel, sizeof(rel), "logo/%d_%d.img", f + 1, i);
+            fe_img_load(&logo[f][i], rel);
+            tried[f][i] = 1;
+        }
+        const FeImg *im = &logo[f][i];
+        if (!im->px) break;
+        int x = c->align == 1 ? c->x - im->w / 2 : c->align == 2 ? c->x - im->w : c->x;
+        fe_img_draw(im, x, c->y + (c->h - im->h) / 2, im->w, im->h, 0xFFFFFFFF);
         break;
     }
     case CT_COLORBOX:

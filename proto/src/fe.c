@@ -12,6 +12,7 @@
 #include <string.h>
 #include <malloc.h>
 #include "fe.h"
+const char *career_player_name(void);   /* career.c */
 
 #define SW 480
 #define SH 272
@@ -125,30 +126,66 @@ static void bind_font(const Font *f) {
     sceGuTexFilter(GU_NEAREST, GU_NEAREST);
 }
 
+static int s_frame;   /* frames drawn (animations, scrolling text) */
+static int s_fitw;   /* fe_text_fit: the width the next text must fit in (0 = any) */
+
+/* text squeezed into maxw where it is wider: first 1 px less tracking, then narrower glyphs (filtered) down to
+   75 %; our smallest font is wider than the PC's condensed Univers on a 480-pixel screen. Returns the width drawn. */
+int fe_text_fit(int font, int x, int y, const char *s, uint32_t c, int align, int maxw) {
+    s_fitw = maxw > 0 ? maxw : 0;
+    int w = fe_text(font, x, y, s, c, align);
+    s_fitw = 0;
+    return w;
+}
+
 int fe_text(int font, int x, int y, const char *s, uint32_t c, int align) {
     x += s_tdx; y += s_tdy; c = tcol(c);
     if (font < 0 || font >= NFONT || !s_font[font].tex || !*s || !(c >> 24)) return 0;
     const Font *f = &s_font[font];
-    int w = fe_text_width(font, s);
+    int w = fe_text_width(font, s), trk = 0, len = strlen(s);
+    float sc = 1.0f;
+    if (s_fitw && w > s_fitw && len > 1) {
+        trk = 1;
+        int w1 = w - (len - 1);
+        if (w1 > s_fitw) { sc = (float)s_fitw / w1; if (sc < 0.75f) sc = 0.75f; }
+        w = (int)(w1 * sc + 0.5f);
+    }
+    int clip = s_fitw && w > s_fitw;   /* still too wide: clipped to its room, running back and forth */
+    if (clip) {
+        int cx = align == 2 ? x - s_fitw : align == 1 ? x - s_fitw / 2 : x, over = w - s_fitw;
+        int t = s_frame % (120 + over * 4 + 120 + over * 4);   /* hold 2 s, run 15 px/s, hold, back */
+        int off = t < 120 ? 0 : t < 120 + over * 4 ? (t - 120) / 4 : t < 240 + over * 4 ? over : over - (t - 240 - over * 4) / 4;
+        sceGuScissor(cx < 0 ? 0 : cx, 0, cx + s_fitw, 272);
+        x = cx - off;
+        align = 0;
+    }
     if (align == 2) x -= w;
     else if (align == 1) x -= w / 2;
+    if (!s_tdx && w < 476 && !clip) {   /* our fonts are wider than the PC's on a smaller screen: keep text on screen */
+        if (x < 2) x = 2;
+        else if (x + w > 478) x = 478 - w;
+    }
     int n = 0;
     for (const char *p = s; *p; p++) if (f->g[(uint8_t)*p].w) n++;
     if (!n) return w;
     TV *v = sceGuGetMemory(n * 2 * sizeof(TV));
-    int k = 0, px = x;
+    int k = 0;
+    float px = x;
     for (; *s; s++) {
         const Glyph *g = &f->g[(uint8_t)*s];
         if (g->w) {
             TV *a = &v[k * 2], *b = a + 1;
-            a->u = g->x; a->v = g->y; a->c = c; a->x = px + g->xo; a->y = y + g->yo; a->z = 0;
-            b->u = g->x + g->w; b->v = g->y + g->h; b->c = c; b->x = a->x + g->w; b->y = a->y + g->h; b->z = 0;
+            int gx = (int)(px + g->xo * sc + 0.5f);
+            a->u = g->x; a->v = g->y; a->c = c; a->x = gx; a->y = y + g->yo; a->z = 0;
+            b->u = g->x + g->w; b->v = g->y + g->h; b->c = c; b->x = gx + (int)(g->w * sc + 0.5f); b->y = a->y + g->h; b->z = 0;
             k++;
         }
-        px += g->adv;
+        px += (g->adv - trk) * sc;
     }
     bind_font(f);
+    if (sc < 1.0f) sceGuTexFilter(GU_LINEAR, GU_LINEAR);
     sceGuDrawArray(GU_SPRITES, GU_TEXTURE_16BIT | GU_COLOR_8888 | GU_VERTEX_16BIT | GU_TRANSFORM_2D, k * 2, 0, v);
+    if (clip) { sceGuScissor(0, 0, 480, 272); return s_fitw; }
     return w;
 }
 
@@ -309,7 +346,6 @@ static int s_depth;
 static Screen s_cur;
 static char s_msg[512];
 static char s_confirm[24];   /* a yes/no popup: callback run on X */
-static int s_frame;
 
 static int focusable(const FeCtl *c) {
     if (!fg_visible(c)) return 0;
@@ -317,6 +353,8 @@ static int focusable(const FeCtl *c) {
     case CT_GOTO: case CT_COMBO: case CT_COLORBOX: case CT_LIST: case CT_BOTTOMBTN: case CT_CHECK: case CT_TAB:
     case CT_SETBTN: case CT_SETSLIDER: case CT_INPUT: case CT_CAMSEL: case CT_CAMPIC: case CT_CHRONICON: case CT_CHRONSLIDER: case CT_CHRONBOX:
         return fg_enabled(c);
+    case CT_DRIVERPIC:   /* createplayer's driver choice */
+        return c->ex[1] != 0;
     case CT_DEADZONE:   /* the stick rows (see stick_rows) */
         return c->acc[0] != 0;
     case CT_BAR:   /* level bars of the options (left/right change them) */
@@ -330,51 +368,6 @@ static void unload(Screen *s) {
     free(s->c);
     free(s->bg.blob);
     memset(s, 0, sizeof(*s));
-}
-
-/* the deadzone page (8 axis rows of a PC controller) shows the PSP stick options instead: the first three rows
-   (top down) become steering sensitivity, steering dead zone and pedal dead zone (Stick.Row0..2, options.c); the
-   other rows and their labels are hidden */
-static void stick_rows(Screen *s) {
-    static const char *names[3] = {"steering sensitivity", "steering dead zone", "pedal dead zone"};
-    for (int i = 0; i < s->n; i++) {
-        FeCtl *c = &s->c[i];
-        if (c->type != CT_DEADZONE) continue;
-        int row = 0;
-        for (int j = 0; j < s->n; j++) if (s->c[j].type == CT_DEADZONE && s->c[j].y < c->y) row++;
-        for (int j = 0; j < s->n; j++) {
-            FeCtl *l = &s->c[j];
-            if (l->type != CT_LABEL || l->x >= c->x || l->y < c->y - 1 || l->y > c->y + 1) continue;
-            if (row < 3) { l->sid = -1; snprintf(l->acc, sizeof(l->acc), "%s", names[row]); }
-            else l->type = 0;
-        }
-        if (row < 3) snprintf(c->acc, sizeof(c->acc), "Stick.Row%d", row);
-        else c->type = 0;
-    }
-}
-
-/* slider bars (x, y, w, h; deadzone / volume rows, at most 14 pixels high; combo columns smear) that no control covers any more: each pixel column of the rect (+2 around) takes the
-   background pixel just above it, so the bars of hidden option rows disappear into the page */
-static void patch_hidden_rows(Screen *s, short (*rc)[4], int nr) {
-    Img *im = &s->bg;
-    if (!im->px || !(im->flags & 1)) return;
-    int changed = 0;
-    for (int r = 0; r < nr; r++) {
-        int x0 = rc[r][0] - 2, y0 = rc[r][1] - 2, x1 = rc[r][0] + rc[r][2] + 2, y1 = rc[r][1] + rc[r][3] + 2, used = 0;
-        for (int i = 0; i < s->n && !used; i++) {
-            const FeCtl *c = &s->c[i];
-            if (!c->type || c->type == CT_TAB || c->type == CT_LABEL) continue;
-            used = c->x < x1 && c->x + c->w > x0 && c->y < y1 && c->y + c->h > y0;
-        }
-        if (used || y0 < 1) continue;
-        if (x0 < 0) x0 = 0;
-        if (x1 > im->w) x1 = im->w;
-        if (y1 > im->h) y1 = im->h;
-        for (int y = y0; y < y1; y++)
-            memcpy(im->px + (size_t)y * im->bw + x0, im->px + (size_t)(y0 - 1) * im->bw + x0, (size_t)(x1 - x0));
-        changed = 1;
-    }
-    if (changed) sceKernelDcacheWritebackRange(im->px, (unsigned)im->bw * im->h);
 }
 
 static int s_wrap_t0;   /* frame the screen opened (scrolling briefing text starts there) */
@@ -401,18 +394,9 @@ static int load_screen(Screen *s, const char *name) {
     s->c = malloc(cnt * sizeof(FeCtl) + 1);
     memcpy(s->c, d + 64, cnt * sizeof(FeCtl));
     free(d);
-    /* option pages: the rows hidden for the PSP leave empty bars in the background; remember the control rects */
-    int nr = 0, opt = !strncmp(name, "opt_", 4);
-    short (*rc)[4] = opt ? malloc(sizeof(short[4]) * (s->n + 1)) : NULL;
-    if (rc)
-        for (int i = 0; i < s->n; i++)
-            if ((s->c[i].type == CT_DEADZONE || s->c[i].type == CT_SETSLIDER || s->c[i].type == CT_BAR || s->c[i].type == CT_SETBTN) && s->c[i].h <= 16)
-                { rc[nr][0] = s->c[i].x; rc[nr][1] = s->c[i].y; rc[nr][2] = s->c[i].w; rc[nr][3] = s->c[i].h; nr++; }
-    stick_rows(s);
-    options_filter(s->name, s->c, s->n);
+    /* (the option pages come trimmed for the PSP from tools/fe_data.psp_options) */
     snprintf(rel, sizeof(rel), "lay/%s.bg", name);
     load_img(&s->bg, rel);
-    if (rc) { patch_hidden_rows(s, rc, nr); free(rc); }
     if (s->flags & 4) {   /* option pages: the top tab labels keep 12 px between them (our font is wider than
                              the PC's: "graphics" ran into "display", user 2026-12-11) */
         int prev = -1;
@@ -420,7 +404,7 @@ static int load_screen(Screen *s, const char *name) {
             int best = -1;
             for (int i = 0; i < s->n; i++) {
                 const FeCtl *t = &s->c[i];
-                if (t->type != CT_TAB || t->y > 4) continue;
+                if (t->type != CT_TAB || t->y > 4 || (t->flags & 0x40)) continue;   /* wedges keep their places */
                 if (prev >= 0 && (t->x < s->c[prev].x || (t->x == s->c[prev].x && i <= prev))) continue;
                 if (best < 0 || t->x < s->c[best].x) best = i;
             }
@@ -501,7 +485,8 @@ static void draw_ctl(const FeCtl *c, int focused) {
     int en = fg_enabled(c);
     switch (c->type) {
     case CT_LABEL:
-        fe_text(c->font, c->x, c->y, c->sid >= 0 ? fe_str(c->sid) : c->acc, c->c0, c->align);
+        /* ex[3] = room to the next control on the row (fe_data.py label_room) */
+        fe_text_fit(c->font, c->x, c->y, c->sid >= 0 ? fe_str(c->sid) : c->acc, c->c0, c->align, c->ex[3]);
         break;
     case CT_HEADER:
         fe_text(F10, c->x, c->y, fe_str(c->sid), 0xFFFFFFFF, 0);
@@ -509,16 +494,33 @@ static void draw_ctl(const FeCtl *c, int focused) {
     case CT_SUBHEADER:
         fe_text(F7, c->x, c->y, fe_str(c->sid), 0xFFFFFFFF, 0);
         break;
-    case CT_GOTO: case CT_TAB: {
+    case CT_TAB:
+        if (c->flags & 0x40) {   /* option tab wedge (GRAPHICTABBUTTON): open = selectedshape, cursor = hovershape */
+            static FeImg wedge[9];
+            int open = c->dest[0] && !strcmp(c->dest, s_cur.name);
+            int k = open ? c->ex[0] : focused ? c->ex[1] : -1;
+            if (k >= 0 && k < 9) {
+                if (!wedge[k].px) { char rel[16]; snprintf(rel, sizeof(rel), "tabs%d.img", k); fe_img_load(&wedge[k], rel); }
+                const FeImg *im = &wedge[k];
+                if (im->px) {
+                    float x0 = c->x, x1 = c->x + im->w, y0 = c->y, y1 = c->y + im->h;
+                    if (c->ex[2]) { float t = x0; x0 = x1; x1 = t; }
+                    const float q[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+                    fe_img_quad(im, q, 0xFFFFFFFF);
+                }
+            }
+            fe_text(F7, c->ex[3], c->y + 3, fe_str(c->sid), !en ? 0x60FFFFFF : focused ? 0xFF00BBFF : 0xFFFFFFFF, 1);
+            break;
+        }
+        /* fall through */
+    case CT_GOTO: {
         uint32_t bg = !en ? c->c2 : focused ? c->c1 : c->c0;
         if (c->type == CT_TAB && !focused && c->dest[0] && !strcmp(c->dest, s_cur.name)) bg = 0xFF606060;   /* open tab */
         fe_rect(c->x, c->y, c->w, c->h, bg);
-        if (c->ex[0] > 0) fe_rect(c->x, c->y - c->ex[0] * 272 / 480, 1, c->ex[0] * 272 / 480, 0xFF000000);
-        if (c->ex[1] > 0) fe_rect(c->x + c->w - 1, c->y - c->ex[1] * 272 / 480, 1, c->ex[1] * 272 / 480, 0xFF000000);
         uint32_t tc = !en ? 0x30FFFFFF : focused ? 0xFF000000 : 0xFFFFFFFF;
         const char *s = fe_str(c->sid);
-        if (c->flags & 7) fe_text(F7, c->x + c->w / 2, c->y + 1, s, tc, 1);
-        else fe_text(F7, c->x + 4, c->y + 1, s, tc, 0);
+        if (c->flags & 7) fe_text_fit(F7, c->x + c->w / 2, c->y + 1, s, tc, 1, c->w - 6);
+        else fe_text_fit(F7, c->x + 4, c->y + 1, s, tc, 0, c->w - 6);
         /* paint shop race number (CHANGEDECAL): its value on the right (port: left/right change it, X on/off) */
         if (!strcmp(c->cb, "CHANGEDECAL") && fg_text("OwnedCar.DecalNum", buf, sizeof(buf)))
             fe_text(F7, c->x + c->w - 4, c->y + 1, buf, tc, 2);
@@ -527,33 +529,58 @@ static void draw_ctl(const FeCtl *c, int focused) {
     case CT_COMBO: case CT_COLORBOX: {
         uint32_t bg = !en ? 0x30BC0000 : focused ? 0xFF00BBFF : 0xFF0000BC;
         fe_rect(c->x, c->y, c->w, c->h, bg);
-        if (c->ex[0] > 0) fe_rect(c->x, c->y - c->ex[0] * 272 / 480, 1, c->ex[0] * 272 / 480, 0xFF000000);
         uint32_t tc = focused ? 0xFF000000 : 0xFFFFFFFF;
         const char *lab = fe_str(c->sid);
-        int lw = fe_text(F7, c->x + 4, c->y + 1, lab, tc, 0);
         buf[0] = 0;
+        if (c->type == CT_COMBO && fg_text(c->acc, buf, sizeof(buf)) &&
+            fe_text_width(F7, lab) + (lab[0] ? 6 : 0) + fe_text_width(F7, buf) > c->w - 17) {
+            /* label and value do not fit (narrow combos such as the CD player's): the label, and while focused
+               the value in its place */
+            if (!focused) fe_text(F7, c->x + 4, c->y + 1, lab, tc, 0);
+            else {
+                fe_text_fit(F7, c->x + 4, c->y + 1, buf, tc, 0, c->w - 17);
+            }
+            lab = NULL;
+        }
+        int lw = lab ? fe_text(F7, c->x + 4, c->y + 1, lab, tc, 0) : 0;
         if (c->type == CT_COLORBOX) {
             fg_draw_ctl(c, focused);
-        } else if (fg_text(c->acc, buf, sizeof(buf))) {
-            /* the value, right-aligned, clipped against the label */
-            int room = c->w - lw - 14;
-            while (buf[0] && fe_text_width(F7, buf) > room) buf[strlen(buf) - 1] = 0;
-            fe_text(F7, c->x + c->w - 4, c->y + 1, buf, focused ? 0xFF000000 : 0xFF80E0FF, 2);
-        }
-        if (focused) {
-            fe_text(F7, c->x - 6, c->y + 1, "<", 0xFF00BBFF, 0);
-            fe_text(F7, c->x + c->w + 2, c->y + 1, ">", 0xFF00BBFF, 0);
+        } else {
+            /* the original's arrow button (weeicons BarD) sits inside the right end; on the PSP left/right change
+               the value: a small left/right pair there */
+            int ax = c->x + c->w - 10, ay = c->y + c->h / 2;
+            uint32_t ac = !en ? 0x40FFFFFF : focused ? 0xFF000000 : 0xC0FFFFFF;
+            for (int k = 0; k < 3; k++) {
+                fe_rect(ax + k, ay - k, 1, 2 * k + 1, ac);
+                fe_rect(ax + 8 - k, ay - k, 1, 2 * k + 1, ac);
+            }
+            if (lab && fg_text(c->acc, buf, sizeof(buf))) {
+                /* the value, right-aligned 13 px (PC) before the end, squeezed / scrolled into the room the label leaves */
+                int room = c->w - lw - 20;
+                fe_text_fit(F7, c->x + c->w - 13, c->y + 1, buf, focused ? 0xFF000000 : 0xFF80E0FF, 2, room);
+            }
         }
         break;
     }
+    case CT_KOLIST:   /* the knockout race list's panel; its rows are watches on top of it */
+        fe_rect(c->x, c->y, c->w, c->h, c->c0);
+        break;
     case CT_WATCH:
-        if (fg_text(c->acc, buf, sizeof(buf))) fe_text(c->font, c->x, c->y, buf, c->c0, c->align);
+        if (fg_text(c->acc, buf, sizeof(buf))) fe_text_fit(c->font, c->x, c->y, buf, c->c0, c->align, c->ex[3]);
         break;
-    case CT_CTRLSETUP:   /* key binding box: the PSP button of the action */
-        if (fg_text(c->acc, buf, sizeof(buf))) fe_text(F7, c->x + c->w / 2, c->y + 1, buf, 0xFFFFFFFF, 1);
+    case CT_CTRLSETUP:   /* key binding box (ControllerSetup.ctr: regcolor bar, black top line): the PSP button */
+        fe_rect(c->x, c->y, c->w, c->h, c->c0);
+        fe_rect(c->x, c->y, c->w, 1, 0xFF000000);
+        if (fg_text(c->acc, buf, sizeof(buf))) fe_text(F7, c->x + c->w / 2, c->y + (c->h - 8) / 2, buf, 0xFFFFFFFF, 1);
         break;
+    case CT_WRAPTEXT:
     case CT_WRAPWATCH:
-        if (fg_text(c->acc, buf, sizeof(buf))) {
+        if (c->type == CT_WRAPTEXT) {   /* a fixed text; "%s" = the player's name (factfirst: sprintf 0x691dc8) */
+            const char *t = fe_str(c->sid), *ps = strstr(t, "%s");
+            if (ps) snprintf(buf, sizeof(buf), "%.*s%s%s", (int)(ps - t), t, career_player_name(), ps + 2);
+            else snprintf(buf, sizeof(buf), "%s", t);
+        }
+        if (c->type == CT_WRAPTEXT || fg_text(c->acc, buf, sizeof(buf))) {
             /* text longer than its box (mission briefings): scrolls up a pixel every 3 frames after 3 s, holds
                3 s at the end, then starts over (port addition; the original's animating box was not traced) */
             int lh = s_font[c->font].line, over = wrap_at(c->font, 0, 0, c->w, 0, buf, 0, 1 << 20) * lh - c->h;
@@ -564,9 +591,6 @@ static void draw_ctl(const FeCtl *c, int focused) {
             }
             wrap_at(c->font, c->x, c->y, c->w, c->h, buf, c->c0, sc);
         }
-        break;
-    case CT_WRAPTEXT:
-        fe_wrap(c->font, c->x, c->y, c->w, c->h, fe_str(c->sid), c->c0);
         break;
     case CT_LIST: {
         int n = fg_list(c->acc, -1, NULL, 0);
@@ -589,7 +613,17 @@ static void draw_ctl(const FeCtl *c, int focused) {
             for (int k = 0; p; k++) {
                 char *t = strchr(p, '	');
                 if (t) *t = 0;
-                fe_text(c->font, c->x + (int)(c->w * fg_list_col(c->acc, k)), y, p, tc, 1);
+                float f = fg_list_col(c->acc, k);
+                if (f < 0) {   /* left-aligned, squeezed before the next column's text */
+                    int room = c->w - 4;
+                    if (t) {
+                        char *u = strchr(t + 1, '	');
+                        if (u) *u = 0;
+                        room = (int)(c->w * fg_list_col(c->acc, k + 1)) - fe_text_width(c->font, t + 1) / 2 - 8;
+                        if (u) *u = '	';
+                    }
+                    fe_text_fit(c->font, c->x + 2, y, p, tc, 0, room);
+                } else fe_text(c->font, c->x + (int)(c->w * f), y, p, tc, 1);
                 p = t ? t + 1 : NULL;
             }
         }
@@ -628,6 +662,20 @@ static void draw_ctl(const FeCtl *c, int focused) {
         break;
     }
     case CT_BOTTOMBTN: {
+        if (c->ex[3] & 15) {   /* icon button (fe_data.py ICON_SETS): animated frames, hover frame, flipped */
+            static FeImg icon[3][52];
+            int set = c->ex[3] & 15, n = c->ex[1] - c->ex[0] + 1;
+            int k = focused ? c->ex[2] : c->ex[0] + (n > 1 ? s_frame * n / 60 % n : 0);
+            if (set > 2 || k < 0 || k >= 52) break;
+            FeImg *im = &icon[set][k];
+            if (!im->px) { char rel[24]; snprintf(rel, sizeof(rel), "icon/%d_%d.img", set, k); fe_img_load(im, rel); }
+            if (!im->px) break;
+            float x0 = c->x, x1 = c->x + im->w, y0 = c->y, y1 = c->y + im->h;
+            if (c->ex[3] & 16) { float t = x0; x0 = x1; x1 = t; }
+            const float q[8] = {x0, y0, x1, y0, x1, y1, x0, y1};
+            fe_img_quad(im, q, en ? 0xFFFFFFFF : 0x80FFFFFF);
+            break;
+        }
         const char *s = c->sid > 0 ? fe_str(c->sid) : "";   /* string 0 is "Hello World!" */
         fe_text(F7, c->x, c->y, s[0] ? s : (strstr(c->cb, "INC") ? ">>" : "<<"), !en ? 0xFF808080 : focused ? 0xFF00BBFF : 0xFFFFFFFF, 0);
         break;
@@ -694,7 +742,20 @@ void fe_draw(void) {
     fg_draw_room(s_cur.room, s_cur.c, s_cur.n);
     fe_begin2d();
     draw_img(&s_cur.bg, 0, 0);
+    /* the stems the buttons hang on (stemleft/rightheight, up from the top edge) first: they run behind the
+       buttons above them */
     for (int i = 0; i < s_cur.n; i++) {
+        const FeCtl *c = &s_cur.c[i];
+        int t = c->type;
+        if (!(t == CT_GOTO || t == CT_COMBO || t == CT_COLORBOX || (t == CT_TAB && !(c->flags & 0x40))) || !fg_visible(c))
+            continue;
+        trans_begin(c);
+        if (c->ex[0] > 0) fe_rect(c->x, c->y - c->ex[0] * 272 / 480, 1, c->ex[0] * 272 / 480, 0xFF000000);
+        if (c->ex[1] > 0)
+            fe_rect(c->x + c->w - 1, c->y - c->ex[1] * 272 / 480, 1, c->ex[1] * 272 / 480, 0xFF000000);
+        trans_end();
+    }
+    for (int i = s_cur.n - 1; i >= 0; i--) {   /* last to first, as the original (see fe_data.screen_background) */
         const FeCtl *c = &s_cur.c[i];
         if (c->type != CT_HEADER && fg_visible(c)) { trans_begin(c); draw_ctl(c, i == s_cur.focus); trans_end(); }
     }
@@ -843,6 +904,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
         if (c->type == CT_CAMSEL || c->type == CT_CAMPIC) { fg_step(c->acc, 1); return FE_NONE; }
         if (c->type == CT_CHECK || c->type == CT_SETBTN) { fg_step(c->acc, c->ex[3] ? c->ex[3] : 1); return FE_NONE; }
         if (c->type == CT_CHRONBOX) { fg_callback("CHRONICLEOPEN", ""); return FE_NONE; }
+        if (c->type == CT_DRIVERPIC) { char cb[16]; snprintf(cb, sizeof(cb), "DRIVERPICK%d", c->ex[0]); fg_callback(cb, ""); return FE_NONE; }
         if (c->type == CT_CHRONICON) { char cb[16]; snprintf(cb, sizeof(cb), "CHRONICON%d", c->ex[0]); fg_callback(cb, ""); return FE_NONE; }
         char dest[24];
         strcpy(dest, c->dest);

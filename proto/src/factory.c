@@ -67,6 +67,16 @@ static int all_done(void) {    /* 0x51b020 */
 }
 static int factory_mode(void) { return g_race.mode == MODE_FACTORY; }
 
+/* licence level (0x51ae00): -1 before the first mission is passed, 3 when all are, else the level (+8, 1..3) of
+   the first mission not passed - 1 */
+int factory_licence(void) {
+    if (!career_has_profile() || s_nfac <= 0) return -1;
+    if (all_done()) return 3;
+    if (!is_done(0)) return -1;
+    for (int i = 0; i < s_nfac; i++) if (!is_done(i)) return rd16(fac(i) + 8) - 1;
+    return 3;
+}
+
 /* a festrings/hud.loc text with the player's name for %s */
 static void fmt_name(char *o, int n, const char *s) {
     const char *p = strstr(s, "%s");

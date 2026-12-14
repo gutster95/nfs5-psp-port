@@ -137,7 +137,7 @@ void options_init(const char *base) {
 
 int options_text(const char *acc, char *o, int n) {
     for (int i = 0; i < 5; i++)
-        if (acc_eq(acc, s_lvl[i].acc)) { snprintf(o, n, "%d%%", (s_lvl[i].v * 100 + 63) / 127); return 1; }
+        if (acc_eq(acc, s_lvl[i].acc)) { snprintf(o, n, strstr(acc, "(PERCENT)") ? "%d" : "%d%%", (s_lvl[i].v * 100 + 63) / 127); return 1; }   /* the layout puts its own "%" after (PERCENT) */
     if (acc_eq(acc, "Audio.Mode")) { snprintf(o, n, "%s", fe_str(1500 + s_mode)); return 1; }
     if (acc_eq(acc, "Audio.Quality")) { static const int q[3] = {1504, 1503, 1502}; snprintf(o, n, "%s", fe_str(q[s_quality])); return 1; }
     if (acc_eq(acc, "CDPlayer.Options")) { snprintf(o, n, "%s", fe_str(s_cd_opt ? 1855 : 1856)); return 1; }
@@ -223,61 +223,7 @@ int options_step(const char *acc, int d) {
     return 0;
 }
 
-/* ---- option pages trimmed for the PSP (port decision) ----
-   Hidden: force feedback, predefined keys and advanced controls (horn, lights, turn signals, look keys: no buttons
-   for them), look behind and default controls; the PC graphics settings (resolution, wide screen, car detail,
-   lighting, world quality, gamma, lens flare, sky, headlights: fixed on the PSP) with their sub tabs, the top
-   graphics tab opens the page with the view distance; audio speech / ambient levels, 3D audio and quality (no
-   speech or ambience in the port, fixed 44.1 kHz stereo); the HUD settings except speed units and rear view mirror
-   (their values stay at the defaults, see options_init). A hidden control takes the controls of its row along
-   (labels, percent readouts: same y within 2 pixels, tabs excepted). */
-static int opt_hide(const char *screen, const FeCtl *c) {
-    static const char *acc[] = {"Graphics.Resolutions", "Graphics.WideScreen", "Graphics.CarDetail", "Graphics.CarChrome",
-                                "Graphics.SpecialFX", "Audio.AmbientLevel", "Audio.Mode", "Audio.Quality",
-                                "Controller.LookBehind"};
-    static const char *dest[] = {"opt_forcefeedback", "opt_funckeys", "opt_fluffctrl", "opt_graphicsettings"};
-    (void)screen;
-    if (c->type == CT_TAB) {
-        for (unsigned i = 0; i < sizeof(dest) / sizeof(dest[0]); i++) if (!strcmp(c->dest, dest[i])) return 1;
-        return !strcmp(c->dest, "opt_advgraphics") && c->y > 20;   /* the graphics sub tab (the top tab stays) */
-    }
-    if (!strcmp(c->cb, "DEFAULTCONTROLS")) return 1;
-    /* HUD: the PSP layout is fixed; only the speed units and the rear view mirror stay selectable */
-    if (!strncmp(c->acc, "Display.", 8)) return !acc_eq(c->acc, "Display.SpeedUnits") && !acc_eq(c->acc, "Display.RearView");
-    for (unsigned i = 0; i < sizeof(acc) / sizeof(acc[0]); i++) if (acc_eq(c->acc, acc[i])) return 1;
-    return 0;
-}
-
-void options_filter(const char *screen, FeCtl *c, int n) {
-    if (strncmp(screen, "opt_", 4)) return;
-    /* the rows of the setting column (combos), top down, before hiding: the kept ones move up into the first slots */
-    int slot[24], ns = 0, col = -1;
-    for (int i = 0; i < n; i++)
-        if (c[i].type == CT_COMBO && (col < 0 || c[i].x == col) && ns < 24) { col = c[i].x; slot[ns++] = c[i].y; }
-    for (int a = 1; a < ns; a++) for (int b = a; b > 0 && slot[b] < slot[b - 1]; b--) { int t = slot[b]; slot[b] = slot[b - 1]; slot[b - 1] = t; }
-    for (int i = 0; i < n; i++) {
-        if (!c[i].type || !opt_hide(screen, &c[i])) continue;
-        if (c[i].type != CT_TAB) {
-            for (int j = 0; j < n; j++)
-                if (j != i && c[j].type && c[j].type != CT_TAB && c[j].y >= c[i].y - 2 && c[j].y <= c[i].y + 2)
-                    c[j].type = 0;
-        }
-        c[i].type = 0;
-    }
-    for (int i = 0; i < n; i++)
-        if (c[i].type == CT_TAB && !strcmp(c[i].dest, "opt_advgraphics")) snprintf(c[i].dest, sizeof(c[i].dest), "opt_graphicsettings");
-    if (strcmp(screen, "opt_graphicsettings") && strcmp(screen, "opt_display")) return;
-    int k = 0;
-    for (int s = 0; s < ns; s++) {
-        int y = slot[s], ctl = -1;
-        for (int i = 0; i < n; i++) if (c[i].type == CT_COMBO && c[i].x == col && c[i].y == y) ctl = i;
-        if (ctl < 0) continue;   /* hidden */
-        int to = slot[k++];
-        if (to == y) continue;
-        for (int j = 0; j < n; j++)
-            if (c[j].type && c[j].type != CT_TAB && c[j].x <= col && c[j].y >= y - 2 && c[j].y <= y + 2) c[j].y += to - y;
-    }
-}
+/* The option pages are trimmed for the PSP when the layouts are compiled (tools/fe_data.psp_options). */
 
 int options_draw_ctl(const FeCtl *c, int focused) {
     if (c->type == CT_CAMSEL) {   /* the slot's box: highlighted while current, showing its view's number */
