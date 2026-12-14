@@ -822,6 +822,21 @@ int career_text(const char *acc, char *o, int n) {
     return 0;
 }
 
+/* X on the name field: the PSP's on-screen keyboard (port feature); the d-pad letter editing stays as a fallback */
+void career_name_osk(void) {
+    extern int osk_input(const char *title, char *buf, int maxlen);
+    char b[16];
+    snprintf(b, sizeof(b), "%s", s_input);
+    int l = strlen(b);
+    while (l > 0 && b[l - 1] == ' ') b[--l] = 0;
+    if (!osk_input("Player name", b, 14)) return;
+    l = strlen(b);
+    while (l > 0 && b[l - 1] == ' ') b[--l] = 0;
+    if (!l) return;
+    snprintf(s_input, sizeof(s_input), "%s", b);
+    s_cursor = l > 14 ? 14 : l;
+}
+
 int career_step(const char *acc, int d) {
     if (acc_is(acc, "UserList.NameInput")) {   /* +-1: the letter at the cursor, +-2: move the cursor */
         static const char SET[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -1309,6 +1324,7 @@ static void draw_badge(const FeCtl *c) {
     if (!card[lv].px) { char rel[16]; snprintf(rel, sizeof(rel), "lic%d.img", lv); fe_img_load(&card[lv], rel); }
     for (int k = 0; k < 2; k++) if (!shd[k].px) { char rel[16]; snprintf(rel, sizeof(rel), "licshd%d.img", k); fe_img_load(&shd[k], rel); }
     if (!card[lv].px) return;
+    if (c->ex[0]) { fe_img_draw(&card[lv], c->x, c->y, c->w, c->h, 0xFFFFFFFF); return; }   /* MINIBADGE */
     fe_img_draw(&shd[0], c->x + 0xf4 * 3 / 4, c->y, shd[0].w, shd[0].h, 0xFFFFFFFF);
     fe_img_draw(&shd[1], c->x, c->y + 0x83 * 272 / 480, shd[1].w, shd[1].h, 0xFFFFFFFF);
     fe_img_draw(&card[lv], c->x, c->y, card[lv].w, card[lv].h, 0xFFFFFFFF);

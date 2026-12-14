@@ -26,6 +26,7 @@
 #include <psprtc.h>
 #include <pspfpu.h>
 #include <pspiofilemgr.h>
+#include <psputility.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,7 @@
 #include "movie.h"
 #include "factory.h"
 static void skid_clear(void);
+static int g_mip_bias = -8;    /* track mip bias in 1/16 levels (autotest `mipbias N`) */
 static int g_fx_off;   /* autotest `fxoff N`: 1 shadows, 2 glares, 4 skid marks off, 64 rain/snow (cost check) */
 static int g_at_node = -1;
 static int g_objects_matched;   /* track groups following an object (log) */
@@ -197,6 +199,80 @@ static void video_init(void) {
     g_last_vc = sceDisplayGetVcount();
 }
 
+/* ---- PSP on-screen keyboard (sceUtilityOsk), e.g. for a new profile's name (port feature, user wish 2026-12-14).
+   Runs its own loop over the last menu frame (g_fe_fb): each frame the snapshot is copied into a framebuffer, the
+   keyboard draws itself over it (sceUtilityOskUpdate after the GE list), then that buffer is shown. Returns 1 with
+   buf = the entered text (ASCII; other characters become '_'), 0 when cancelled or unavailable. g_osk_off: autotests
+   with key scripts (the keyboard would wait for input). */
+static int g_fe_fb, g_osk_off;
+int osk_input(const char *title, char *buf, int maxlen) {
+    if (g_osk_off || maxlen < 1) return 0;
+    static unsigned short in[40], out[40], desc[48];
+    if (maxlen > 39) maxlen = 39;
+    int i;
+    for (i = 0; buf[i] && i < maxlen; i++) in[i] = (unsigned char)buf[i];
+    in[i] = 0;
+    for (i = 0; title[i] && i < 47; i++) desc[i] = (unsigned char)title[i];
+    desc[i] = 0;
+    memset(out, 0, sizeof(out));
+    SceUtilityOskData d;
+    memset(&d, 0, sizeof(d));
+    d.language = PSP_UTILITY_OSK_LANGUAGE_DEFAULT;
+    d.lines = 1;
+    d.unk_24 = 1;
+    d.inputtype = PSP_UTILITY_OSK_INPUTTYPE_ALL;
+    d.desc = desc;
+    d.intext = in;
+    d.outtextlength = maxlen + 1;
+    d.outtextlimit = maxlen;
+    d.outtext = out;
+    SceUtilityOskParams p;
+    memset(&p, 0, sizeof(p));
+    p.base.size = sizeof(p);
+    sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_LANGUAGE, &p.base.language);
+    sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_UNKNOWN, &p.base.buttonSwap);   /* X or O confirms */
+    p.base.graphicsThread = 17;
+    p.base.accessThread = 19;
+    p.base.fontThread = 18;
+    p.base.soundThread = 16;
+    p.datacount = 1;
+    p.data = &d;
+    if (sceUtilityOskInitStart(&p) < 0) return 0;
+    void *snap = malloc(FB_BYTES);
+    if (snap) memcpy(snap, vram_abs(g_fe_fb * FB_BYTES), FB_BYTES);
+    int fb = g_fe_fb, done = 0;
+    while (!done) {
+        fb = (fb + 1) % NFB;
+        if (snap) memcpy(vram_abs(fb * FB_BYTES), snap, FB_BYTES);
+        else memset(vram_abs(fb * FB_BYTES), 0, FB_BYTES);
+        sceGuStart(GU_DIRECT, g_main_list[0]);
+        sceGuDrawBufferList(GU_PSM_5650, (void *)(fb * FB_BYTES), BUF_W);
+        sceGuFinish();
+        sceGuSync(0, 0);
+        switch (sceUtilityOskGetStatus()) {
+        case PSP_UTILITY_DIALOG_VISIBLE: sceUtilityOskUpdate(1); break;
+        case PSP_UTILITY_DIALOG_QUIT: sceUtilityOskShutdownStart(); break;
+        case PSP_UTILITY_DIALOG_NONE: done = 1; break;
+        default: break;
+        }
+        sceDisplayWaitVblankStart();
+        sceDisplaySetFrameBuf(vram_abs(fb * FB_BYTES), BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
+    }
+    /* back to the menu's buffer, and no key of the keyboard reaches the menu */
+    if (snap) { memcpy(vram_abs(g_fe_fb * FB_BYTES), snap, FB_BYTES); free(snap); }
+    sceDisplaySetFrameBuf(vram_abs(g_fe_fb * FB_BYTES), BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
+    for (int k = 0; k < 60; k++) {
+        SceCtrlData pad;
+        sceCtrlReadBufferPositive(&pad, 1);
+        if (!(pad.Buttons & 0xFFFF)) break;
+    }
+    g_last_vc = sceDisplayGetVcount();
+    if (d.result != PSP_UTILITY_OSK_RESULT_CHANGED) return 0;
+    for (i = 0; out[i] && i < maxlen; i++) buf[i] = out[i] >= 32 && out[i] < 127 ? (char)out[i] : '_';
+    buf[i] = 0;
+    return 1;
+}
+
 /* show a finished frame at a vertical blank, at most every g_interval vblanks */
 static void present(int fb) {
     void *addr = vram_abs(fb * FB_BYTES);
@@ -245,7 +321,7 @@ static void save_bmp(const char *name, int fb) {
 
 /* screenshot on demand (d-pad up in a race, SELECT in the menus): shot_user_NNN.bmp next to the program, numbered
    after the last one present */
-static void user_shot(int fb) {
+static void __attribute__((unused)) user_shot(int fb) {
     static int next = -1;
     char nm[32], path[320];
     if (next < 0) {
@@ -483,7 +559,13 @@ static int g_at_sweep;        /* autotest `sweep N`: shots mode takes one shot e
 static int g_at_sweepn;       /* autotest `sweepn N`: at most N sweep shots */
 static int g_at_holes;        /* autotest `holes 1`: clear colour magenta, sky and skirt off (gaps in the geometry show) */
 static int g_at_clip = 1;   /* autotest `clip 0`: bench segments without software clipping (cost check) */
+/* NFS5_RELEASE (make RELEASE=1, the build in the release package): no debug overlay, no debug keys (autopilot, car
+   reset, HUD toggle, frame rate mode, ME toggle) and no screenshot keys; the development build keeps them all */
+#ifdef NFS5_RELEASE
+static int g_clip = 1, g_hud = 1, g_autopilot = 1, g_view = 1;
+#else
 static int g_clip = 1, g_hud = 2, g_autopilot = 1, g_view = 1;
+#endif
 static int g_cam_valid;   /* 0: the next camera() call starts settled (reset, view change, replay jump) */
 /* the player's camera: TRIANGLE steps through the four slots of the options' camera page (Camera.1..4, config
    key 0x148 -> 0x658294, cycled by 0x465a60); a slot holds camera view 0..3 */
@@ -884,6 +966,9 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "movies ", 7)) g_fe_no_movies = !atoi(line + 7);
         else if (!strncmp(line, "lights ", 7)) g_lights_test = atoi(line + 7);
         else if (!strncmp(line, "fxoff ", 6)) g_fx_off = atoi(line + 6);
+        else if (!strncmp(line, "mipbias ", 8)) g_mip_bias = atoi(line + 8);
+        else if (!strncmp(line, "uvcentre ", 9)) { extern int g_uv_centre; g_uv_centre = atoi(line + 9); }
+        else if (!strncmp(line, "ckskip ", 7)) { extern int g_cockpit_skip; g_cockpit_skip = atoi(line + 7); }
         else if (!strncmp(line, "wxnode ", 7)) g_at_node = atoi(line + 7);
         else if (!strncmp(line, "offroad ", 8)) g_at_offroad = (float)atof(line + 8);
         else if (!strncmp(line, "smacktest ", 10)) g_at_smack = (float)atof(line + 10);
@@ -1006,6 +1091,8 @@ static void fx_load(void) {
     sceIoClose(fd);
 }
 
+static int g_shd_hit, g_shd_miss, g_shd_low;   /* player shadow grid of the last frame: points on the ground / missed /
+                                                  ground far below (autotest shot lines) */
 static void build_shadows(SceneIn *in, int b, int ncars, int hide, const float *eye) {
     in->shadow_v = g_shadow_v[b];
     in->shadow_tex = g_fx[TFX_SHAD];
@@ -1027,20 +1114,34 @@ static void build_shadows(SceneIn *in, int b, int ncars, int hide, const float *
         if (n > 4) n = 4;
         if (n < 1) n = 1;
         float lift = 0.03f + sqrtf(d2) * 0.002f;
-        float fallback = P[1] - v->p->half[1];
         float gy[SHADOW_N + 1][SHADOW_N + 1][5];
-        int any = 0;
+        float y0s[SHADOW_N + 1][SHADOW_N + 1];
+        uint8_t hit[SHADOW_N + 1][SHADOW_N + 1];
+        int any = 0, nmiss = 0, nlow = 0;
+        float off = 0;
         for (int r = 0; r <= n; r++)
             for (int c = 0; c <= n; c++) {
                 float a = (2.0f * c / n - 1.0f) * hx, f = (2.0f * r / n - 1.0f) * hz;
                 float x = P[0] + R[0] * a + F[0] * f, z = P[2] + R[2] * a + F[2] * f;
-                float y0 = P[1] + R[1] * a + F[1] * f, h, gn[3];
-                if (road_ground(&g_road, x, y0 + 1.0f, z, &h, gn, NULL) && h > y0 - 1.5f) any = 1;
-                else h = fallback;
+                float y0 = P[1] + R[1] * a + F[1] * f, h = 0, gn[3];
+                g_ground_top = 1;   /* the drawn surface: terrain lying a few cm over the road edge hid the shadow */
+                int ok = road_ground(&g_road, x, y0 + 1.0f, z, &h, gn, NULL);
+                g_ground_top = 0;
+                if (ok && !(h > y0 - 1.5f)) { ok = 0; nlow++; }
+                if (ok) { any++; off += h - y0; } else nmiss++;
+                hit[r][c] = (uint8_t)ok;
+                y0s[r][c] = y0;
                 gy[r][c][0] = x; gy[r][c][1] = h + lift; gy[r][c][2] = z;
                 gy[r][c][3] = (float)c / n; gy[r][c][4] = (float)r / n;
             }
+        if (i == 0) { g_shd_hit = any; g_shd_miss = nmiss; g_shd_low = nlow; }
         if (!any) continue;   /* airborne above nothing / off the collision world */
+        /* points that miss the ground grid (gaps in the road grid, e.g. tunnels) lie on the plane of the hits parallel
+           to the body: before they took the box bottom height and their cells cut the shadow under the road */
+        off /= any;
+        for (int r = 0; r <= n; r++)
+            for (int c = 0; c <= n; c++)
+                if (!hit[r][c]) gy[r][c][1] = y0s[r][c] + off + lift;
         Group *g = &in->shadow_g[in->nshadow++];
         g->first = (uint32_t)(w - g_shadow_v[b]);
         g->cx = P[0]; g->cy = P[1]; g->cz = P[2];
@@ -1121,7 +1222,10 @@ static void skid_update(int ncars, const float *eye) {
             const WheelGeo *wg = &v->wg[k];
             float x = P[0] + R[0] * wg->x + F[0] * wg->z, z = P[2] + R[2] * wg->x + F[2] * wg->z;
             float y0 = P[1] + R[1] * wg->x + F[1] * wg->z, h, gn[3];
-            if (!road_ground(&g_road, x, y0 + 1.0f, z, &h, gn, NULL) || h < y0 - 1.5f) { L->ok = 0; continue; }
+            g_ground_top = 1;
+            int gok = road_ground(&g_road, x, y0 + 1.0f, z, &h, gn, NULL);
+            g_ground_top = 0;
+            if (!gok || h < y0 - 1.5f) { L->ok = 0; continue; }
             float ex = x - eye[0], ey = h - eye[1], ez = z - eye[2];
             float p[3] = {x, h + 0.02f + sqrtf(ex * ex + ey * ey + ez * ez) * 0.0015f, z};
             float s[3] = {R[0] * 0.1f, R[1] * 0.1f, R[2] * 0.1f};
@@ -1766,20 +1870,26 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         }
         if (!script) {
             if (!session && (pressed & PSP_CTRL_START)) break;
+#ifndef NFS5_RELEASE
             if (pressed & PSP_CTRL_LEFT) g_autopilot ^= 1;
             if (pressed & PSP_CTRL_UP) user_shot(prev_fb);   /* was a debug view distance cycle (now in the options) */
             if (pressed & PSP_CTRL_RIGHT) vehicle_place(&g_veh[0], &g_track, &g_road, g_veh[0].path_idx, 0);
             /* L/R: gear down/up with the manual gearbox; with the debug HUD: frame rate mode / ME on-off */
             if (g_hud == 2 && (pressed & PSP_CTRL_LTRIGGER)) g_vsync_mode = (g_vsync_mode + 1) % 4;
+#endif
             if (g_hud != 2 && su->manual && (pressed & PSP_CTRL_LTRIGGER)) g_veh[0].shift_req = -1;
             if (g_hud != 2 && su->manual && (pressed & PSP_CTRL_RTRIGGER)) g_veh[0].shift_req = 1;
+#ifndef NFS5_RELEASE
             if (pressed & PSP_CTRL_SELECT) g_hud = (g_hud + 1) % 3;
+#endif
             if (pressed & PSP_CTRL_TRIANGLE) { g_cam_slot = (g_cam_slot + 1) & 3; g_cam_valid = 0; }
+#ifndef NFS5_RELEASE
             if (g_hud == 2 && (pressed & PSP_CTRL_RTRIGGER) && me_active()) {
                 sceGuSync(0, 0);
                 sceKernelDcacheWritebackInvalidateAll();
                 use_me ^= 1;
             }
+#endif
         }
         uint64_t t_now = now_us();
         float dt = (t_now - t_prev) * 1e-6f;
@@ -2044,6 +2154,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         }
         in.skip = ((g_fx_off >> 3) & 3) | (g_fx_off & 512) | (g_at_holes ? 1024 : 0);   /* fxoff 512: track back faces not culled */
         in.use_mips = !(g_fx_off & 32);   /* fxoff 32: track mip levels off (cost check) */
+        in.mip_bias = g_mip_bias;
         for (int k = 0; k < 3; k++) in.env_tex[k] = g_fx_off & 128 ? NULL : g_fx[TFX_SPC1 + k];   /* fxoff 128: no car reflections */
         {   /* rain and snow at the camera's track node (SkyManager_Draw 0x45d4f0 locates the camera) */
             static int wx_node;
@@ -2103,7 +2214,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                FixedDiv(dot(car - camera, car forward +0x37c), |car - camera|) clamped to +-1 */
             audio_set_front_back(i, (dx * v->sfwd[0] + dy * v->sfwd[1] + dz * v->sfwd[2]) / d);
             int near = i == 0 && !replaying;   /* the player's car is heard from inside, except in the replay */
-            float vol = near ? 0.8f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);
+            float vol = near ? 1.0f : (i >= g_nrc ? 0.6f : 1.0f) / (1.0f + d / 12.0f);   /* player: not attenuated */
             float pan = near ? 0 : (dx * in.view[0] + dy * in.view[4] + dz * in.view[8]) / d;
             if (g_mirror) pan = -pan;
             /* original view modes (CarSound_Update 0x4aa050): 0 driver's view (cockpit tables), 1 bumper, 2 tail
@@ -2256,9 +2367,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         else snprintf(nm, sizeof(nm), "shot_%s_%d%s.bmp", g_track.name, step / 2, (step & 1) ? "_noclip" : "");
                         save_bmp(nm, prev_fb);
                         if (res) {
-                            fprintf(res, "shot %s s=%d tris=%d groups=%d clipped=%d/%d cars=%d binds=%d words=%d wx=%d flashes=%d thunders=%d node=%d%s\n", nm,
+                            fprintf(res, "shot %s s=%d tris=%d groups=%d clipped=%d/%d cars=%d binds=%d words=%d wx=%d flashes=%d thunders=%d node=%d shd=%d/%d/%d%s\n", nm,
                                     g_veh[0].path_idx, ps->tris, ps->groups, ps->clipped_groups, ps->clipped_tris, ps->car_tris,
-                                    ps->tex_binds, ps->words, weather_particles(), weather_flashes(), weather_thunders(), g_veh[0].oa.node,
+                                    ps->tex_binds, ps->words, weather_particles(), weather_flashes(), weather_thunders(), g_veh[0].oa.node, g_shd_hit, g_shd_miss, g_shd_low,
                                     ps->overflow ? " OVERFLOW" : "");
                             fflush(res);
                         }
@@ -2329,6 +2440,12 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                                         g_prof[0] / g_prof_n, g_prof[1] / g_prof_n, g_prof[2] / g_prof_n, g_prof[3] / g_prof_n,
                                         g_prof[4] / g_prof_n, g_prof[5] / g_prof_n);
                             g_prof_reset = 1;
+                            {
+                                float mx[5];
+                                audio_mix_stats(mx, 1);
+                                fprintf(res, "mix track=%s camera=%d player_engine=%.1f cars=%.1f music=%.1f out=%.1f dBFS rms limiter_min=%.1f dB\n",
+                                        g_track.name, cam_mode, mx[0], mx[1], mx[2], mx[3], mx[4]);
+                            }
                             fflush(res);
                         }
                         {
@@ -2883,6 +3000,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     const char *keys = at.mode == 3 ? at.keys : NULL;
+    g_osk_off = keys != NULL;
     if (!at.mode || at.intro) {   /* the intro films (0x5d99bc earts-av, 0x5d998c inPC-av); any button skips */
         static const char *const films[2] = {"EArts-av", "inPC-av"};
         int fbi = 0;
@@ -2984,7 +3102,9 @@ int main(int argc, char **argv) {
         }
         unsigned int pressed = pad.Buttons & ~old;
         old = pad.Buttons;
+#ifndef NFS5_RELEASE
         if (pressed & PSP_CTRL_SELECT) user_shot(fb);
+#endif
         int act = fe_update(pad.Buttons, pressed);
         if (fres && pressed) { extern int g_room_row[2]; fprintf(fres, "key %x screen %s act %d focus %s row %d/%d\n", pressed, fe_screen(), act, fe_focus_info(), g_room_row[0], g_room_row[1]); fflush(fres); }
         if (fres && pressed && movie_name()[0]) { char mb[200]; movie_debug(mb, sizeof(mb)); fprintf(fres, "film %s %s\n", movie_name(), mb); fflush(fres); }
@@ -3080,6 +3200,7 @@ int main(int argc, char **argv) {
         sceGuSync(0, 0);
         sceDisplayWaitVblankStart();
         sceDisplaySetFrameBuf(vram_abs(fb * FB_BYTES), BUF_W, PSP_DISPLAY_PIXEL_FORMAT_565, PSP_DISPLAY_SETBUF_IMMEDIATE);
+        g_fe_fb = fb;   /* the on-screen keyboard draws over this frame */
     }
     if (fres) { fprintf(fres, "done\n"); fclose(fres); }
     sceKernelExitGame();

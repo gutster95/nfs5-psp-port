@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Porsche Unleashed PSP Converter</title>
+<style>
+  /* Porsche Unleashed: graphite and brushed silver, the era loading screens' rings with their red inner arcs and
+     amber segment, the loading bar's amber (0xffbb00), Guards Red for the brand, a five-dial cockpit tachometer. */
+  :root {
+    --night: #0a0b0d;
+    --graphite: #15171b;
+    --graphite-hi: #1e2127;
+    --edge: #2e323a;
+    --silver: #d9dde3;
+    --text: #eef0f3;
+    --muted: #8d939d;
+    --red: #d5001c;
+    --amber: #ffbb00;
+    --amber-dim: #9a7000;
+    --ok: #5fd38a;
+    --bad: #ff4d5e;
+    --head: "Eurostile", "Microgramma", "Bank Gothic", "Segoe UI Semibold", "Arial Narrow", sans-serif;
+    --body: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    --mono: Consolas, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--night); }
+  body { margin: 0; color: var(--text); font-family: var(--body); min-height: 100vh; overflow-x: hidden; }
+
+  /* scenery: brushed metal light from the upper right, the era screens' rings behind the header */
+  .bg {
+    position: fixed; inset: 0; z-index: -2; pointer-events: none;
+    background:
+      radial-gradient(ellipse 60% 420px at 85% -5%, rgba(220, 226, 235, .13), transparent 70%),
+      repeating-linear-gradient(0deg, rgba(255,255,255,.012) 0 1px, transparent 1px 3px),
+      linear-gradient(180deg, #121418 0%, var(--night) 60%, #050506 100%);
+  }
+  .rings { position: fixed; right: -220px; top: -260px; width: 760px; height: 760px; z-index: -1; pointer-events: none; opacity: .55; }
+  .rings circle { fill: none; }
+  .rings .spin { transform-origin: 380px 380px; animation: spin 60s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .rings .spin, .steps li.run b { animation: none !important; } }
+
+  .wrap { max-width: 940px; margin: 0 auto; padding: 0 18px 120px; }
+  .stripe { height: 4px; margin: 0 -18px; background: linear-gradient(90deg, var(--red) 0 33%, var(--amber) 33% 36%, transparent 36%); }
+  header { padding: 46px 0 8px; }
+  .kicker { font-family: var(--head); letter-spacing: 7px; font-size: 13px; color: var(--muted); text-transform: uppercase; }
+  .kicker b { color: var(--amber); font-weight: 600; }
+  h1 { margin: 10px 0 0; font-family: var(--head); font-weight: 700; line-height: .95; text-transform: uppercase; }
+  h1 .nfs { display: block; font-size: clamp(18px, 3.4vw, 28px); letter-spacing: 8px; color: var(--silver); }
+  h1 .porsche {
+    display: block; font-size: clamp(46px, 12vw, 112px); letter-spacing: clamp(4px, 1.4vw, 14px); font-style: italic;
+    background: linear-gradient(180deg, #ff4a5c 0%, var(--red) 48%, #8e0012 52%, #e0102a 100%);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 3px 0 rgba(0, 0, 0, .7));
+  }
+  h1 .unl {
+    display: block; font-size: clamp(20px, 4vw, 34px); letter-spacing: 10px;
+    background: linear-gradient(180deg, #fff 0%, #c9ced6 48%, #6f7682 52%, #e9ecf0 100%);
+    -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .sub { margin-top: 16px; color: var(--muted); font-size: 15px; max-width: 620px; line-height: 1.55; }
+  .badge { display: inline-block; margin-top: 14px; padding: 3px 10px; border: 1px solid var(--amber-dim); color: var(--amber);
+           font-family: var(--head); font-size: 12px; letter-spacing: 3px; text-transform: uppercase; }
+
+  /* sections, numbered like the chronicle's years */
+  .sec { margin: 46px 0 14px; display: flex; align-items: center; gap: 14px; }
+  .sec .no { font-family: var(--head); font-size: 34px; font-weight: 700; color: transparent; -webkit-text-stroke: 1px var(--amber); line-height: 1; }
+  .sec h2 { margin: 0; font-family: var(--head); font-weight: 600; font-size: 22px; letter-spacing: 4px; text-transform: uppercase; }
+  .sec .line { flex: 1; height: 1px; background: linear-gradient(90deg, var(--edge), transparent); }
+
+  .panel {
+    position: relative; background: linear-gradient(180deg, rgba(30, 33, 39, .92), rgba(18, 20, 24, .92));
+    border: 1px solid var(--edge); border-radius: 3px; padding: 18px 20px 18px 24px;
+  }
+  .panel::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--edge); border-radius: 3px 0 0 3px; }
+  .panel.ok::before { background: var(--ok); } .panel.bad::before { background: var(--bad); } .panel.busy::before { background: var(--amber); }
+
+  .note { color: var(--muted); font-size: 13.5px; line-height: 1.55; margin: 0 0 12px; }
+  .note b { color: var(--silver); }
+  code, .path { font-family: var(--mono); font-size: 12px; background: #0e1013; border: 1px solid #23262d; padding: 1px 6px; color: var(--silver); word-break: break-all; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  input[type=text] {
+    flex: 1; min-width: 0; padding: 11px 12px; background: #08090b; color: var(--text); border: 1px solid var(--edge);
+    border-bottom: 2px solid var(--amber-dim); font-family: var(--mono); font-size: 12.5px; outline: none; border-radius: 2px;
+  }
+  input[type=text]:focus { border-bottom-color: var(--amber); }
+  .title { font-family: var(--head); font-size: 18px; letter-spacing: 2px; text-transform: uppercase; margin: 0 0 3px; }
+  .title-sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  .state { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-weight: 600; font-size: 14px; }
+  .lamp { width: 11px; height: 11px; border-radius: 50%; background: #3a3f48; flex: none; }
+  .ok .lamp { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .bad .lamp { background: var(--bad); box-shadow: 0 0 10px var(--bad); }
+  .busy .lamp { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
+  /* the game's loading bar */
+  .load { margin-top: 12px; height: 6px; background: #1b1d22; border: 1px solid #2a2d34; }
+  .load i { display: block; height: 100%; width: 0; background: var(--amber); transition: width .2s; }
+  .ok .load i { background: var(--ok); } .bad .load i { background: var(--bad); }
+  .found { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .status { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+  .status + .status { margin-top: 8px; }
+
+  .btn {
+    display: inline-flex; align-items: center; gap: 10px; padding: 10px 20px; border: 1px solid #3a3f48; border-radius: 2px;
+    background: linear-gradient(180deg, #2a2e35, #1c1f24); color: var(--silver); cursor: pointer;
+    font-family: var(--head); font-size: 13px; letter-spacing: 2px; text-transform: uppercase; transition: color .15s, border-color .15s;
+  }
+  .btn:hover:not(:disabled) { color: var(--amber); border-color: var(--amber-dim); }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn.go {
+    padding: 17px 42px; font-size: 22px; letter-spacing: 5px; color: #fff; border: 0;
+    background: linear-gradient(180deg, #f2213a, var(--red) 55%, #9c0014); box-shadow: 0 6px 24px rgba(213, 0, 28, .35);
+  }
+  .btn.go:hover:not(:disabled) { color: #fff; filter: brightness(1.12); }
+  .btn.go:disabled { background: #2a2d33; color: #6b717c; box-shadow: none; opacity: 1; }
+
+  /* the race: tachometer + steps */
+  .race { display: grid; grid-template-columns: 250px 1fr; gap: 26px; align-items: center; margin-top: 24px; }
+  .tach { position: relative; width: 250px; height: 250px; }
+  .tach svg { width: 250px; height: 250px; }
+  .tach .val { position: absolute; left: 0; right: 0; top: 150px; text-align: center; font-family: var(--head); font-size: 30px; color: var(--amber); }
+  .tach .val small { font-size: 12px; color: var(--muted); margin-left: 3px; }
+  .tach .unit { position: absolute; left: 0; right: 0; top: 88px; text-align: center; font-size: 10px; letter-spacing: 2px; color: var(--muted); }
+  #needle { transition: transform .45s cubic-bezier(.3, 1.35, .5, 1); transform-origin: 125px 125px; }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+  .steps li {
+    display: grid; grid-template-columns: 40px 1fr; align-items: center; gap: 10px; padding: 8px 12px;
+    background: rgba(14, 16, 19, .85); border: 1px solid #22252b; border-left: 3px solid var(--edge); font-size: 14px;
+  }
+  .steps li b { font-family: var(--head); font-size: 14px; color: var(--muted); text-align: center; letter-spacing: 1px; }
+  .steps li.run { border-left-color: var(--amber); color: #fff; }
+  .steps li.run b { color: var(--amber); animation: blink 1s steps(1) infinite; }
+  .steps li.done { border-left-color: var(--ok); color: var(--muted); }
+  .steps li.done b { color: var(--ok); }
+  @keyframes blink { 50% { opacity: .3; } }
+  pre.log {
+    background: #050607; border: 1px solid var(--edge); color: #aab2bf; font-family: var(--mono); font-size: 12px;
+    line-height: 1.45; padding: 12px; height: 230px; overflow: auto; white-space: pre-wrap; margin: 18px 0 0;
+  }
+  pre.log:empty { display: none; }
+  .finish, .fail { display: none; margin-top: 20px; padding: 20px 22px; border-radius: 3px; }
+  .finish { border: 1px solid var(--ok); background: rgba(95, 211, 138, .07); }
+  .finish h3, .fail h3 { margin: 0 0 8px; font-family: var(--head); font-size: 24px; letter-spacing: 4px; text-transform: uppercase; }
+  .finish h3 { color: var(--ok); }
+  .fail { border: 1px solid var(--bad); background: rgba(255, 77, 94, .08); }
+  .fail h3 { color: var(--bad); }
+  .fail p { margin: 0; font-family: var(--mono); font-size: 13px; }
+  footer { margin-top: 60px; color: var(--muted); font-size: 12px; line-height: 1.6; border-top: 1px solid var(--edge); padding-top: 16px; }
+  @media (max-width: 640px) {
+    .race { grid-template-columns: 1fr; justify-items: center; }
+    .steps { width: 100%; }
+    .btn.go { width: 100%; justify-content: center; }
+    .row input[type=text] { flex-basis: 100%; }
+  }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<svg class="rings" viewBox="0 0 760 760" aria-hidden="true">
+  <g class="spin">
+    <circle cx="380" cy="380" r="360" stroke="rgba(255,255,255,.06)" stroke-width="30"/>
+    <circle cx="380" cy="380" r="360" stroke="#ffbb00" stroke-width="30" stroke-dasharray="90 2172" opacity=".35"/>
+    <circle cx="380" cy="380" r="300" stroke="rgba(255,255,255,.08)" stroke-width="1" stroke-dasharray="4 10"/>
+  </g>
+  <circle cx="380" cy="380" r="250" stroke="#d5001c" stroke-width="1.5" opacity=".6"/>
+  <circle cx="380" cy="380" r="200" stroke="#d5001c" stroke-width="1" opacity=".35"/>
+  <circle cx="380" cy="380" r="150" stroke="rgba(255,255,255,.07)" stroke-width="40"/>
+</svg>
+<div class="wrap">
+  <div class="stripe"></div>
+  <header>
+    <div class="kicker">PSP port &middot; <b>converter</b></div>
+    <h1><span class="nfs">Need for Speed</span><span class="porsche">Porsche</span><span class="unl">Unleashed</span></h1>
+    <div class="sub">Builds the native PSP version from your own PC copy of Need for Speed: Porsche Unleashed. Everything
+      happens on this computer - nothing of the game is downloaded, and your game folder is only read.</div>
+    <div class="badge" id="ver">v0.1 alpha</div>
+  </header>
+
+  <div class="sec"><span class="no">01</span><h2>Your game</h2><span class="line"></span></div>
+  <div class="panel" id="card">
+    <div class="title">Game folder</div>
+    <div class="title-sub">The PC version with the 3.5 community patch: the folder with <code>Porsche.exe</code>
+      (SHA-256 <code id="sha">e4684948&hellip;d166bb</code>, 2,129,965 bytes) &middot; full installation</div>
+    <div class="row">
+      <input type="text" id="game" placeholder="e.g. C:\Games\Need For Speed Porsche">
+      <button class="btn" id="pickGame">Browse</button>
+    </div>
+    <div class="state"><span class="lamp"></span><span class="txt">No folder chosen</span></div>
+    <div class="load"><i></i></div>
+    <p class="note" id="pickMsg" style="margin:10px 0 0"></p>
+  </div>
+
+  <div class="sec"><span class="no">02</span><h2>Your PSP</h2><span class="line"></span></div>
+  <div class="panel">
+    <p class="note">Connect the PSP by USB and start <b>USB Connection</b>, then pick its memory stick - the game is
+      installed right after the build into <code>PSP/GAME/NFS5PSP</code>. An update only copies what changed; saves and
+      options stay. Leave it empty to only build the folder on this computer.</p>
+    <div class="row">
+      <input type="text" id="psp" placeholder="Memory stick, e.g. E:\ or /Volumes/Untitled">
+      <button class="btn" id="pickPsp">Browse</button>
+      <button class="btn" id="findPsp">Find PSP</button>
+    </div>
+    <div class="found" id="found"></div>
+  </div>
+
+  <div class="sec"><span class="no">03</span><h2>Pit check</h2><span class="line"></span></div>
+  <div class="panel">
+    <div class="status" id="py"><span class="lamp"></span><span class="txt">Checking...</span></div>
+    <div class="status" id="eb"><span class="lamp"></span><span class="txt">Checking...</span></div>
+  </div>
+
+  <div class="sec"><span class="no">04</span><h2>Start</h2><span class="line"></span></div>
+  <p class="note">About 10-20 minutes; about 1.2 GB of free disk space are needed (the PSP folder is about 560 MB).</p>
+  <div class="row">
+    <button class="btn go" id="go" disabled>Start</button>
+    <button class="btn" id="installOnly" disabled title="Copy the last build onto the PSP">Install on PSP only</button>
+  </div>
+  <div class="race">
+    <div class="tach" aria-label="progress">
+      <svg viewBox="0 0 250 250">
+        <circle cx="125" cy="125" r="118" fill="#0b0c0e" stroke="#3a3f48" stroke-width="3"/>
+        <circle cx="125" cy="125" r="110" fill="none" stroke="#1a1c20" stroke-width="2"/>
+        <path id="arc" fill="none" stroke="#ffbb00" stroke-width="5" pathLength="100" stroke-dasharray="0 100"/>
+        <path id="redzone" fill="none" stroke="#d5001c" stroke-width="5"/>
+        <g id="ticks"></g>
+        <g id="needle"><line x1="125" y1="140" x2="125" y2="30" stroke="#ff7a1a" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="125" cy="125" r="11" fill="#1d2025" stroke="#3a3f48"/></g>
+      </svg>
+      <div class="unit">x1000 / % </div>
+      <div class="val"><span id="pct">0</span><small>%</small></div>
+    </div>
+    <ul class="steps" id="steps"></ul>
+  </div>
+  <pre class="log" id="log"></pre>
+  <div class="fail" id="error"><h3>Off the road</h3><p id="errorText"></p></div>
+  <div class="finish" id="done">
+    <h3>Finish</h3>
+    <p class="note" id="doneText"></p>
+    <button class="btn" id="open">Open folder</button>
+  </div>
+
+  <footer>
+    Unofficial fan project, not affiliated with or endorsed by Electronic Arts, Porsche AG or Sony Interactive
+    Entertainment. Need for Speed is a trademark of Electronic Arts; Porsche is a trademark of Dr. Ing. h.c. F. Porsche AG.
+    You need your own copy of the game. The converted files are for your own use: do not share them.
+  </footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const NAMES = { verify: "Check the game", deps: "Python packages", convert: "Cars, tracks, sounds, music, movies",
+                fe: "Menus, texts and fonts", hud: "Race HUD", rooms: "Garage, dealer and showrooms",
+                levels: "Engine loudness", folder: "Build the PSP folder", install: "Install on the PSP" };
+let pyOk = false, ebOk = false, built = false, polling = null, last = {}, gameOk = false;
+
+// tachometer: 0..8 over 270 degrees from lower left, red zone from 7
+const A0 = 135, SWEEP = 270, C = 125;
+const pt = (deg, r) => [C + r * Math.cos(deg * Math.PI / 180), C + r * Math.sin(deg * Math.PI / 180)];
+function arcPath(d0, d1, r) {
+  const [x0, y0] = pt(d0, r), [x1, y1] = pt(d1, r);
+  return `M ${x0} ${y0} A ${r} ${r} 0 ${d1 - d0 > 180 ? 1 : 0} 1 ${x1} ${y1}`;
+}
+$("arc").setAttribute("d", arcPath(A0, A0 + SWEEP, 98));
+$("redzone").setAttribute("d", arcPath(A0 + SWEEP * 7 / 8, A0 + SWEEP, 105));
+for (let i = 0; i <= 40; i++) {
+  const d = A0 + SWEEP * i / 40, major = i % 5 === 0;
+  const [x1, y1] = pt(d, 108), [x2, y2] = pt(d, major ? 92 : 100);
+  const l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+  l.setAttribute("x1", x1); l.setAttribute("y1", y1); l.setAttribute("x2", x2); l.setAttribute("y2", y2);
+  l.setAttribute("stroke", i >= 35 ? "#d5001c" : "#d9dde3"); l.setAttribute("stroke-width", major ? 3 : 1.2);
+  $("ticks").appendChild(l);
+  if (major) {
+    const [tx, ty] = pt(d, 78), t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t.setAttribute("x", tx); t.setAttribute("y", ty + 5); t.setAttribute("text-anchor", "middle");
+    t.setAttribute("fill", i >= 35 ? "#d5001c" : "#eef0f3"); t.setAttribute("font-size", "15");
+    t.setAttribute("font-family", "Segoe UI, Arial"); t.setAttribute("font-weight", "600"); t.textContent = i / 5;
+    $("ticks").appendChild(t);
+  }
+}
+function gauge(p) {
+  p = Math.max(0, Math.min(1, p || 0));
+  $("arc").setAttribute("stroke-dasharray", (p * 100) + " 100");
+  $("needle").style.transform = "rotate(" + (A0 + 90 + SWEEP * p) + "deg)";
+  $("pct").textContent = Math.round(p * 100);
+}
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {});
+  return r.json();
+}
+
+async function setGame(path) {
+  path = (path || "").trim().replace(/^"|"$/g, "");
+  $("game").value = path;
+  await api("/api/game", { path });
+  poll();
+}
+
+function card(g) {
+  const c = $("card");
+  c.className = "panel";
+  let txt = "No folder chosen", pct = 0;
+  gameOk = !!(g && g.ok && g.path === $("game").value.trim());
+  if (g && g.path && g.ok === undefined) { c.classList.add("busy"); pct = g.progress || 0; txt = "Checking Porsche.exe... " + Math.round(pct * 100) + "%"; }
+  else if (g && g.ok) { c.classList.add("ok"); pct = 1; txt = g.name + "  \u2192  PSP/GAME/NFS5PSP"; }
+  else if (g && g.path) { c.classList.add("bad"); pct = 1; txt = g.message || "Not supported"; }
+  c.querySelector(".txt").textContent = txt;
+  c.querySelector(".load i").style.width = (pct * 100) + "%";
+}
+
+function ready(running) {
+  $("go").disabled = running || !gameOk || !pyOk || !ebOk;
+  $("installOnly").disabled = running || !$("psp").value.trim() || !built;
+}
+
+function lamp(id, ok, txt) {
+  $(id).className = "status " + (ok ? "ok" : "bad");
+  $(id).querySelector(".txt").textContent = txt;
+}
+
+async function info() {
+  const r = await api("/api/info");
+  pyOk = r.python.ok; ebOk = r.eboot; built = r.built;
+  lamp("py", r.python.ok, r.python.message);
+  lamp("eb", r.eboot, r.eboot ? "PSP program (EBOOT.PBP) ready." : "EBOOT.PBP missing - download the release package again.");
+  $("ver").textContent = "v" + r.version;
+  $("sha").textContent = r.exe.sha256.slice(0, 8) + "\u2026" + r.exe.sha256.slice(-6);
+  if (!$("psp").value) $("psp").value = r.psp || "";
+  if (!$("game").value && r.game) setGame(r.game);
+  if (!r.dialogs) {
+    $("pickGame").disabled = $("pickPsp").disabled = true;
+    $("pickMsg").textContent = "No folder dialog available here (Python without tkinter): paste the paths instead.";
+  }
+  ready(false);
+}
+
+function render(s) {
+  last = s || {};
+  card(last.game);
+  gauge(last.progress);
+  const inst = last.install || {};
+  $("steps").innerHTML = (last.steps || []).map((st, i) =>
+    `<li class="${st.state}"><b>${st.state === "done" ? "\u2713" : String(i + 1).padStart(2, "0")}</b><span>${NAMES[st.id] || st.id}` +
+    (st.id === "install" && inst.running ? " - " + (inst.progress ? Math.round(inst.progress * 100) + "%" : inst.file || "") : "") + `</span></li>`).join("");
+  const log = $("log"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+  log.textContent = (last.log || []).join("\n");
+  if (atEnd) log.scrollTop = log.scrollHeight;
+  $("error").style.display = last.error ? "block" : "none";
+  $("errorText").textContent = last.error || "";
+  $("done").style.display = last.done ? "block" : "none";
+  const t = $("doneText");
+  t.textContent = "";
+  if (inst.done) {
+    t.textContent = "Installed on your PSP (" + inst.target + "). " + (inst.copied ? inst.copied + " file(s) copied. " :
+      "Everything was already up to date. ") + "Stop USB Connection and start the game from Game > Memory Stick (custom firmware needed).";
+  } else {
+    t.append("Copy the folder ");
+    const p = document.createElement("span"); p.className = "path"; p.textContent = last.output || ""; t.append(p);
+    t.append(" to your memory stick as PSP/GAME/NFS5PSP, or pick your PSP above and press Install on PSP only.");
+  }
+  $("go").textContent = last.running ? "Racing" : "Start";
+  ready(!!last.running);
+}
+
+async function poll() {
+  if (polling) return;
+  polling = setInterval(async () => {
+    const s = await api("/api/status");
+    render(s);
+    const checking = s.game && s.game.path && s.game.ok === undefined;
+    if (!s.running && !checking) { clearInterval(polling); polling = null; if (s.done) info(); }
+  }, 400);
+}
+
+$("pickGame").onclick = async () => {
+  $("pickGame").disabled = true;
+  try { const r = await api("/api/pick", { kind: "game" }); if (r.paths && r.paths[0]) await setGame(r.paths[0]); }
+  finally { $("pickGame").disabled = false; }
+};
+$("game").onchange = () => setGame($("game").value);
+$("pickPsp").onclick = async () => {
+  const r = await api("/api/pick", { kind: "psp" });
+  if (r.paths && r.paths[0]) { $("psp").value = r.paths[0]; ready(false); }
+};
+$("findPsp").onclick = async () => {
+  const r = await api("/api/psp-detect", {});
+  const box = $("found");
+  box.textContent = "";
+  if (!r.found.length) {
+    const n = document.createElement("span"); n.className = "note";
+    n.textContent = "No PSP found - is it connected and in USB mode?"; box.appendChild(n); return;
+  }
+  if (r.found.length === 1) $("psp").value = r.found[0];
+  for (const f of r.found) {
+    const b = document.createElement("button"); b.className = "btn"; b.textContent = f;
+    b.onclick = () => { $("psp").value = f; ready(false); }; box.appendChild(b);
+  }
+  ready(false);
+};
+$("psp").oninput = () => ready(false);
+$("go").onclick = async () => {
+  await api("/api/convert", { game: $("game").value.trim(), psp: $("psp").value.trim() || null });
+  poll();
+};
+$("installOnly").onclick = async () => { await api("/api/install", { psp: $("psp").value.trim() }); poll(); };
+$("open").onclick = () => api("/api/open-output", {});
+gauge(0);
+info().then(() => api("/api/status").then(render));
+</script>
+</body>
+</html>

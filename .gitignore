@@ -44,3 +44,12 @@ analysis/engine_audio/
 
 # --- External reference repositories (read-only, not part of this project) ---
 ref/
+
+# --- Converter: work files and the build it produces (game-derived) ---
+output/
+build/
+pics/
+release/
+
+# README pictures (user decision 2026-12-14)
+!docs/screenshots/*.png

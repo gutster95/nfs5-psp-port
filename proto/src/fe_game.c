@@ -729,7 +729,7 @@ int fg_draw_room(const char *room, const FeCtl *ctl, int n) {
 
 void fg_draw_movie(const FeCtl *c) {   /* film box / circle: the source picks the film as FEMovieBox 0x4cd190 */
     static int demo_k, cur_audio = -1;
-    static const char *const demo[5] = {"er1pc-av", "er2pc-av", "er3pc-av", "er4pc-av", "ch6"};
+    static const char *const demo[5] = {"ch6", "er1pc-av", "er2pc-av", "er3pc-av", "er4pc-av"};   /* ch6 opens on F. Porsche's eyes (user's PC shot) */
     static const char *const chron[5] = {"ch5", "ch3", "ch1", "ch2", "ch4"};   /* 0x507390 by RACEMODEL */
     const char *src = !strncmp(c->acc, "Movie(", 6) ? c->acc + 6 : "";
     const char *nm = NULL;
@@ -747,7 +747,7 @@ void fg_draw_movie(const FeCtl *c) {   /* film box / circle: the source picks th
             cur_audio = c->ex[0];
         }
         if (!movie_update() && demo_src) { demo_k++; cur_audio = -1; }
-        if (c->ex[1]) movie_draw_oval(c->x, c->y, c->w, c->h);
+        if (c->ex[1]) movie_draw_oval(c->x, c->y, c->w, c->h, c->ex[2] ? (uint32_t)c->ex[2] << 24 | 0xFFFFFF : 0xFFFFFFFF);
         else movie_draw(c->x, c->y, c->w, c->h);
     }
 }

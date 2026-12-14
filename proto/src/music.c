@@ -323,7 +323,9 @@ void music_mix(int32_t *acc, int n, int out_rate) {
         return;
     }
     uint32_t fr = s_frac;
-    int vol = s_vol;
+    /* music master of the mix table: the race's game.spl [0] = 52, else the static default 80 (of 127; 0x5d14b0,
+       0x4ab20e), on top of the option level in s_vol */
+    int vol = s_req[0] == 'm' ? (s_vol * 80) / 127 : (s_vol * 52) / 127;
     for (int i = 0; i < n; i++) {
         int k0 = (r & (RING - 1)) * 2, k1 = ((r + 1) & (RING - 1)) * 2;
         int f = fr >> 4;   /* 12-bit fraction */

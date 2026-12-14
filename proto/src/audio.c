@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <malloc.h>
 #include "game.h"
 #include "movie.h"
@@ -28,7 +29,23 @@
 #define FRAC 12
 #define EV 32               /* engine voices per bank */
 #define ENGINE_UPDATE_HZ 33.3f   /* the original consumes one pushed state every third ~100 Hz audio tick */
-#define ENGINE_LEVEL 0.18f  /* output scale of one voice at volume 127 and patch gain 1 */
+/* Mix scale: the original plays every source on one scale (engine voices, effects, music and speech at volume
+   127 = full level, 0x589df0 / DirectSound), so they share MIX_LEVEL here (-6 dB headroom; the output limiter
+   catches the rest). Until 2026-12-14 the engine voices were at 0.18 against music 0.55 and effects 1.0: the engine
+   was 15 dB too quiet against the rest and the music drowned it (user, PSP). */
+#define MIX_LEVEL 0.6f
+#define ENGINE_LEVEL MIX_LEVEL  /* output scale of one voice at volume 127 and patch gain 1 */
+/* The race mix table GameData/Sounds/game.spl (15 i32, loaded to 0x5d14b0; replay.spl in replays) scales each
+   source against its option level (0..127): music [0] 52 x level >> 7 (0x4ab20e), speech [1]/[4] 127 x level x 85
+   >> 14 (0x4a8300), engine [6] 16 x level x 85 >> 7 x listener >> 14 (0x4aa91a, EngineAudio_PushState), effects
+   [9] 107 / rumble [7] 110 / horns [8] 96 x level x event volume x 85 >> 21 (Sfx_PlayEvent 0x4a9940..). As a share
+   of full level with every option at 127: */
+#define MIX_MUSIC  (52.0f / 127.0f)
+#define MIX_SPEECH (127.0f * 127.0f * 85.0f / 16384.0f / 127.0f)
+#define MIX_SFX    (107.0f * 127.0f * 85.0f / 2097152.0f)
+#define MIX_RUMBLE (110.0f * 127.0f * 85.0f / 2097152.0f)
+#define MIX_HORN   (96.0f * 127.0f * 85.0f / 2097152.0f)
+#define SPL_ENGINE 16   /* game.spl [6] (replay.spl 10); the port had the static default 20 */
 
 /* .snd v3 (tools/convert.py build_sound) */
 typedef struct { int32_t sample; int16_t start, end; uint8_t slot, pad[3]; uint8_t vol[512]; } SndVoice;
@@ -216,7 +233,7 @@ static void mix_speech(void) {
     const int16_t *pcm = s_sp;
     if (!pcm) return;
     uint32_t end = (s_sp_len - 1) << FRAC, pos = s_sp_pos, step = s_sp_step;
-    int g = (int)(g_audio_speech * 256.0f);
+    int g = (int)(g_audio_speech * MIX_LEVEL * MIX_SPEECH * 256.0f);
     for (int j = 0; j < BLOCK; j++) {
         if (pos >= end) { s_sp = NULL; break; }
         uint32_t ip = pos >> FRAC, fr = pos & ((1 << FRAC) - 1);
@@ -238,7 +255,7 @@ void audio_sfx_thunder(int k, float pan) {
     if (slot < 0) slot = NSHOT - 1;
     const FxRec *r = &s_fx_rec[s_fx_first[FX_THUNDER] + k];
     if (r->len < 2) return;
-    float g = g_audio_sfx;
+    float g = g_audio_sfx * MIX_LEVEL * MIX_SFX;
     Shot *s = &s_shot[slot];
     s->rec = -1;
     s->pos = 0;
@@ -264,7 +281,7 @@ void audio_sfx_contact(int slot, float vol, float pan) {
     if (vol > 1) vol = 1;
     if (pan < -1) pan = -1;
     if (pan > 1) pan = 1;
-    float g = vol * g_audio_sfx;
+    float g = vol * g_audio_sfx * MIX_LEVEL * (slot < 0x30 ? MIX_RUMBLE : MIX_SFX);
     s_shot[last].rec = -1;
     last ^= 1;
     Shot *s = &s_shot[last];
@@ -290,7 +307,7 @@ void audio_shift(int bank, float vol, float pan) {
     if (vol > 1) vol = 1;
     if (pan < -1) pan = -1;
     if (pan > 1) pan = 1;
-    float g = vol * g_audio_engine * r->gain * 0.5f;
+    float g = vol * g_audio_engine * r->gain * MIX_LEVEL;
     Shot *s = &s_shot[slot];
     s->pos = 0;
     s->pcm = (const int16_t *)(b->blob + r->off);
@@ -351,7 +368,7 @@ static int mix_fx_loop(Voice *vo, int k, int ev, int idx, float amount, float pi
     if (idx < 0 || (uint32_t)idx >= s_fx_count[ev]) idx = 0;
     int ri = (int)s_fx_first[ev] + idx;
     const FxRec *r = &s_fx_rec[ri];
-    int g1 = s_fx_count[ev] && r->len > 1 ? (int)((amount > 1 ? 1 : amount) * 0.5f * g_audio_sfx * 32767.0f) : 0;
+    int g1 = s_fx_count[ev] && r->len > 1 ? (int)((amount > 1 ? 1 : amount) * MIX_LEVEL * (ev == FX_RUMBLE ? MIX_RUMBLE : MIX_SFX) * g_audio_sfx * 32767.0f) : 0;
     if (r->len <= 1 || r->le <= r->ls) { vo->fx_gain[k] = 0; return 0; }
     return mix_loop(vo, k, ri, (const int16_t *)(s_fx_blob + r->off), r->ls, r->le, FX_RATE(r), g1, pitch);
 }
@@ -407,7 +424,7 @@ static float engine_update(Voice *vo, const Bank *b) {
     }
     if (vo->gear_phase > 0) vo->gear_phase--;
     vo->thr = t;
-    int volarg = (((127 * 20 * 0x55) >> 7) * volume) >> 14;
+    int volarg = (((127 * SPL_ENGINE * 0x55) >> 7) * volume) >> 14;
     float rf = vo->redline > 0 ? vo->rpm / vo->redline : 0;
     int rpm16 = (int)((rf < 0 ? 0 : rf > 4 ? 4 : rf) * 65536.0f);
     int prod = spl[9] * rpm16;
@@ -470,6 +487,10 @@ int audio_engine_peak(int i, int reset) {
 }
 
 /* maxv: engine voices allowed for this car (the loudest ones); 0 = silent (fades out) */
+static float s_meter[4];
+static float sum_sq(const int32_t *a, int n);
+static int s_meter_n, s_lim_min = 4096;
+
 static void mix_voice(Voice *vo, int maxv) {
     int bi = vo->bank;
     memset(s_mono, 0, sizeof(s_mono));
@@ -518,6 +539,9 @@ static void mix_voice(Voice *vo, int maxv) {
             mix_stream(b, b->voice[i].sample, &vo->pos[i], pitch, g0, g1[i]);
             any = 1;
         }
+        if (vi == 0) {   /* mix meter: the player's engine as it reaches the output */
+            s_meter[0] += sum_sq(s_mono, BLOCK) * vo->cur_vol * vo->cur_vol;
+        }
         int pk = 0;   /* engine level meter (before the car's distance volume), for the logs */
         for (int i = 0; i < BLOCK; i++) { int a = s_mono[i] < 0 ? -s_mono[i] : s_mono[i]; if (a > pk) pk = a; }
         if (pk > s_eng_peak[vi]) s_eng_peak[vi] = pk;
@@ -536,7 +560,7 @@ static void mix_voice(Voice *vo, int maxv) {
         if (bk >= 0 && bk < s_nbanks && s_banks[bk].ex[EX_HORN] >= 0 && (vo->horn || vo->fx_gain[3])) {
             const Bank *hb = &s_banks[bk];
             const SndRec *r = &hb->rec[hb->ex[EX_HORN]];
-            int g1 = vo->horn ? (int)(0.5f * r->gain * g_audio_engine * 32767.0f) : 0;
+            int g1 = vo->horn ? (int)(MIX_LEVEL * MIX_HORN * r->gain * g_audio_engine * 32767.0f) : 0;
             any |= mix_loop(vo, 3, 0x10000 + bk, (const int16_t *)(hb->blob + r->off), r->ls, r->le, (uint32_t)r->rate, g1, 1.0f);
         }
     }
@@ -563,6 +587,26 @@ static volatile float s_streams_avg;
 #define FULL_VOICES 3
 #define QUIET 0.04f
 
+static int32_t s_mtmp[BLOCK * 2];
+/* integer sums: doubles are emulated on the PSP's single-precision FPU */
+static float sum_sq(const int32_t *a, int n) {
+    int64_t e = 0;
+    for (int i = 0; i < n; i++) { int32_t s = a[i] >> 2; e += (int64_t)s * s; }
+    return (float)e * 16.0f;
+}
+
+/* mix meter (bench/race logs): RMS in dBFS since the last reset of the player's engine, all cars (engines + tyre
+   loops), the music and the output, and the lowest limiter gain in dB */
+void audio_mix_stats(float *o, int reset) {
+    float n = s_meter_n > 0 ? (float)s_meter_n * BLOCK : 1;
+    for (int k = 0; k < 4; k++) {
+        float r = s_meter[k] / (k ? 2 * n : n) / (32767.0f * 32767.0f);
+        o[k] = r > 0 ? 10.0f * log10f(r) : -99.0f;
+    }
+    o[4] = 20.0f * log10f(s_lim_min / 4096.0f);
+    if (reset) { for (int k = 0; k < 4; k++) s_meter[k] = 0; s_meter_n = 0; s_lim_min = 4096; }
+}
+
 static void mix_block(int16_t *out) {
     memset(s_acc, 0, sizeof(s_acc));
     int nv = s_nvoices;
@@ -579,9 +623,13 @@ static void mix_block(int16_t *out) {
         }
         mix_voice(&s_v[v], maxv);
     }
+    s_meter[1] += sum_sq(s_acc, BLOCK * 2);
     if (s_fx_blob) mix_shots();
     mix_speech();
-    music_mix(s_acc, BLOCK, RATE);
+    memset(s_mtmp, 0, sizeof(s_mtmp));
+    music_mix(s_mtmp, BLOCK, RATE);
+    s_meter[2] += sum_sq(s_mtmp, BLOCK * 2);
+    for (int i = 0; i < BLOCK * 2; i++) s_acc[i] += s_mtmp[i];
     movie_mix(s_acc, BLOCK, RATE);
     s_streams_avg = s_streams_avg * 0.95f + s_streams * 0.05f;
     /* output limiter: a block whose peak exceeds LIMIT is turned down at once (ramped over its first 64 frames),
@@ -593,6 +641,8 @@ static void mix_block(int16_t *out) {
     int want = peak > LIMIT ? (int)((int64_t)LIMIT * 4096 / peak) : 4096;
     int g0 = s_lim, g1 = want < g0 ? want : g0 + 23 < want ? g0 + 23 : want;
     s_lim = g1;
+    if (g1 < s_lim_min) s_lim_min = g1;
+    s_meter_n++;
     for (int i = 0; i < BLOCK; i++) {
         int g = i < 64 ? g0 + (g1 - g0) * i / 64 : g1;
         for (int c = 0; c < 2; c++) {
@@ -600,6 +650,9 @@ static void mix_block(int16_t *out) {
             out[i * 2 + c] = s > 32767 ? 32767 : s < -32768 ? -32768 : s;
         }
     }
+    int64_t eo = 0;
+    for (int i = 0; i < BLOCK * 2; i++) eo += (int32_t)out[i] * out[i];
+    s_meter[3] += (float)eo;
 }
 
 static int audio_thread(SceSize args, void *argp) {

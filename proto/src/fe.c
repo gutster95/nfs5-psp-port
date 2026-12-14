@@ -12,6 +12,8 @@
 #include <string.h>
 #include <malloc.h>
 #include "fe.h"
+
+void career_name_osk(void);   /* career.c: PSP on-screen keyboard for the name field */
 const char *career_player_name(void);   /* career.c */
 
 #define SW 480
@@ -742,19 +744,8 @@ void fe_draw(void) {
     fg_draw_room(s_cur.room, s_cur.c, s_cur.n);
     fe_begin2d();
     draw_img(&s_cur.bg, 0, 0);
-    /* the stems the buttons hang on (stemleft/rightheight, up from the top edge) first: they run behind the
-       buttons above them */
-    for (int i = 0; i < s_cur.n; i++) {
-        const FeCtl *c = &s_cur.c[i];
-        int t = c->type;
-        if (!(t == CT_GOTO || t == CT_COMBO || t == CT_COLORBOX || (t == CT_TAB && !(c->flags & 0x40))) || !fg_visible(c))
-            continue;
-        trans_begin(c);
-        if (c->ex[0] > 0) fe_rect(c->x, c->y - c->ex[0] * 272 / 480, 1, c->ex[0] * 272 / 480, 0xFF000000);
-        if (c->ex[1] > 0)
-            fe_rect(c->x + c->w - 1, c->y - c->ex[1] * 272 / 480, 1, c->ex[1] * 272 / 480, 0xFF000000);
-        trans_end();
-    }
+    /* the stems the buttons hang on (stemleft/rightheight in ex[0..1]) are not drawn on the PSP: without the
+       PC's top bar they ended in the 3D rooms as stray black lines (user request 2026-12-14) */
     for (int i = s_cur.n - 1; i >= 0; i--) {   /* last to first, as the original (see fe_data.screen_background) */
         const FeCtl *c = &s_cur.c[i];
         if (c->type != CT_HEADER && fg_visible(c)) { trans_begin(c); draw_ctl(c, i == s_cur.focus); trans_end(); }
@@ -887,7 +878,7 @@ int fe_update(unsigned buttons, unsigned pressed) {
     if (c && c->type == CT_INPUT) {   /* name entry: up/down change the letter, left/right move the cursor */
         if (ud) { fg_step(c->acc, -ud); ud = 0; }
         if (lr) { fg_step(c->acc, 2 * lr); lr = 0; }
-        if (pressed & PSP_CTRL_CROSS) { move_focus(0, 1); return FE_NONE; }   /* X: on to the buttons below */
+        if (pressed & PSP_CTRL_CROSS) { career_name_osk(); move_focus(0, 1); return FE_NONE; }   /* X: keyboard, then the buttons below */
     }
     if (c && lr && c->type == CT_CHRONBOX) { fg_step("Chronicle.Item", lr); lr = 0; }
     if (c && lr && (c->type == CT_COMBO || c->type == CT_COLORBOX || c->type == CT_SETSLIDER || c->type == CT_SETBTN || c->type == CT_BAR ||

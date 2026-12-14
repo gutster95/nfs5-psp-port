@@ -65,7 +65,7 @@ static void pl_apply(void) {
 static void fmt_ms(char *o, int n, int s) { snprintf(o, n, "%02d:%02d", s / 60, s % 60); }
 
 void options_apply(void) {
-    music_set_volume(0.55f * s_lvl[0].v / 127.0f);
+    music_set_volume(0.6f * s_lvl[0].v / 127.0f);   /* audio.c MIX_LEVEL; music.c applies the mix table's master */
     g_audio_sfx = s_lvl[1].v / 127.0f;
     g_audio_engine = s_lvl[2].v / 127.0f;
     g_audio_speech = s_lvl[3].v / 127.0f;

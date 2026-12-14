@@ -375,21 +375,24 @@ void hud_draw(const HudInfo *h) {
         snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
         fe_text(F8, SCR_W - 2, y, s, tc, 2);
     }
-    int tx = lx - 40, ty = 0;
+    /* the boxes as wide as a time ("10:00.00") plus a margin: at 39 px the values ran out on the left (PSP photo) */
+    int bw = fe_text_width(F8, "10:00.00") + 6;
+    if (bw < 39) bw = 39;
+    int tx = lx - 1 - bw, ty = 0;
     char t[24];
     if (g_disp[DISP_RECORD] && h->record > 0) {
         fmt_time(t, sizeof(t), h->record);
-        value_box(tx, ty, 39, t, 21, tc);
+        value_box(tx, ty, bw, t, 21, tc);
         ty += 18;
     }
     float ref = g_disp[DISP_SPLITS] == 1 ? 0 : g_disp[DISP_SPLITS] == 2 ? h->best : g_disp[DISP_SPLITS] == 3 ? h->last : 0;
     if (ref > 0) {   /* best / last lap */
         fmt_time(t, sizeof(t), ref);
-        value_box(tx, ty, 39, t, g_disp[DISP_SPLITS] == 2 ? 23 : 24, tc);
+        value_box(tx, ty, bw, t, g_disp[DISP_SPLITS] == 2 ? 23 : 24, tc);
         ty += 18;
     }
     fmt_time(t, sizeof(t), h->race_time);
-    value_box(tx, ty, 39, t, 18, tc);
+    value_box(tx, ty, bw, t, 18, tc);
     ty += 18;
     /* bottom right: the gear box */
     if (g_disp[DISP_GEAR]) value_box(SCR_W - 34, SCR_H - 17, 34, gear, 10, tc);

@@ -15,7 +15,7 @@ import numpy as np
 
 RATE, BLOCK, EV = 44100, 512, 32
 UPDATE_HZ = 33.3
-ENGINE_LEVEL = 0.18       # audio.c ENGINE_LEVEL
+ENGINE_LEVEL = 0.6        # audio.c ENGINE_LEVEL (= MIX_LEVEL)
 XFADE = [0, 3, 7, 10, 13, 16, 19, 22, 24, 27, 29, 31, 33, 35, 37, 39, 41, 43, 45, 46, 48, 50, 51, 53,
          54, 55, 57, 58, 60, 61, 62, 63, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
          81, 82, 83, 84, 84, 85, 86, 87, 88, 88, 89, 90, 91, 91, 92, 93, 94, 94, 95, 96, 96, 97, 98, 98,
@@ -71,7 +71,7 @@ class Engine:
         elif target < t:
             t += min(int((target - t) / 8), -1)
         self.thr = t = min(t, 255)
-        volarg = (((127 * 20 * 0x55) >> 7) * 1016) >> 14
+        volarg = (((127 * 16 * 0x55) >> 7) * 1016) >> 14   # game.spl [6] = 16 (audio.c SPL_ENGINE)
         rpm16 = int(min(max(rpm / self.red, 0), 4) * 65536)
         prod = spl[9] * rpm16
         b = prod >> 14 if (prod & 0xffffc000) < 0x7fc000 else 0x1ff

@@ -141,6 +141,53 @@ static int load(const char *base, const char *model, int style) {
     return 0;
 }
 
+/* camera right / up in world space (the view matrix's first two rows) for the reflection pass */
+static float s_envb[6];
+static void env_basis(const float *view) {
+    for (int k = 0; k < 3; k++) { s_envb[k] = view[k * 4]; s_envb[3 + k] = view[k * 4 + 1]; }
+}
+
+/* reflection pass as in the race (scene.c emit_car, R3DSpecularTextureLayer 0x445520): the CarExtEnv / CarWindow
+   batches of LOD 0 again with a sphere map, UV from the normal by the GE's environment mapping (lights 0/1 = camera
+   right / up), added with the map's alpha; the current model matrix. The front end uses carcmn.fsh's own maps: FE
+   (a showroom interior with ceiling lights) where the race takes the sky / ground spheres SPC2/3, FEDU (= SPC1, soft
+   streaks) for SPC1 (user's PC screenshot: no sky or trees in the showroom paint) */
+static void draw_env(const CarModel *m) {
+    if (!m->env || !fx_tex(TFX_SPC1)) return;
+    const Batch *b = m->batches + m->lod_first[0];
+    int n = m->lod_count[0], on = 0;
+    for (int i = 0; i < n; i++) {
+        if (!(b[i].flags & BATCH_ENV) || (b[i].flags & BATCH_ROOF_DOWN)) continue;
+        if (b[i].pad2 + b[i].count > m->nenv) continue;
+        const TexRec *t = fx_tex(((b[i].flags >> 12) & 3) ? TFX_FE : TFX_SPC1);
+        if (!t) continue;
+        if (!on) {
+            on = 1;
+            ScePspFVector3 r = {s_envb[0], s_envb[1], s_envb[2]}, u = {s_envb[3], s_envb[4], s_envb[5]};
+            sceGuLight(0, GU_DIRECTIONAL, GU_DIFFUSE, &r);
+            sceGuLight(1, GU_DIRECTIONAL, GU_DIFFUSE, &u);
+            sceGuTexMapMode(GU_ENVIRONMENT_MAP, 0, 1);
+            sceGuEnable(GU_TEXTURE_2D);
+            sceGuEnable(GU_BLEND);
+            sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xFFFFFF);
+            sceGuDisable(GU_ALPHA_TEST);
+            sceGuDepthMask(GU_TRUE);
+            sceGuAmbientColor(0xFFFFFFFFu);   /* material colour (no vertex colour) */
+        }
+        sceGuClutLoad(32, t->pal);
+        sceGuTexImage(0, t->w, t->h, t->w, tex_pixels(t));
+        sceGuTexFlush();
+        sceGuDrawArray(GU_TRIANGLES, GU_NORMAL_8BIT | GU_VERTEX_32BITF | GU_TRANSFORM_3D, b[i].count, NULL,
+                       m->env + b[i].pad2);
+    }
+    if (on) {
+        sceGuTexMapMode(GU_TEXTURE_COORDS, 0, 1);
+        sceGuBlendFunc(GU_ADD, GU_SRC_ALPHA, GU_ONE_MINUS_SRC_ALPHA, 0, 0);
+        sceGuDepthMask(GU_FALSE);
+        sceGuDisable(GU_BLEND);
+    }
+}
+
 /* opaque batches (depth write), then the translucent ones; paint = use the paint CLUT on CarExt batches */
 static void draw_model_ex(const CarModel *m, int paint, const uint32_t *clut, const TexRec *decal) {
     const Batch *b = m->batches + m->lod_first[0];
@@ -167,6 +214,7 @@ static void draw_model_ex(const CarModel *m, int paint, const uint32_t *clut, co
             sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
                            b[i].count, NULL, m->verts + b[i].first);
         }
+        if (pass == 0) draw_env(m);   /* onto the opaque body, before the glass */
     }
 }
 
@@ -584,6 +632,7 @@ int car3d_room(const char *base, const char *room, const char *model, int style,
     sceGuScissor(0, 0, SCR_W, SCR_H);
     sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
     sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)view);
+    env_basis(view);
     gu_3d_state();
     mat_identity(mm);
     sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)mm);
@@ -708,6 +757,7 @@ void car3d_draw(const char *base, const char *model, int style, uint32_t paint, 
     sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
     sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)view);
     sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)model_m);
+    env_basis(view);
     gu_3d_state();
 
     draw_model(&s_m, 1);

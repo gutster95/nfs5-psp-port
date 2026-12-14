@@ -1324,7 +1324,8 @@ def build_sfx(root, out_dir):
 # ------------------------------------------------------------ main -----------
 FX_SHAPES = ('SHAD', 'SKDP', 'CARG', 'SPIK', 'GLNT')   # order = index at run time (main.c FX_*)
 FX_PARTICLES = ('rain', 'snow')   # Render/particle.fsh, appended after FX_SHAPES (TFX_RAIN, TFX_SNOW)
-FX_ENV = ('SPC1', 'SPC2', 'SPC3')   # CarModel/carcmn.fsh car reflection sphere maps (TFX_SPC1..3)
+FX_ENV = ('SPC1', 'SPC2', 'SPC3', 'FE  ')   # CarModel/carcmn.fsh car reflection sphere maps (TFX_SPC1..3);
+# 'FE  ' = the front end's (showroom interior; FEDU = SPC1) -> TFX_FE
 
 
 def build_weather(root, track, out_path):

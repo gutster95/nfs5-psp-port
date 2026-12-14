@@ -13,7 +13,7 @@ typedef struct { uint16_t w, h, flags, npaint; uint32_t pad[2]; uint32_t pal[256
 enum { TEX_CUTOUT = 1, TEX_BLEND = 2, TEX_PAINT = 4, TEX_VEGETATION = 8 };   /* VEGETATION: tracks, no collision */
 static inline const void *tex_pixels(const TexRec *t) { return (const uint8_t *)t + sizeof(TexRec); }
 /* race effect textures of Render/common.fsh (data/fx/common.tex, main.c fx_load): car shadow, skid marks */
-enum { TFX_SHAD, TFX_SKDP, TFX_CARG, TFX_SPIK, TFX_GLNT, TFX_RAIN, TFX_SNOW, TFX_SPC1, TFX_SPC2, TFX_SPC3, TFX_N };   /* + Render/particle.fsh rain, snow */
+enum { TFX_SHAD, TFX_SKDP, TFX_CARG, TFX_SPIK, TFX_GLNT, TFX_RAIN, TFX_SNOW, TFX_SPC1, TFX_SPC2, TFX_SPC3, TFX_FE, TFX_N };   /* + Render/particle.fsh rain, snow */
 const TexRec *fx_tex(int k);   /* NULL if missing */
 
 typedef struct { float cx, cy, cz, r; uint32_t first, count; int16_t tex; uint16_t flags; uint32_t pad; } Group;
@@ -114,6 +114,7 @@ typedef struct {
     float time;                    /* seconds: UV animation of track groups (flag 0x20) */
     int skip;                      /* cost checks: 1 translucent track groups, 2 cars */
     int use_mips;                  /* use the track textures' mip levels */
+    int mip_bias;                  /* mip level bias in 1/16 levels (negative = sharper) */
     const TexRec *env_tex[3];      /* car reflection sphere maps SPC1..3 (0: no reflection pass) */
     uint32_t night_mul;            /* night/dusk: the frame is multiplied by this colour (0xBBGGRR) before the light
                                       glares; 0 = day */

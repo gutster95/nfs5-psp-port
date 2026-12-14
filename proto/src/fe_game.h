@@ -77,6 +77,7 @@ const char *fg_trk_holder(int i);
 void career_init(const char *base);
 int career_text(const char *acc, char *o, int n);
 int career_step(const char *acc, int d);
+void career_name_osk(void);   /* X on the name field: PSP on-screen keyboard */
 int career_list(const char *acc, int i, char *o, int n);
 int career_list_sel(const char *acc, int set);
 float career_value(const char *acc);

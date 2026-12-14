@@ -68,6 +68,8 @@ static void track_ring(Track *t, const uint32_t *h) {
     }
 }
 
+int g_uv_centre = 1;   /* autotest `uvcentre 0`: track UVs as converted (A/B check) */
+
 int track_load(Track *t, const char *path) {
     memset(t, 0, sizeof(*t));
     t->blob = load_blob(path, &t->size);
@@ -87,6 +89,20 @@ int track_load(Track *t, const char *path) {
     if (t->sky_cloud >= t->ntex) t->sky_cloud = -1;
     track_ring(t, h);
     t->cloud_sx = h[15] & 255; t->cloud_sy = (h[15] >> 8) & 255; t->wind = (h[15] >> 16) & 255; t->wind_dir2 = h[15] >> 24;
+    /* UVs centred per triangle (integer shift; textures repeat, so the picture is the same). The GE picks the mip
+       level once per triangle from the screen gradient of the s/w and t/w planes (gpu probes in PPSSPP's software
+       rasterizer), which grows with the size of s and t themselves: a triangle at u = 6..22 (tiled road and rock)
+       got levels far too coarse next to one at u = 0..1 (user, PSP, 2026-12-14: some faces sharp, others mush) */
+    for (uint32_t g = 0; g < (g_uv_centre ? t->ngroups : 0); g++) {
+        Group *gr = &t->groups[g];
+        if (gr->count % 3) continue;
+        for (uint32_t i = 0; i < gr->count; i += 3) {
+            Vert *v = t->verts + gr->first + i;
+            float mu = (v[0].u + v[1].u + v[2].u) * (1.0f / 3), mv = (v[0].v + v[1].v + v[2].v) * (1.0f / 3);
+            float su = (float)(int)(mu < 0 ? mu - 0.5f : mu + 0.5f), sv = (float)(int)(mv < 0 ? mv - 0.5f : mv + 0.5f);
+            for (int k = 0; k < 3; k++) { v[k].u -= su; v[k].v -= sv; }
+        }
+    }
     base_name(t->name, path);
     t->nverts_file = t->nverts; t->ngroups_file = t->ngroups;
     sceKernelDcacheWritebackAll();

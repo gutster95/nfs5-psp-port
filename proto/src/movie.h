@@ -13,7 +13,7 @@ int movie_update(void);       /* main thread, once per shown frame: decodes due 
 const FeImg *movie_frame(void);                           /* the current picture (ABGR 8888) or 0 */
 void movie_draw(int x, int y, int w, int h);
 void movie_draw_wide(void);
-void movie_draw_oval(int x, int y, int w, int h);         /* in the ellipse of the rectangle (MOVIECIRCLE) */                               /* full screen without the film's letterbox bars */              /* picture letterboxed into the rectangle */
+void movie_draw_oval(int x, int y, int w, int h, uint32_t col);         /* in the ellipse of the rectangle (MOVIECIRCLE) */                               /* full screen without the film's letterbox bars */              /* picture letterboxed into the rectangle */
 void movie_mix(int32_t *acc, int n, int out_rate);        /* audio thread: adds the film's sound */
 void movie_debug(char *o, int n);
 void movie_stats(int *frames, int *late, int *decode_us);

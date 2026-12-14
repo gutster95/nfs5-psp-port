@@ -3,6 +3,8 @@
  * near plane). Body of LOD 0 without the window glass and the wheels, then the cockpit batches (interior, the
  * driver's arms and hands); part 5 turns with the steering about the steering column. */
 #include <string.h>
+#include <stdlib.h>
+#include <malloc.h>
 #include <math.h>
 #include <pspkernel.h>
 #include <pspgu.h>
@@ -34,6 +36,51 @@ static void steer_matrix(float *o, const float *p, float tilt, float ang) {
     memcpy(o, R, sizeof(R));
 }
 
+/* hands: the converter keeps the steering frames HAND_F (car_model.HAND_FRAMES) of the original's 0..9 sweep as
+   batch sets pad[0] = 1..5 with the same triangles. Drawing only the nearest set left the arms standing still on
+   small steering moves while the wheel turned (user, PSP, 2026-12-14): the two sets around the steering frame are
+   blended per vertex into a buffer (double-buffered: the GE reads the previous frame's while this one is built). */
+int g_cockpit_skip;   /* autotest `ckskip N`: 1 body set, 2 interior set left out (finding z-fights) */
+
+static const float HAND_F[5] = {0, 2, 4.5f, 7, 9};
+static Vert *s_hand_buf[2];
+static int s_hand_cap, s_hand_flip;
+
+static const Vert *hands_blend(const CarModel *m, const Batch *b, int nb, float frame, int *first_set) {
+    int k = 0;
+    while (k < 3 && frame > HAND_F[k + 1]) k++;
+    float t = (frame - HAND_F[k]) / (HAND_F[k + 1] - HAND_F[k]);
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    *first_set = k + 1;
+    /* batches of set k+1 and k+2 in order; they must pair up with equal counts */
+    int ia[64], ib[64], na = 0, nbb = 0, total = 0;
+    for (int i = 0; i < nb; i++) {
+        if (b[i].pad[0] == k + 1 && na < 64) { ia[na++] = i; total += b[i].count; }
+        else if (b[i].pad[0] == k + 2 && nbb < 64) ib[nbb++] = i;
+    }
+    if (na != nbb || !na) return NULL;
+    for (int j = 0; j < na; j++) if (b[ia[j]].count != b[ib[j]].count) return NULL;
+    if (total > s_hand_cap) {
+        for (int q = 0; q < 2; q++) { free(s_hand_buf[q]); s_hand_buf[q] = memalign(16, total * sizeof(Vert)); }
+        s_hand_cap = (s_hand_buf[0] && s_hand_buf[1]) ? total : 0;
+        if (!s_hand_cap) return NULL;
+    }
+    s_hand_flip ^= 1;
+    Vert *o = s_hand_buf[s_hand_flip], *w = o;
+    for (int j = 0; j < na; j++) {
+        const Vert *a = m->verts + b[ia[j]].first, *c = m->verts + b[ib[j]].first;
+        for (uint32_t v = 0; v < b[ia[j]].count; v++, w++) {
+            *w = a[v];
+            w->x = a[v].x + (c[v].x - a[v].x) * t;
+            w->y = a[v].y + (c[v].y - a[v].y) * t;
+            w->z = a[v].z + (c[v].z - a[v].z) * t;
+        }
+    }
+    sceKernelDcacheWritebackRange(o, total * sizeof(Vert));
+    return o;
+}
+
 static void bind(const CarModel *m, const Batch *b, const uint32_t *clut, const TexRec *decal) {
     const TexRec *t = (b->flags & BATCH_DECAL) ? decal : (b->page >= 0 && b->page < m->npages) ? m->pages[b->page] : NULL;
     if (b->flags & BATCH_DECAL) clut = NULL;
@@ -48,10 +95,11 @@ static void bind(const CarModel *m, const Batch *b, const uint32_t *clut, const 
 void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     const CarModel *m = ck->model;
     if (!m) return;
-    /* the scene's projection with a near plane of 5 cm and a far plane of 20 m */
+    /* the scene's projection with a near plane of 5 cm (10 cm cut the Boxster's roof lining) and a far plane of
+       10 m (was 20 m; the car is shorter, 16-bit depth) */
     float pr[16];
     memcpy(pr, proj_scene, sizeof(pr));
-    const float n = 0.05f, f = 20.0f;
+    const float n = 0.05f, f = 10.0f;
     pr[10] = (f + n) / (n - f);
     pr[14] = 2 * f * n / (n - f);
     sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)pr);
@@ -81,12 +129,20 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
     int hand_frame = 1 + (int)(sf + 0.5f);
     if (hand_frame < 1) hand_frame = 1;
     if (hand_frame > 5) hand_frame = 5;
+    /* blended hands: steering frame 4.5 (1 - steer), the wheel model turns linearly with it */
+    const Vert *hands = hands_blend(m, m->batches + m->int_first, (int)m->int_count, 4.5f * (1.0f - ck->steer),
+                                    &hand_frame);
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0) { sceGuDisable(GU_BLEND); sceGuDepthMask(GU_FALSE); }
         else { sceGuEnable(GU_BLEND); sceGuDisable(GU_ALPHA_TEST); sceGuDepthMask(GU_TRUE); }   /* soft rims */
         for (int set = 0; set < 2; set++) {
             const Batch *b = m->batches + (set ? m->int_first : m->lod_first[0]);
             int nb = set ? (int)m->int_count : (int)m->lod_count[0];
+            if (g_cockpit_skip & (1 << set)) continue;
+            /* the body set is pushed back in depth (viewport Z centre, GE 0x47; about 2 cm at the dash): the hood /
+               cowl edge lies almost on the dash top and z-fought with it as a dashed black line along the
+               windscreen base (user, PSP, 2026-12-14) */
+            sceGuSendCommandf(71, set ? 32767.0f : 32767.0f - 48.0f);
             int cur = -1;
             for (int i = 0; i < nb; i++) {
                 if (((b[i].flags & BATCH_BLEND) != 0) != pass) continue;
@@ -124,9 +180,14 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
                 }
                 if ((b[i].flags & BATCH_DECAL) && !ck->decal) continue;
                 bind(m, &b[i], ck->clut, ck->decal);
-                const Vert *vb = (ck->dverts && b[i].first < m->ndeform) ? ck->dverts : m->verts;
+                const Vert *src = (ck->dverts && b[i].first < m->ndeform) ? ck->dverts + b[i].first : m->verts + b[i].first;
+                if (hands && set && b[i].pad[0]) {   /* blended copy: this batch's place among its set's batches */
+                    uint32_t off = 0;
+                    for (int j = 0; j < i; j++) if (b[j].pad[0] == b[i].pad[0]) off += b[j].count;
+                    src = hands + off;
+                }
                 sceGuDrawArray(GU_TRIANGLES, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D,
-                               b[i].count, NULL, vb + b[i].first);
+                               b[i].count, NULL, src);
             }
         }
     }
@@ -174,6 +235,7 @@ void cockpit_draw(const Cockpit *ck, const float *proj_scene) {
             if (ck->dim) sceGuEnable(GU_LIGHTING);
         }
     }
+    sceGuSendCommandf(71, 32767.0f);
     sceGuDepthMask(GU_FALSE);
     if (ck->dim) sceGuDisable(GU_LIGHTING);
     sceGuDisable(GU_BLEND);

@@ -507,7 +507,8 @@ void movie_draw_wide(void) {   /* full screen: the film's own letterbox bars cut
     fe_img_draw(&mid, 0, (272 - dh) / 2, 480, dh, 0xFFFFFFFF);
 }
 
-void movie_draw_oval(int x, int y, int w, int h) {   /* MOVIECIRCLE: the picture (without its bars) in an ellipse */
+void movie_draw_oval(int x, int y, int w, int h, uint32_t col) {   /* MOVIECIRCLE: the picture (without its bars) in an ellipse,
+   tinted with the layout colour (GameSetup 0x80FFFFFF: half transparent over the oval glass) */
     const FeImg *im = movie_frame();
     if (!im) return;
     float rows = s_h * 11.0f / 15.0f, r0 = (s_h - rows) * 0.5f;
@@ -529,7 +530,7 @@ void movie_draw_oval(int x, int y, int w, int h) {   /* MOVIECIRCLE: the picture
             o[3] = v0 + (p[k][1] * 0.5f + 0.5f) * ph;
         }
     }
-    fe_img_tris(im, v, SEG * 3, 0xFFFFFFFF);
+    fe_img_tris(im, v, SEG * 3, col);
 }
 
 const FeImg *movie_frame(void) { return s_open && s_rgb_cur >= 0 ? &s_img : NULL; }

@@ -43,7 +43,8 @@ me %s
 clip %s
 view %s
 night %s
-' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" "${CAMERA:-2}" "${REARVIEW:-0}" "${FXOFF:-0}" "${HUD:-2}" "${ME:-1}" "${CLIP:-1}" "${VIEW:--1}" "${NIGHT:--1}" > "$HOST/autotest.txt" ;;
+music %s
+' "$TRAFFIC" "${TRACKS:-alps}" "$CAR" "${CAMERA:-2}" "${REARVIEW:-0}" "${FXOFF:-0}" "${HUD:-2}" "${ME:-1}" "${CLIP:-1}" "${VIEW:--1}" "${NIGHT:--1}" "${MUSIC:-0}" > "$HOST/autotest.txt" ;;
   shots) printf 'mode shots
 tracks %s
 car 993
@@ -66,6 +67,7 @@ smacktest %s
 ' "${KEYS:-XWDWXWS}" "${TRACKS:-alps}" "${RACESECS:-60}" "${CAMERA:-2}" "${IDLE:-0}" "${CAMLOG:-0}" "${SCENE:-0}" "${SMACKTEST:-0}" > "$HOST/autotest.txt" ;;
   *) rm -f "$HOST/autotest.txt" ;;
 esac
+if [ -n "${EXTRA:-}" ] && [ -f "$HOST/autotest.txt" ]; then printf '%b\n' "$EXTRA" >> "$HOST/autotest.txt"; fi   # extra autotest lines ("\n"-separated)
 
 if ! tasklist | grep -qi usbhostfs_pc; then
     powershell -NoProfile -Command "Start-Process -WindowStyle Hidden -WorkingDirectory '$(cygpath -w "$HOST")' -FilePath '$(cygpath -w "$TOOLS/usbhostfs_pc.exe")' -ArgumentList '-n','.' -RedirectStandardOutput '$(cygpath -w "$PROJ/proto/usbhostfs.log")' -RedirectStandardError '$(cygpath -w "$PROJ/proto/usbhostfs.err")'" || exit 1

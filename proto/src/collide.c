@@ -241,6 +241,8 @@ void road_free(RoadGrid *g) {
     memset(g, 0, sizeof(*g));
 }
 
+int g_ground_top;   /* road_ground: 1 = the highest surface wins (drawn ground: car shadows, skid marks) */
+
 int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, float *n, int *surf) {
     if (!g->cell_start) return 0;
     int cx, cz;
@@ -265,7 +267,7 @@ int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, fl
     }
     if (!bv) return 0;
     /* terrain often overlaps the road edge a few cm above it: the road wins when it is that close */
-    int road = rv && best_road > best - 0.3f;
+    int road = rv && best_road > best - (g_ground_top ? 0.0f : 0.3f);
     const Vert *v = road ? rv : bv;
     *h = road ? best_road : best;
     if (surf) *surf = !road;

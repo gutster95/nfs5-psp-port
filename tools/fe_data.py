@@ -250,9 +250,33 @@ def screen_background(root, secs, art, layouts_dir):
                 if c.get('id') in STATIC:
                     draw_static(img, c, art)
     for c in secs[:0:-1]:
-        if c.get('id') in STATIC:
+        if c.get('id') in STATIC and not button_tick(c, secs):
             draw_static(img, c, art)
     return img
+
+
+BUTTONS = {'NFS5.GOTOBUTTON', 'NFS5.ComboBoxSlider', 'NFS5.ColorBox', 'NFS5.TABBUTTON', 'NFS5.CARSETTINGBUTTON',
+           'NFS5.CheckBox'}
+
+
+def button_tick(c, secs):
+    """A thin vertical line ending at a button's top or bottom edge (the little connector ticks under OK / DONE
+    buttons): left out on the PSP (user request 2026-12-14; the buttons' stems are not drawn either)."""
+    if c.get('id') not in ('NFS5.Rectangle', 'NFS5.GLINTYLINE', 'NFS5.PANEL'):
+        return False
+    x, y = ints(c.get('pos', '0,0'))
+    w, h = ints(c.get('size', '0,0'))
+    if w > 2 or h < 4:
+        return False
+    for b in secs[1:]:
+        if b.get('id') not in BUTTONS:
+            continue
+        bx, by = ints(b.get('pos', '0,0'))
+        bw = ints(b.get('width', '0'), 1)[0] or ints(b.get('size', '0,0'))[0]
+        bh = ints(b.get('height', '0'), 1)[0] or ints(b.get('size', '0,0'))[1]
+        if bx - 2 <= x <= bx + bw + 2 and (abs(y - (by + bh)) <= 3 or abs(y + h - by) <= 3):
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ preview
@@ -571,6 +595,15 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
         return
     secs = drop_buttons(secs)
     h = secs[0]
+    if h.get('screen', '').upper() == 'ID_MOVIEOVAL' and h.get('room', '').upper() == 'ID_NONE':
+        # the movie oval screens reached from the main menu (single player, load replay, profiles): room ID_NONE
+        # keeps the room shown before and the same screen frame keeps its film, so the garage and the demo loop of
+        # GameSetup go on behind them (user's PC original); the oval rim pictures and the MOVIECIRCLE are added
+        gs = read_lay(find(ldir, 'GameSetup.lay'))
+        keep = [c for c in gs[1:] if c.get('id') == 'NFS5.MOVIECIRCLE' or
+                (c.get('id') == 'NFS5.PICTURE' and c.get('shapepathname', '').lower() == 'movieoval.fsh')]
+        h = dict(h, room='ID_GARAGE')
+        secs = [h] + secs[1:] + keep
     bg = screen_background(root, secs, art, ldir).resize((W, H), Image.LANCZOS)
     a = np.array(bg)
     recs = []
@@ -627,9 +660,13 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             ch = c.get('id') == 'NFS5.PLAYERDRIVERPICTURE'
             v = c.get('ournumber', '')
             ex[0], ex[1] = (int(v) if ch and v.isdigit() else 0), int(ch)
-            w, hh = 54, 64
-        if t == 29:   # licence badge: the card (245 x 132)
-            w, hh = 245, 132
+            if c.get('id') != 'NFS5.MINIPLAYERPICTURE':   # the mini one keeps its size (16 x 19)
+                w, hh = 54, 64
+        if t == 29:   # licence badge: the card (245 x 132); MINIBADGE (0x4cf610) = the card alone stretched to its size
+            if c.get('id') == 'NFS5.MINIBADGE':
+                ex[0] = 1
+            else:
+                w, hh = 245, 132
         if t == 26:   # chronicle picture icon: its item number
             v = c.get('number', '')
             ex[0] = int(v) if v.isdigit() else 0
@@ -667,6 +704,8 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
             acc = 'Movie(%s)' % c.get('othersource', '')
             ex[0] = 1 if c.get('audio', '0') == '1' else 0
             ex[1] = 1 if c.get('id', '').upper() == 'NFS5.MOVIECIRCLE' else 0
+            col = c.get('color', '')   # ex[2] = alpha of the layout colour (GameSetup 0x80FFffff)
+            ex[2] = int(col, 16) >> 24 if col.lower().startswith('0x') else 0
         flags = medium & 7
         if c.get('id') == 'NFS5.GRAPHICTABBUTTON':
             # option tab drawn as a tabs.fsh wedge (fe/tabs<k>.img): open tab = selectedshape, cursor = hovershape,
@@ -692,9 +731,18 @@ def compile_layout(root, name, art, out_dir, secs=None, page=False):
         if not cb and not c.get('destination', '') and c.get('name', '') in ('ID_CREDSFWD', 'ID_CREDSBACK'):
             cb = c['name'][3:]   # credits.lay: the buttons are found by name (FECreditsCallBackList)
         py = round(y * SY)
+        px = round(x * SX)
+        pcf = c.get('fontpathname', '').lower().replace('.ffn', '')
+        if t == 1 and align == 0 and pcf in ('univers17b', 'univers20b', 'univers24b') and _TEXT_CTX:
+            # big titles ("s i n g l e   p l a y e r" ends at the vertical line at x 314): keep the original's right
+            # end, our smaller font is narrower
+            txt = _TEXT_CTX['strings'].get(sid, '') if sid >= 0 else ''
+            pf, of = _TEXT_CTX['pcfonts'].get(pcf), _TEXT_CTX['fonts'].get(fe_font(pcf))
+            if txt and pf and of:
+                px = round((x + pf.width(txt)) * SX) - of.width(txt)
         if t in (1, 7):
             py = text_y(y, c.get('fontpathname', c.get('fontpath', 'univers7b')))
-        recs.append(CTL.pack(t, font, align, flags, round(x * SX), py, round(w * SX), round(hh * SY),
+        recs.append(CTL.pack(t, font, align, flags, px, py, round(w * SX), round(hh * SY),
                              sid, ht, c0, c1, c2, *ex, acc.encode('latin-1')[:47], cb.encode('latin-1')[:31],
                              c.get('destination', '').replace('.lay', '').encode('latin-1')[:23]))
     # indicator bars without an accessor (car compare) show the value of the watch on their row

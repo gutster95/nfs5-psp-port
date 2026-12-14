@@ -28,6 +28,7 @@ void road_free(RoadGrid *g);
 /* ground below (x, y_probe, z): highest ground triangle not more than 1.5 m above y_probe (the road wins when
    within 0.3 m). Returns 1 with height, normal and surface (0 road, 1 off-road; surf may be 0), 0 = no ground. */
 int road_ground(const RoadGrid *g, float x, float y_probe, float z, float *h, float *n, int *surf);
+extern int g_ground_top;   /* 1: road_ground returns the highest surface (terrain overlapping the road a few cm above it) */
 /* deepest wall segment overlapping the circle (x, z, r) within the height range ylo..yhi:
    returns 1 with the push-out direction (from the wall to the circle centre) and the penetration */
 int road_wall(const RoadGrid *g, float x, float z, float r, float ylo, float yhi, float *nx, float *nz, float *pen);
@@ -168,6 +169,7 @@ void audio_stop(void);
    lite: exterior voices and gear shift only (other cars than the player) */
 int audio_bank_load(const char *path, const char *name, int lite);
 const char *audio_bank_name(int bank);
+void audio_mix_stats(float *o, int reset);   /* RMS dBFS: player engine, cars, music, output; [4] min limiter dB */
 int audio_engine_peak(int i, int reset);   /* largest engine sample of car i before its volume (log) */
 int audio_engine_spl(int i, int k);   /* field k of car i's engine mix parameters */
 void audio_banks_free(void);

@@ -435,7 +435,9 @@ void scene_build(const SceneIn *in, uint32_t *list, int list_words, Vert *vbuf, 
         /* TFLT: mag linear, min linear between the two nearest mip levels (trilinear). With the nearest level
            (until 2026-12-12) the level boundary showed as an edge travelling along the road ahead (user, PSP) */
         ge_put(&c.l, GE(0xC6, (1 << 8) | 7));
-        ge_put(&c.l, GE(0xC8, 0));              /* TLEVEL: auto, bias 0 */
+        /* TLEVEL: auto, bias (s8 in 1/16 levels, bits 16..23). The PSP's level choice on 480x272 came out a level
+           too coarse: the road and rock textures looked soft (user, PSP, 2026-12-14) */
+        ge_put(&c.l, GE(0xC8, (in->mip_bias & 0xFF) << 16));
     }
     ge_put(&c.l, GE(GE_TPSM, 5));           /* GU_PSM_T8 */
     ge_put(&c.l, GE(GE_CMODE, 3 | (0xFF << 8)));   /* palette 8888, mask 0xff */
