@@ -157,7 +157,7 @@ int fe_text(int font, int x, int y, const char *s, uint32_t c, int align) {
         int cx = align == 2 ? x - s_fitw : align == 1 ? x - s_fitw / 2 : x, over = w - s_fitw;
         int t = s_frame % (120 + over * 4 + 120 + over * 4);   /* hold 2 s, run 15 px/s, hold, back */
         int off = t < 120 ? 0 : t < 120 + over * 4 ? (t - 120) / 4 : t < 240 + over * 4 ? over : over - (t - 240 - over * 4) / 4;
-        sceGuScissor(cx < 0 ? 0 : cx, 0, cx + s_fitw, 272);
+        sceGuScissor(cx < 0 ? 0 : cx, 0, cx < 0 ? s_fitw + cx : s_fitw, 272);   /* x, y, width, height */
         x = cx - off;
         align = 0;
     }

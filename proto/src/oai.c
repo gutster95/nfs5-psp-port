@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "oai.h"
+#include "load.h"
 
 int g_oai_skill;
 int g_oai_mode;
@@ -32,7 +33,7 @@ int oai_load(OaTrack *t, const char *path) {
     long len = ftell(f);
     fseek(f, 0, SEEK_SET);
     uint8_t *b = malloc(len);
-    if (!b) { fclose(f); return -2; }
+    if (!b) { fclose(f); return LOAD_NOMEM; }
     if (fread(b, 1, len, f) != (size_t)len) { fclose(f); free(b); return -3; }
     fclose(f);
     int32_t h[11];
@@ -49,7 +50,7 @@ int oai_load(OaTrack *t, const char *path) {
     t->junction = calloc(t->njunctions ? t->njunctions : 1, sizeof(OaJunction));
     t->section_of = malloc(sizeof(int16_t) * (t->nnodes ? t->nnodes : 1));
     t->model = calloc(t->nmodels ? t->nmodels : 1, sizeof(OaModel));
-    if (!t->junction || !t->section_of || !t->model) { oai_free(t); return -5; }
+    if (!t->junction || !t->section_of || !t->model) { oai_free(t); return LOAD_NOMEM; }
     for (int j = 0; j < t->njunctions; j++) {
         OaJunction *J = &t->junction[j];
         int32_t n; memcpy(&n, b + o, 4); o += 4;

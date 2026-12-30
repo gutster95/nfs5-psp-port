@@ -104,6 +104,7 @@ typedef struct {
 void car_params_load(CarParams *p, const char *sim_path, const char *phy_path, int manual, const float *tune);
 void car_params_parts(const uint8_t *const *parts, int n, const float *dmg);   /* installed parts for the next load */   /* .sim + .phy (NULL: next to the .sim) */
 extern OWorld g_oworld;                                     /* original support polygons and barrier edges */
+void physics_unload(void);   /* frees the collision world and the AI graph */
 int physics_load_track(const char *col_path, int autobahn); /* tracks/<name>.col; 0 = ok */
 /* objects.c: track groups of smackables / smashing boxes (group flag 0x40) follow their objects */
 int objects_setup(Track *t, const OWorld *w, const char *smp);   /* after mission props; returns the matched groups;
@@ -236,6 +237,7 @@ extern int g_disp[DISP_N];
 typedef struct {
     float speed_kmh, rpm01, redline_rpm, rpm;
     int gear, position, ncars, lap;
+    int nlaps;             /* laps of a circuit race, 0 = no lap rows */
     float race_time;
     /* map: track centre line and cars (world x, z; car 0 = player), player heading */
     const float *path_xyz;               /* npath points, stride path_stride floats */

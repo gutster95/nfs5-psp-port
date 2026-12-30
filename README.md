@@ -7,7 +7,7 @@ written in C. The game's systems that matter for how it plays (vehicle physics, 
 sounds, camera, careers) are ported from the original `Porsche.exe`. The port was made with the help of AI
 (Claude Code).
 
-**Status: v0.1 alpha.** Most of the single-player game runs. Expect bugs, rough edges and missing details. Please
+**Status: v0.2 alpha.** Most of the single-player game runs. Expect bugs, rough edges and missing details. Please
 report what you find (see [Reporting problems](#reporting-problems)).
 
 **No game code and no game data are included.** You need your own PC copy of the game. The converter in this
@@ -42,7 +42,8 @@ To check your file:
 ## What you need
 
 - A PSP that can run homebrew with extended memory: **PSP-2000, PSP-3000 or PSP Go** with custom firmware
-  (e.g. ARK-4/5 or PRO/LME). The PSP-1000 has too little memory (32 MB).
+  (e.g. ARK-4/5 or PRO/LME). The PSP-1000 is not
+  supported: it has too little memory (32 MB) for most tracks.
   - All measurements were made on a PSP-3000 with ARK-5 at 333 MHz.
 - About **600 MB** free on the memory stick.
 - A computer with **Python 3.9 or newer** (Windows, macOS or Linux). The converter installs the two Python packages
@@ -51,7 +52,7 @@ To check your file:
 
 ## Install
 
-1. Download the release package (`NFS5PSP-v0.1-alpha.zip`) from the
+1. Download the release package (`NFS5PSP-v0.2-alpha.zip`) from the
    [Releases](https://github.com/gutster95/nfs5-psp-port/releases) page and unpack it.
 2. Start the converter:
    - Windows: double-click `convert.bat`.
@@ -101,9 +102,9 @@ records and options (`save/` in the game folder on the PSP) stay.
 - Rain does not change grip. Barrier sparks and ground contact sounds are missing.
 - Foothills, forest and the Monaco tracks run below 60 fps at times (the PSP's graphics chip is the limit).
 - The car shadow on the ground flickers or is partly missing at places (e.g. the Côte d'Azur tunnels).
+- If the memory runs out, the game says so and returns to the menu: use fewer or equal cars, or a smaller track.
 - Load times of several seconds per race.
 - The game can quit to the XMB now and then without an error message (seen once in the menus, cause unknown).
-- The lap counter overlaps the opponent list in the top right corner.
 - The options for PC graphics, force feedback and keyboard keys are hidden. The race HUD layout is fixed.
 
 ## Controls
@@ -153,7 +154,7 @@ python -I tools/room_data.py <game folder> proto/data
 python -I tools/engine_levels.py <game folder> proto/data
 bash proto/build.sh              # development build: debug overlay (SELECT), debug keys, screenshots
 bash proto/build.sh RELEASE=1    # release build -> build/release/EBOOT.PBP
-python tools/make_release.py     # release/NFS5PSP-v0.1-alpha.zip
+python tools/make_release.py     # release/NFS5PSP-v0.2-alpha.zip
 ```
 
 ## Credits

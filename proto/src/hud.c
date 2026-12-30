@@ -374,6 +374,24 @@ void hud_draw(const HudInfo *h) {
         fe_text(F7, lx + 2, y + 1, hs(17), 0xFFFFFFFF, 0);
         snprintf(s, sizeof(s), "%d/%d", h->position, h->ncars);
         fe_text(F8, SCR_W - 2, y, s, tc, 2);
+        y += 11;
+    }
+    if (h->nlaps > 0) {   /* circuits: the lap, then the last and best lap (unless Display.Splits shows them) */
+        fe_rect(lx, y, lw, 11, LABEL_BG);
+        fe_text(F7, lx + 2, y + 1, hs(19), 0xFFFFFFFF, 0);
+        snprintf(s, sizeof(s), "%d/%d", h->lap, h->nlaps);
+        fe_text(F8, SCR_W - 2, y, s, tc, 2);
+        y += 11;
+        for (int k = 0; k < 2; k++) {
+            float v = k ? h->best : h->last;
+            if (v <= 0 || g_disp[DISP_SPLITS] == (k ? 2 : 3)) continue;
+            char lt[24];
+            fmt_time(lt, sizeof(lt), v);
+            fe_rect(lx, y, lw, 9, PANEL_BG);
+            fe_text(F7, lx + 2, y, hs(k ? 23 : 24), 0xFFFFFFFF, 0);
+            fe_text(F7, SCR_W - 2, y, lt, tc, 2);
+            y += 9;
+        }
     }
     /* the boxes as wide as a time ("10:00.00") plus a margin: at 39 px the values ran out on the left (PSP photo) */
     int bw = fe_text_width(F8, "10:00.00") + 6;

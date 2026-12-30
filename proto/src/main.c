@@ -33,6 +33,7 @@
 #include <math.h>
 #include <malloc.h>
 #include "engine.h"
+#include "load.h"
 #include "me.h"
 #include "game.h"
 #include "fe.h"
@@ -57,6 +58,8 @@ static int g_at_nosmk;       /* autotest `nosmk 1`: no smackables (test) */
 int g_at_mission = -1;       /* autotest `mission N`: Factory Driver plays nfs5.fac record N (test) */
 static int g_at_scene;       /* autotest `scene N`: load <track>_stN.scn in any race */
 static int g_at_smackbox;    /* autotest `smackbox 1`: smacktest aims at the nearest smashing box instead */
+static int g_at_gridfirst;   /* autotest `gridfirst 1`: the player starts first instead of last */
+static int g_at_memhog;      /* autotest `memhog N`: MB taken away from the heap */
 static int g_smack_hold;     /* smacktest running: no autopilot (its node reset would put the car back) */
 static int g_at_cops;        /* autotest `cops 1`: police on patrol in any race */   /* autotest `wxnode N`: weather taken at this track node (test) */
 /* race intro (AnimCam, camera id 14): one of the track's five camera moves (tracks/<t>.cam, tools/convert.py
@@ -90,11 +93,16 @@ static Vert *g_vbuf[2];
    main CPU after the Media Engine's job (the scene builder's work arrays are shared) */
 #define MIR_WORDS (48 * 1024)
 #define MIR_VERTS (8 * 1024)
-#define MIR_X 160
-#define MIR_Y 4
-#define MIR_W 160
+/* the original's HRearview (0x42c510; XXhud1XX.hud config 0: position pair 10 = (0.289, 0), size +0xfc/+0x100 =
+   240 x 84 of 640 x 480): at the top edge, just left of the time box, with a 4 px frame (0x435a20). Scaled by
+   272 / 480 about the same relative centre (0.477). The frame colour (0x60cb34) and the camera angle are not traced:
+   black, and about 70 degrees horizontally */
+#define MIR_X 166
+#define MIR_Y 0
+#define MIR_W 126   /* 136 x 48 to scale; 10 px narrower on the user's wish */
 #define MIR_H 44
-#define MIR_FOVY 22.0f
+#define MIR_FRAME 2
+#define MIR_FOVY 28.0f
 static uint32_t *g_mir_list[2];
 static Vert *g_mir_vbuf[2];
 static float g_mir_view[2][16];
@@ -340,8 +348,10 @@ static void __attribute__((unused)) user_shot(int fb) {
 
 /* ------------------------------------------------------------ race --------- */
 static Track g_track;
-static CarModel g_models[MAX_CARS];
+static CarModel g_models[MAX_CARS];          /* the race's distinct models */
 static int g_nmodels;
+static const CarModel *g_model[MAX_CARS];   /* per car; cars of the same model and body style share one (read-only:
+                                               livery, dents and race number are per car) */
 static uint32_t __attribute__((aligned(64))) g_cluts[MAX_CARS][256];
 
 typedef struct {
@@ -603,6 +613,48 @@ static void load_driver_cam(int i, const char *model, int style) {
     fclose(f);
 }
 
+/* frees everything a race loaded */
+static void race_free(void) {
+    audio_banks_free();
+    objects_free();
+    weather_free();
+    physics_unload();
+    road_free(&g_road);
+    track_free(&g_track);
+    mission_clear(&g_ms);
+    free(g_intro_blob);
+    g_intro_blob = NULL;
+    g_intro_fr = NULL;
+    g_intro_n = 0;
+    for (int i = 0; i < MAX_CARS; i++) {
+        damage_free(&g_dmg[i]);
+        free(g_decals[i]);
+        g_decals[i] = NULL;
+        g_model[i] = NULL;
+    }
+    for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
+    g_nmodels = 0;
+}
+
+/* the model of a .car file, loaded once per race; NULL and the error in *e on failure */
+static const CarModel *race_model(const char *path, int *e) {
+    static char key[MAX_CARS][48];
+    const char *f = strrchr(path, '/');
+    f = f ? f + 1 : path;
+    for (int k = 0; k < g_nmodels; k++) if (!strcmp(key[k], f)) return &g_models[k];
+    if ((*e = car_load(&g_models[g_nmodels], path)) != 0) return NULL;
+    snprintf(key[g_nmodels], sizeof(key[0]), "%s", f);
+    return &g_models[g_nmodels++];
+}
+
+/* message for a failed loader: what = "Track", "Car" ..., e = LOAD_* or the loader's own code */
+static int load_error(char *err, int errn, const char *what, const char *name, int e) {
+    if (e == LOAD_NOMEM) snprintf(err, errn, "Not enough memory to load the race (%s %s). Try fewer cars or another track.", what, name);
+    else if (e == LOAD_MISSING) snprintf(err, errn, "%s %s: file missing or incomplete. Please run the converter again.", what, name);
+    else snprintf(err, errn, "%s %s: error %d", what, name, e);
+    return -1;
+}
+
 /* memory the game can still allocate (KB): allocate 256 KB blocks until malloc fails, touch them, free them.
    (The kernel's free-memory figure does not count what the heap already owns.) */
 static int heap_free_kb(void) {
@@ -628,7 +680,7 @@ static void place_grid(int s0, int n) {
     for (int i = 0; i < n; i++) {
         g_veh[i].laps = 0;
         g_veh[i].placed = 0;
-        vehicle_place_grid(&g_veh[i], &g_track, start, n, n - i);
+        vehicle_place_grid(&g_veh[i], &g_track, start, n, g_at_gridfirst ? i + 1 : n - i);
         g_ai[i].lane_now = g_veh[i].lat;
     }
     vehicles_race_start(g_veh, n);
@@ -671,42 +723,31 @@ static void start_damage(const Setup *su) {
 static int g_roof_down;   /* the player's convertible with the top down (Car.Roof / .CABRIODOWN) */
 static int g_night;       /* Setup.night of the running race */
 
-static int load_race(const Setup *su, char *err, int errn) {
+static int load_race_data(const Setup *su, char *err, int errn) {
     car3d_free();   /* the front end's preview car */
     g_roof_down = su->cat[0] >= 0 && g_race.roof && fg_car_has(su->cat[0], "Car.Roof");
     char p[320];
-    audio_banks_free();
-    road_free(&g_road);
-    track_free(&g_track);
-    for (int i = 0; i < MAX_CARS; i++) damage_free(&g_dmg[i]);
-    for (int i = 0; i < g_nmodels; i++) car_free(&g_models[i]);
-    for (int i = 0; i < MAX_CARS; i++) { free(g_decals[i]); g_decals[i] = NULL; }
-    g_nmodels = 0;
+    race_free();   /* all of the last race, before the new track needs the memory */
     g_night = g_at_night >= 0 ? g_at_night : su->night;
     hud_setup(su->cat[0] >= 0 ? fg_car(su->cat[0]) : NULL, 0, g_night == 2);
     snprintf(p, sizeof(p), "%sdata/tracks/%s.trk", g_base, g_tracks[su->track]);
     load_progress(1);
     int e = track_load(&g_track, p);
-    if (e) { snprintf(err, errn, "Track %s: error %d", g_tracks[su->track], e); return -1; }
+    if (e) return load_error(err, errn, "track", g_tracks[su->track], e);
     load_progress(3);
-    mission_clear(&g_ms);
     int scene = su->scene > 0 ? su->scene : g_at_scene;   /* autotest `scene N`: a scenario in any race */
     g_free_roam = scene > 0;
     g_resets = 0;
     if (scene > 0) {   /* before anything keeps pointers into the track: mission_load grows it */
         snprintf(p, sizeof(p), "%sdata/tracks/%s_st%d.scn", g_base, g_tracks[su->track], scene);
         e = mission_load(&g_ms, &g_track, p);
-        if (e) { snprintf(err, errn, "Scenario %s: error %d", p, e); return -1; }
+        if (e) return load_error(err, errn, "scenario of", g_tracks[su->track], e);
     }
     snprintf(p, sizeof(p), "%sdata/tracks/%s_cameras.scn", g_base, g_tracks[su->track]);
     tvcam_load(p);   /* replay TV cameras (none: chase camera) */
     snprintf(p, sizeof(p), "%sdata/tracks/%s.wx", g_base, g_tracks[su->track]);
     weather_load(p);   /* rain and snow keys (none: dry) */
     {   /* intro camera moves: pick one at random */
-        free(g_intro_blob);
-        g_intro_blob = NULL;
-        g_intro_fr = NULL;
-        g_intro_n = 0;
         snprintf(p, sizeof(p), "%sdata/tracks/%s.cam", g_base, g_tracks[su->track]);
         FILE *f = fopen(p, "rb");
         if (f) {
@@ -729,7 +770,7 @@ static int load_race(const Setup *su, char *err, int errn) {
     }
     snprintf(p, sizeof(p), "%sdata/tracks/%s.col", g_base, g_tracks[su->track]);
     e = physics_load_track(p, !strcmp(g_tracks[su->track], "autobahn"));
-    if (e) { snprintf(err, errn, "Track %s: collision error %d", g_tracks[su->track], e); return -1; }
+    if (e) return load_error(err, errn, "collision data of", g_tracks[su->track], e);
     {
         if (g_at_nosmk) g_oworld.nsmk = 0;
         else mission_attach_smacks(&g_ms, &g_track, &g_oworld);   /* Factory Driver cones: original object cars */
@@ -740,7 +781,7 @@ static int load_race(const Setup *su, char *err, int errn) {
         snprintf(p, sizeof(p), "%sdata/tracks/%s%s.ai", g_base, g_tracks[su->track], (su->direction & 1) ? "_b" : "");
         snprintf(per, sizeof(per), "%sdata/ai/drivers.per", g_base);
         e = physics_load_ai(p, per);
-        if (e) { snprintf(err, errn, "Track %s: AI data error %d", g_tracks[su->track], e); return -1; }
+        if (e) return load_error(err, errn, "AI data of", g_tracks[su->track], e);
     }
     /* player car + opponents (different Porsches, cycling through the list) */
     int names[MAX_CARS];
@@ -804,9 +845,8 @@ static int load_race(const Setup *su, char *err, int errn) {
                 if (fd >= 0) { sceIoClose(fd); snprintf(p, sizeof(p), "%s", q); }
             }
         }
-        e = car_load(&g_models[g_nmodels], p);
-        if (e) { snprintf(err, errn, "Car %s: error %d", g_cars[names[i]], e); return -1; }
-        CarModel *m = &g_models[g_nmodels];
+        const CarModel *m = g_model[i] = race_model(p, &e);
+        if (!m) return load_error(err, errn, "car", g_cars[names[i]], e);
         int cat = i < g_nrc && su->cat[0] >= 0 ? su->cat[i] : -1;
         g_car_rgb[i] = cat >= 0 ? su->paint[i] : m->paints[i % (m->npaints ? m->npaints : 1)];
         {   /* livery: body, stripe 1/2, interior colour and stripe package (paint bands, assets.c car_make_clut) */
@@ -817,7 +857,7 @@ static int load_race(const Setup *su, char *err, int errn) {
                 if (su->has_stripe[i] & 1) { col[1] = su->stripe[i][0]; col[2] = su->stripe[i][1]; }
                 if (su->has_stripe[i] & 2) col[3] = su->intc[i];
             }
-            car_make_clut(m, col, pkg, g_cluts[g_nmodels]);
+            car_make_clut(m, col, pkg, g_cluts[i]);
             int dn = i == 0 && cat >= 0 ? fg_race_number(g_player_interior) : -1, fw, fh;
             if (i == 0 && g_at_decal >= 0) dn = g_at_decal;
             if (dn >= 0 && car_decal_size(m, &fw, &fh)) g_decals[i] = car_decal_make(dn, col[0], fw, fh);
@@ -844,11 +884,10 @@ static int load_race(const Setup *su, char *err, int errn) {
         g_veh[i].p = &g_params[i];
         car_wheels_from_model(m, g_veh[i].wg);
         load_driver_cam(i, g_cars[names[i]], cat >= 0 ? fg_car_style(cat) : 0);
-        g_nmodels++;
         load_progress(4 + 5 * (i + 1) / (g_nrc + g_ntr));
     }
     e = road_build(&g_road, &g_track);
-    if (e) { snprintf(err, errn, "Track %s: road grid error %d", g_tracks[su->track], e); return -1; }
+    if (e) return load_error(err, errn, "road grid of", g_tracks[su->track], e);
     {
         char smp[300];
         snprintf(smp, sizeof(smp), "%sdata/tracks/%s.smp", g_base, g_tracks[su->track]);
@@ -865,6 +904,12 @@ static int load_race(const Setup *su, char *err, int errn) {
     g_engine_start = 1;
     g_view = su->view;
     return 0;
+}
+
+static int load_race(const Setup *su, char *err, int errn) {
+    int e = load_race_data(su, err, errn);
+    if (e) race_free();   /* the menus need the memory again */
+    return e;
 }
 
 /* the race again from the grid: cars, damage and race state reset */
@@ -969,6 +1014,15 @@ static void read_autotest(AutoCfg *a) {
         else if (!strncmp(line, "mipbias ", 8)) g_mip_bias = atoi(line + 8);
         else if (!strncmp(line, "uvcentre ", 9)) { extern int g_uv_centre; g_uv_centre = atoi(line + 9); }
         else if (!strncmp(line, "ckskip ", 7)) { extern int g_cockpit_skip; g_cockpit_skip = atoi(line + 7); }
+#ifndef NFS5_RELEASE
+        else if (!strncmp(line, "gridfirst ", 10)) g_at_gridfirst = atoi(line + 10);
+        else if (!strncmp(line, "memhog ", 7)) {   /* keep N MB allocated: low-memory test */
+            int mb = atoi(line + 7), got = 0;
+            static void *volatile hog;   /* volatile: gcc drops an unused malloc */
+            while (got < mb && (hog = malloc(1 << 20)) != NULL) got++;
+            g_at_memhog = got;
+        }
+#endif
         else if (!strncmp(line, "wxnode ", 7)) g_at_node = atoi(line + 7);
         else if (!strncmp(line, "offroad ", 8)) g_at_offroad = (float)atof(line + 8);
         else if (!strncmp(line, "smacktest ", 10)) g_at_smack = (float)atof(line + 10);
@@ -1280,7 +1334,7 @@ static void build_glares(SceneIn *in, int b, int ncars, int hide, const float *e
     if (!in->glare_tex[0]) return;
     for (int i = 0; i < ncars; i++) {
         const Vehicle *v = &g_veh[i];
-        const CarModel *cm = &g_models[i];
+        const CarModel *cm = g_model[i];
         if (v->out || i == hide || !cm->nglares) continue;
         int cop = cm->name[0] == 'c' && cm->name[1] == 'o' && cm->name[2] == 'p';
         unsigned lit = replaying ? (cop ? car_light_groups(v, 1, now) & (1u << 12 | 1u << 13) : 0)
@@ -2015,7 +2069,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 g_veh[i].impact = 0;
                 if (su->damage) damage_hit(&g_dmg[i], g_veh[i].hit);
                 else memset(g_veh[i].hit, 0, sizeof(g_veh[i].hit));
-                budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
+                budget -= damage_update(&g_dmg[i], g_model[i], budget, &dmg_frame);
             }
             dmg_ms = (now_us() - t_d0) * 1e-3f;
             race_time += dt;
@@ -2041,7 +2095,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 objects_animate(&g_track, odt > 0 && odt < 0.5f ? odt : 0, NULL, NULL, 0);
             }
             int budget = DMG_VERTS_PER_FRAME;
-            for (int i = 0; i < nsim; i++) budget -= damage_update(&g_dmg[i], &g_models[i], budget, &dmg_frame);
+            for (int i = 0; i < nsim; i++) budget -= damage_update(&g_dmg[i], g_model[i], budget, &dmg_frame);
         } else {
             rp_watch = -1;
             uint64_t t_a0 = now_us();
@@ -2144,7 +2198,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         for (int i = 0; i < ncars_active; i++) {
             if (g_veh[i].out || i == hide) continue;   /* knocked out / in-car view */
             int k = in.ncars++;
-            in.cars[k].model = &g_models[i];
+            in.cars[k].model = g_model[i];
             in.cars[k].clut = g_cluts[i];
             vehicle_matrices(&g_veh[i], in.cars[k].m, in.cars[k].wm);
             in.cars[k].dverts = damage_verts(&g_dmg[i]);
@@ -2182,9 +2236,9 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
         in.nskid = SKID_BLOCKS;
         Cockpit ck;
         ck.model = NULL;
-        if (!replaying && cam_mode == 1 && !g_veh[0].out && g_models[0].int_count) {
+        if (!replaying && cam_mode == 1 && !g_veh[0].out && g_model[0]->int_count) {
             float wm[4][16];
-            ck.model = &g_models[0];
+            ck.model = g_model[0];
             ck.clut = g_cluts[0];
             ck.decal = g_decals[0];
             ck.dverts = damage_verts(&g_dmg[0]);
@@ -2310,10 +2364,10 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 if (f) {
                     fprintf(f, "ME timeout: track=%s car0=%s cars=%d frame=%d seq=%lu done=%lu alive=%lu->%lu view=%.0f "
                                "cam=%d player=(%.1f %.1f %.1f) slice=%d\n",
-                            g_track.name, g_models[0].name, in.ncars, frame, me_seq(), me_done(), a0, me_alive(),
+                            g_track.name, g_model[0]->name, in.ncars, frame, me_seq(), me_done(), a0, me_alive(),
                             in.view_dist, cam_mode, g_veh[0].px, g_veh[0].py, g_veh[0].pz, g_veh[0].path_idx);
                     for (int i = 0; i < in.ncars; i++)
-                        fprintf(f, "  car%d %s pos=(%.1f %.1f %.1f) dverts=%d\n", i, g_models[i].name, in.cars[i].m[12],
+                        fprintf(f, "  car%d %s pos=(%.1f %.1f %.1f) dverts=%d\n", i, g_model[i]->name, in.cars[i].m[12],
                                 in.cars[i].m[13], in.cars[i].m[14], in.cars[i].dverts != 0);
                     fclose(f);
                 }
@@ -2335,7 +2389,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             mir = in;
             mir.ncars = 0;
             for (int i = 0; i < in.ncars; i++)
-                if (in.cars[i].model != &g_models[0]) mir.cars[mir.ncars++] = in.cars[i];
+                if (in.cars[i].clut != g_cluts[0]) mir.cars[mir.ncars++] = in.cars[i];
             const float *f = pv->rax[2], *u = pv->rax[1];
             float me[3], ml[3], mu[3] = {u[0], u[1], u[2]};
             for (int k = 0; k < 3; k++) { me[k] = pv->rpos[k] + u[k] * 1.05f + f[k] * 0.2f; ml[k] = me[k] - f[k]; }
@@ -2416,7 +2470,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                         music_stats(&mst, 1);
                         int dmg_cars = 0, dmg_kb = 0;
                         for (int i = 0; i < MAX_CARS; i++)
-                            if (g_dmg[i].buf) { dmg_cars++; dmg_kb += g_models[i].ndeform * sizeof(Vert) / 1024; }
+                            if (g_dmg[i].buf) { dmg_cars++; dmg_kb += g_model[i]->ndeform * sizeof(Vert) / 1024; }
                         if (res) {
                             float kmh = 0;
                             for (int i = 0; i < nsim; i++) kmh += fabsf(g_veh[i].speed) * 3.6f;
@@ -2464,7 +2518,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
                 text_on(prev_fb);
                 pspDebugScreenSetXY(0, 0);
                 pspDebugScreenPrintf("%s %s  %4.1f fps %4.1fms  %s %4.1f  GE %4.1f  Game %4.2f Snd %4.2f  Sync %s/%d miss %d\n",
-                                     g_track.name, g_models[0].name, fps_show, ms_show, use_me ? "ME[R]" : "CPU[R]",
+                                     g_track.name, g_model[0]->name, fps_show, ms_show, use_me ? "ME[R]" : "CPU[R]",
                                      cpu_show, ge_show, sim_show, audio_cpu_ms(),
                                      g_vsync_names[g_vsync_mode], g_interval, g_missed);
                 pspDebugScreenPrintf("Tris %5d Cars %4d Grp %4d Clip[<] %s %d/%d Tex %d View %.0f Slice %d/%d %s Music %s\n",
@@ -2526,7 +2580,11 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             mat_persp(mp, MIR_FOVY, (float)MIR_W / MIR_H, NEAR_Z, mvd);
             if (!g_mirror) { mp[0] = -mp[0]; mp[4] = -mp[4]; mp[8] = -mp[8]; mp[12] = -mp[12]; }
             sceGuViewport(2048 - SCR_W / 2 + MIR_X + MIR_W / 2, 2048 - SCR_H / 2 + MIR_Y + MIR_H / 2, MIR_W, MIR_H);
-            sceGuScissor(MIR_X, MIR_Y, MIR_X + MIR_W, MIR_Y + MIR_H);
+            /* sceGuScissor takes width and height, not the far corner; the frame's upper edge is off the screen */
+            sceGuScissor(MIR_X - MIR_FRAME, MIR_Y, MIR_W + 2 * MIR_FRAME, MIR_H + MIR_FRAME);
+            sceGuClearColor(0xFF000000u);
+            sceGuClear(GU_COLOR_BUFFER_BIT);
+            sceGuScissor(MIR_X, MIR_Y, MIR_W, MIR_H);
             sceGuClearColor(g_track.fog | 0xFF000000u);   /* the original's clear colour (Sky/<track>.bin +0xce8) */
             sceGuClearDepth(0);
             sceGuClear(GU_COLOR_BUFFER_BIT | GU_DEPTH_BUFFER_BIT);
@@ -2556,6 +2614,7 @@ static int run_race(Setup *su, const AutoCfg *at, FILE *res) {
             hi.position = session ? race_position_of(&g_rs, g_veh, 0) : race_position(0, nrace);
             hi.ncars = nrace;
             if (session) { hi.ncars = 0; for (int i = 0; i < nrace; i++) hi.ncars += !g_veh[i].out; }
+            hi.nlaps = session && g_rs.loop && !g_rs.scenario ? g_rs.nlaps : 0;
             hi.lap = session ? (g_rs.lap[0] < g_rs.nlaps ? g_rs.lap[0] + 1 : g_rs.nlaps) : pv->laps + 1;
             hi.race_time = session ? (g_rs.finish[0] > 0 ? g_rs.finish[0] : g_rs.clock) : race_time;
             hi.path_xyz = &g_track.path[0].x; hi.path_stride = sizeof(PathPt) / sizeof(float); hi.npath = g_track.npath;
@@ -3134,7 +3193,7 @@ int main(int argc, char **argv) {
                     if (fres) { fprintf(fres, "replay viewed %s%c", g_replay_path, 10); fflush(fres); }
                 }
             }
-            if (e) fe_message(msg);
+            if (e) { replay_free(); fe_message(msg); }
             music_play("menu");
             old = 0xFFFFFFFF;
             continue;
@@ -3158,7 +3217,7 @@ int main(int argc, char **argv) {
             fe_loading_screen(fb ^= 1);
             int lr = load_race(&su, msg, sizeof(msg));
             loading_done();
-            if (fres) { fprintf(fres, "load %d %s\n", lr, msg); fflush(fres); }
+            if (fres) { fprintf(fres, "load %d %s models=%d cars=%d memhog=%d heap_free=%dKB\n", lr, lr ? msg : "", g_nmodels, lr ? 0 : g_nrc + g_ntr, g_at_memhog, heap_free_kb()); fflush(fres); }
             if (lr == 0) {
                 if (su.me && !me_active()) {
                     int r = me_start();

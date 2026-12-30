@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "orig.h"
+#include "load.h"
 
 typedef float V3[3];
 #define TWO_PI 6.28318548f   /* SinTurns multiplier 0x5bb2c0: 2 pi rounded to f32 */
@@ -343,7 +344,7 @@ int oworld_load(OWorld *w, const char *path) {
     w->poly = malloc(sizeof(OPoly) * (w->npoly ? w->npoly : 1));
     w->edge = malloc(sizeof(OEdge) * (w->nedge ? w->nedge : 1));
     w->estamp = calloc(w->nedge ? w->nedge : 1, 4);
-    if (!w->poly || !w->edge || !w->estamp) { fclose(f); oworld_free(w); return -3; }
+    if (!w->poly || !w->edge || !w->estamp) { fclose(f); oworld_free(w); return LOAD_NOMEM; }
     float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
     for (int i = 0; i < w->npoly; i++) {
         uint8_t rec[4 + 48];
@@ -406,7 +407,7 @@ int oworld_load(OWorld *w, const char *path) {
         w->cell *= 1.25f;
     }
     float (*box)[4] = malloc(sizeof(float) * 4 * (w->npoly > w->nedge ? w->npoly : w->nedge) + 16);
-    if (!box) { oworld_free(w); return -6; }
+    if (!box) { oworld_free(w); return LOAD_NOMEM; }
     for (int i = 0; i < w->npoly; i++) {
         const OPoly *p = &w->poly[i];
         box[i][0] = box[i][2] = p->v[0][0];
@@ -426,7 +427,7 @@ int oworld_load(OWorld *w, const char *path) {
     }
     if (r == 0) r = build_cells(w, w->nedge, (const float (*)[4])box, &w->estart, &w->eidx);
     free(box);
-    if (r) { oworld_free(w); return -7; }
+    if (r) { oworld_free(w); return LOAD_NOMEM; }
     w->bytes += w->npoly * (int)sizeof(OPoly) + w->nedge * (int)(sizeof(OEdge) + 4);
     for (int i = 0; i < w->nsmk; i++) smack_init(&w->smk[i]);   /* after the cells: smack_init needs no query */
     return 0;

@@ -6,15 +6,20 @@
 #include <malloc.h>
 #include <pspkernel.h>
 #include "engine.h"
+#include "load.h"
 
+/* NULL on failure, the reason (LOAD_*) in s_blob_err */
+static int s_blob_err;
 static uint8_t *load_blob(const char *path, int *size) {
     FILE *f = fopen(path, "rb");
+    s_blob_err = LOAD_MISSING;
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     int n = ftell(f);
     fseek(f, 0, SEEK_SET);
     uint8_t *p = memalign(64, n);
-    if (p && (int)fread(p, 1, n, f) != n) { free(p); p = NULL; }
+    s_blob_err = p ? 0 : LOAD_NOMEM;
+    if (p && (int)fread(p, 1, n, f) != n) { free(p); p = NULL; s_blob_err = -4; }
     fclose(f);
     if (size) *size = n;
     return p;
@@ -22,6 +27,7 @@ static uint8_t *load_blob(const char *path, int *size) {
 
 static TexRec **tex_table(uint8_t *p, int n) {
     TexRec **t = malloc(sizeof(TexRec *) * (n ? n : 1));
+    if (!t) return NULL;
     for (int i = 0; i < n; i++) {
         t[i] = (TexRec *)p;
         int sz = sizeof(TexRec) + t[i]->w * t[i]->h;
@@ -73,12 +79,13 @@ int g_uv_centre = 1;   /* autotest `uvcentre 0`: track UVs as converted (A/B che
 int track_load(Track *t, const char *path) {
     memset(t, 0, sizeof(*t));
     t->blob = load_blob(path, &t->size);
-    if (!t->blob) return -1;
+    if (!t->blob) return s_blob_err;
     if (memcmp(t->blob, "NF5T", 4)) { free(t->blob); t->blob = NULL; return -2; }
     uint32_t *h = (uint32_t *)t->blob;
     if (h[1] != 2) { free(t->blob); t->blob = NULL; return -3; }
     t->ntex = h[2]; t->ngroups = h[3]; t->nverts = h[4]; t->npath = h[5];
     t->tex = tex_table(t->blob + h[6], t->ntex);
+    if (!t->tex) { track_free(t); return LOAD_NOMEM; }
     t->groups = (Group *)(t->blob + h[7]);
     t->verts = (Vert *)(t->blob + h[8]);
     t->path = (PathPt *)(t->blob + h[9]);
@@ -118,8 +125,10 @@ int track_grow(Track *t, int add_groups, int add_verts) {
     uint32_t size = vofs + (first + (uint32_t)add_verts) * sizeof(Vert);
     uint32_t gold = (uint32_t)((uint8_t *)t->groups - t->blob);
     uint8_t *nb = memalign(64, size);   /* not realloc: texture data must stay 64-byte aligned */
-    if (!nb) return -1;
+    if (!nb) return LOAD_NOMEM;
     memcpy(nb, t->blob, (size_t)t->size);
+    TexRec **tex = tex_table(nb + h[6], t->ntex);
+    if (!tex) { free(nb); return LOAD_NOMEM; }
     free(t->blob);
     t->blob = nb;
     h = (uint32_t *)nb;
@@ -128,7 +137,7 @@ int track_grow(Track *t, int add_groups, int add_verts) {
     t->verts = (Vert *)(nb + vofs);
     t->path = (PathPt *)(nb + h[9]);
     free(t->tex);
-    t->tex = tex_table(nb + h[6], t->ntex);
+    t->tex = tex;
     t->size = (int)size;
     return (int)first;
 }
@@ -217,11 +226,12 @@ int car_load(CarModel *c, const char *path) {
     memset(c, 0, sizeof(*c));
     int bsize = 0;
     c->blob = load_blob(path, &bsize);
-    if (!c->blob) return -1;
+    if (!c->blob) return s_blob_err;
     if (memcmp(c->blob, "NF5C", 4)) { free(c->blob); c->blob = NULL; return -2; }
     uint32_t *h = (uint32_t *)c->blob;
     c->npages = h[2]; c->nbatches = h[3];
     c->pages = tex_table(c->blob + h[5], c->npages);
+    if (!c->pages) { car_free(c); return LOAD_NOMEM; }
     c->batches = (Batch *)(c->blob + h[6]);
     c->verts = (Vert *)(c->blob + h[7]);
     for (int i = 0; i < 4; i++) { c->lod_first[i] = h[8 + i]; c->lod_count[i] = h[12 + i]; }

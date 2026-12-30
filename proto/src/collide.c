@@ -15,6 +15,7 @@
 #include <math.h>
 #include <malloc.h>
 #include "game.h"
+#include "load.h"
 
 #define MAX_CELLS 120000
 #define CORRIDOR 30.0f
@@ -103,7 +104,7 @@ int road_build(RoadGrid *g, const Track *t) {
     uint8_t *mask = calloc(ncell, 1);
     g->cell_start = calloc(ncell + 1, 4);
     g->wall_start = calloc(ncell + 1, 4);
-    if (!mask || !g->cell_start || !g->wall_start) { free(mask); return -2; }
+    if (!mask || !g->cell_start || !g->wall_start) { free(mask); return LOAD_NOMEM; }
     int rc = (int)(CORRIDOR * g->inv_cell) + 1;
     for (int i = 0; i < t->npath; i++) {
         int cx, cz;
@@ -179,7 +180,7 @@ int road_build(RoadGrid *g, const Track *t) {
             g->tri_idx = malloc(g->cell_start[ncell] * 4 + 4);
             g->wall_idx = malloc(g->wall_start[ncell] * 4 + 4);
             g->walls = malloc(nwalls * sizeof(WallSeg) + 4);
-            if (!g->tri_idx || !g->wall_idx || !g->walls) { free(mask); return -3; }
+            if (!g->tri_idx || !g->wall_idx || !g->walls) { free(mask); return LOAD_NOMEM; }
         } else {
             /* cell_start[c] now holds the end of cell c = start of c + 1: shift back */
             for (int c = ncell; c > 0; c--) {
@@ -201,6 +202,7 @@ int road_build(RoadGrid *g, const Track *t) {
     int n = t->npath;
     g->slice_len = malloc(n * 4);
     g->slice_vmax = malloc(n * 4);
+    if (!g->slice_len || !g->slice_vmax) return LOAD_NOMEM;
     for (int i = 0; i < n; i++) {
         int j = i + 1 < n ? i + 1 : i;
         float dx = t->path[j].x - t->path[i].x, dz = t->path[j].z - t->path[i].z;

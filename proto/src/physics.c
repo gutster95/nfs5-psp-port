@@ -27,6 +27,11 @@ float g_air_max;
 
 static float rd_f(const uint8_t *d, int o) { float f; memcpy(&f, d + o, 4); return f; }
 
+void physics_unload(void) {
+    oworld_free(&g_oworld);
+    oai_free(&g_oai);
+}
+
 int physics_load_track(const char *col_path, int autobahn) {
     oworld_free(&g_oworld);
     int e = oworld_load(&g_oworld, col_path);

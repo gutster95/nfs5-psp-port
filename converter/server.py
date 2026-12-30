@@ -38,7 +38,7 @@ DEPS = ROOT / "build" / "pydeps"               # numpy / Pillow when the Python 
 SETTINGS = ROOT / "build" / "converter.json"   # remembered game folder and PSP path
 PORT = int(os.environ.get("NFS5PSP_PORT", "8645"))
 FOLDER = "NFS5PSP"
-VERSION = "0.1 alpha"
+VERSION = "0.2 alpha"
 
 # the one supported version: Porsche.exe of the community patch 3.5 (Porsche 2000 v3.5.20040310)
 EXE_SHA256 = "e4684948ca9bfb552a0fc0eeb7024a13bfe67f2e40ebb6ba121ae6a81dd166bb"

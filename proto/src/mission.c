@@ -21,6 +21,7 @@
 #include <string.h>
 #include <pspkernel.h>
 #include "mission.h"
+#include "load.h"
 
 Mission g_ms;
 
@@ -164,7 +165,7 @@ int mission_load(Mission *m, Track *t, const char *scn_path) {
     int n = ftell(f);
     fseek(f, 0, SEEK_SET);
     char *txt = malloc(n + 1);
-    if (!txt) { fclose(f); return -2; }
+    if (!txt) { fclose(f); return LOAD_NOMEM; }
     fread(txt, 1, n, f);
     txt[n] = 0;
     fclose(f);
@@ -232,7 +233,7 @@ int mission_load(Mission *m, Track *t, const char *scn_path) {
     free(txt);
     if (m->ninst) {
         int first = track_grow(t, m->ninst, (int)addv);
-        if (first < 0) { m->ninst = 0; return -3; }
+        if (first < 0) { m->ninst = 0; return LOAD_NOMEM; }
         for (int i = 0; i < m->ninst; i++) {
             MsInst *in = &m->inst[i];
             in->first = (uint32_t)first;

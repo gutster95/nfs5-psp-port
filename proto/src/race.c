@@ -286,22 +286,9 @@ void race_draw(const Race *r, const Vehicle *v) {
     if (r->state == RS_COUNTDOWN) {
         hud_countdown(COUNTDOWN - r->t);   /* the original 3-2-1 digits (DashHud/321go*) */
     }
-    /* lap: current / total, last and best lap, top right */
+    /* the lap counter and lap times are rows of the HUD (hud.c) */
     if (r->ui != RUI_SUMMARY) {
-        char s[48], t[24];
-        int l = r->lap[0] + 1 > r->nlaps ? r->nlaps : r->lap[0] + 1;
-        if (r->loop && !r->scenario) {
-            snprintf(s, sizeof(s), "%s %d/%d", hs(19), l, r->nlaps);
-            fe_text(F10, SCR_W - 8, 6, s, 0xFFFFFFFF, 2);
-            if (r->last[0] > 0) {
-                fmt_time(t, sizeof(t), r->last[0]);
-                snprintf(s, sizeof(s), "%s %s", hs(24), t);
-                fe_text(F7, SCR_W - 8, 22, s, 0xFFFFFFFF, 2);
-                fmt_time(t, sizeof(t), r->best[0]);
-                snprintf(s, sizeof(s), "%s %s", hs(23), t);
-                fe_text(F7, SCR_W - 8, 32, s, 0xFF00BBFF, 2);
-            }
-        }
+        char s[48];
         if (r->state == RS_DONE && r->ncars > 1) {   /* the place digit is drawn by the HUD (congrats art); its ordinal below */
             snprintf(s, sizeof(s), "%s", hs(18116 + race_position_of(r, v, 0) - 1));
             fe_text(F14, SCR_W / 2, SCR_H / 2 + 2, s, 0xFF00BBFF, 1);

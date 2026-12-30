@@ -11,7 +11,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = sys.argv[1] if len(sys.argv) > 1 else "0.1-alpha"
+VERSION = sys.argv[1] if len(sys.argv) > 1 else "0.2-alpha"
 NAME = f"NFS5PSP-v{VERSION}"
 FORBIDDEN = (".crp", ".fsh", ".viv", ".bnk", ".mad", ".trk", ".car", ".snd", ".tex", ".img", ".bmp", ".png", ".wav")
 

@@ -17,7 +17,7 @@ LIBS = -lpspgu -lpspfpu -lpsputility -lpspaudio -lpspctrl -lpsppower -lpsprtc -l
 BUILD_PRX = 1
 EXTRA_TARGETS = EBOOT.PBP
 PSP_LARGE_MEMORY = 1
-PSP_EBOOT_TITLE = Need for Speed Porsche Unleashed PSP v0.1
+PSP_EBOOT_TITLE = Need for Speed Porsche Unleashed PSP v0.2
 XMB = $(wildcard ../../pics/xmb/ICON0.PNG)
 ifneq ($(XMB),)
 PSP_EBOOT_ICON = ../../pics/xmb/ICON0.PNG

@@ -753,7 +753,7 @@ void car3d_draw(const char *base, const char *model, int style, uint32_t paint, 
 
     /* the control's rectangle as viewport */
     sceGuViewport(2048 - SCR_W / 2 + x + w / 2, 2048 - SCR_H / 2 + y + h / 2, w, h);
-    sceGuScissor(x, y, x + w, y + h);
+    sceGuScissor(x, y, w, h);
     sceGuSetMatrix(GU_PROJECTION, (ScePspFMatrix4 *)proj);
     sceGuSetMatrix(GU_VIEW, (ScePspFMatrix4 *)view);
     sceGuSetMatrix(GU_MODEL, (ScePspFMatrix4 *)model_m);

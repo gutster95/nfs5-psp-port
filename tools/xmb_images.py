@@ -20,7 +20,7 @@ import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-VERSION = "v0.1 alpha"
+VERSION = "v0.2 alpha"
 AMBER = (255, 187, 0)       # the loading bar colour (0xffbb00)
 RED = (200, 16, 30)
 FONTS = ["C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/ariblk.ttf",
